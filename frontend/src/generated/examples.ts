@@ -1285,6 +1285,18 @@ export const EXAMPLES: Record<string, unknown> = {
     "down": 1073741824,
     "downSpeed": 524288,
     "email": "alice@example.com",
+    "nodes": [
+      {
+        "deleted": false,
+        "down": 1073741824,
+        "nodeId": 1,
+        "nodeName": "HK-01",
+        "sharePct": 60,
+        "status": "online",
+        "total": 1342177280,
+        "up": 268435456
+      }
+    ],
     "online": true,
     "sharePct": 20.83,
     "total": 1342177280,
@@ -1298,6 +1310,18 @@ export const EXAMPLES: Record<string, unknown> = {
         "down": 1073741824,
         "downSpeed": 524288,
         "email": "alice@example.com",
+        "nodes": [
+          {
+            "deleted": false,
+            "down": 1073741824,
+            "nodeId": 1,
+            "nodeName": "HK-01",
+            "sharePct": 60,
+            "status": "online",
+            "total": 1342177280,
+            "up": 268435456
+          }
+        ],
         "online": true,
         "sharePct": 20.83,
         "total": 1342177280,

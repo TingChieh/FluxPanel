@@ -4647,7 +4647,7 @@
         "type": "object"
       },
       "TrafficClientRankItem": {
-        "description": "TrafficClientRankItem holds one client's period usage and live speed in the ranking list.",
+        "description": "TrafficClientRankItem holds one client's period usage, per-node breakdown, and live speed in the ranking list.",
         "properties": {
           "deleted": {
             "example": false,
@@ -4666,6 +4666,12 @@
           "email": {
             "example": "alice@example.com",
             "type": "string"
+          },
+          "nodes": {
+            "items": {
+              "$ref": "#/components/schemas/TrafficNodeBreakdownItem"
+            },
+            "type": "array"
           },
           "online": {
             "example": true,
@@ -4696,6 +4702,7 @@
           "down",
           "downSpeed",
           "email",
+          "nodes",
           "online",
           "sharePct",
           "total",
@@ -4741,7 +4748,7 @@
         "type": "object"
       },
       "TrafficNodeBreakdownItem": {
-        "description": "TrafficNodeBreakdownItem holds one node's share inside a client's detail drawer.",
+        "description": "TrafficNodeBreakdownItem holds one node's share of a client's traffic.",
         "properties": {
           "deleted": {
             "example": false,
@@ -16945,6 +16952,7 @@
         ],
         "summary": "Return a paginated, searchable, sortable ranking of clients for a period.",
         "operationId": "get_panel_api_traffic_clients",
+        "description": "Each returned client item includes its non-zero per-node traffic breakdown (`nodes`) for the same period, matching GET /panel/api/traffic/client/:email.",
         "parameters": [
           {
             "name": "period",
@@ -17038,6 +17046,18 @@
                         "down": 1073741824,
                         "downSpeed": 524288,
                         "email": "alice@example.com",
+                        "nodes": [
+                          {
+                            "deleted": false,
+                            "down": 1073741824,
+                            "nodeId": 1,
+                            "nodeName": "HK-01",
+                            "sharePct": 60,
+                            "status": "online",
+                            "total": 1342177280,
+                            "up": 268435456
+                          }
+                        ],
                         "online": true,
                         "sharePct": 20.83,
                         "total": 1342177280,

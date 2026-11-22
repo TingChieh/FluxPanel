@@ -123,7 +123,9 @@ function makeOverview(overrides: Partial<TrafficOverviewResponse> = {}): Traffic
   };
 }
 
-function makeClientsPage(): TrafficClientsPageResponse {
+function makeClientsPage(
+  overrides: Partial<TrafficClientsPageResponse> = {},
+): TrafficClientsPageResponse {
   return {
     total: 2,
     page: 1,
@@ -140,6 +142,28 @@ function makeClientsPage(): TrafficClientsPageResponse {
         upSpeed: 1024 * 50,
         downSpeed: 1024 * 500,
         deleted: false,
+        nodes: [
+          {
+            nodeId: 1,
+            nodeName: 'HK-01',
+            status: 'online',
+            up: 1024 * 1024 * 50,
+            down: 1024 * 1024 * 450,
+            total: 1024 * 1024 * 500,
+            sharePct: 83.33,
+            deleted: false,
+          },
+          {
+            nodeId: 0,
+            nodeName: 'Local',
+            status: 'online',
+            up: 1024 * 1024 * 10,
+            down: 1024 * 1024 * 90,
+            total: 1024 * 1024 * 100,
+            sharePct: 16.67,
+            deleted: false,
+          },
+        ],
       },
       {
         email: 'bob',
@@ -151,8 +175,10 @@ function makeClientsPage(): TrafficClientsPageResponse {
         upSpeed: 0,
         downSpeed: 0,
         deleted: false,
+        nodes: [],
       },
     ],
+    ...overrides,
   };
 }
 
@@ -380,5 +406,129 @@ describe('TrafficPage', () => {
       expect(screen.getByText('backend unavailable')).toBeTruthy();
     });
     expect(clientCalls).toHaveLength(1);
+  });
+
+  it('renders per-node distribution on client rows, handles empty breakdown, deleted nodes, and many nodes', async () => {
+    const manyNodes = Array.from({ length: 8 }, (_, idx) => ({
+      nodeId: idx + 10,
+      nodeName: `Edge-${idx + 1}`,
+      status: idx === 7 ? 'deleted' : 'online',
+      up: 1024 * 1024 * 10,
+      down: 1024 * 1024 * 90,
+      total: 1024 * 1024 * (100 - idx * 5),
+      sharePct: Number((100 / 8).toFixed(2)),
+      deleted: idx === 7,
+    }));
+
+    vi.spyOn(HttpUtil, 'get').mockImplementation(async (url: string) => {
+      if (url.startsWith('/panel/api/traffic/overview')) {
+        return new Msg(true, '', makeOverview());
+      }
+      if (url.startsWith('/panel/api/traffic/clients')) {
+        return new Msg(
+          true,
+          '',
+          makeClientsPage({
+            total: 3,
+            items: [
+              {
+                email: 'alice',
+                up: 1024 * 1024 * 60,
+                down: 1024 * 1024 * 540,
+                total: 1024 * 1024 * 600,
+                sharePct: 60,
+                online: true,
+                upSpeed: 0,
+                downSpeed: 0,
+                deleted: false,
+                nodes: [
+                  {
+                    nodeId: 1,
+                    nodeName: 'HK-01',
+                    status: 'online',
+                    up: 1024 * 1024 * 40,
+                    down: 1024 * 1024 * 360,
+                    total: 1024 * 1024 * 400,
+                    sharePct: 66.67,
+                    deleted: false,
+                  },
+                  {
+                    nodeId: 0,
+                    nodeName: 'Local',
+                    status: 'online',
+                    up: 1024 * 1024 * 15,
+                    down: 1024 * 1024 * 135,
+                    total: 1024 * 1024 * 150,
+                    sharePct: 25,
+                    deleted: false,
+                  },
+                  {
+                    nodeId: 99,
+                    nodeName: 'Node #99',
+                    status: 'deleted',
+                    up: 1024 * 1024 * 5,
+                    down: 1024 * 1024 * 45,
+                    total: 1024 * 1024 * 50,
+                    sharePct: 8.33,
+                    deleted: true,
+                  },
+                ],
+              },
+              {
+                email: 'idle-user',
+                up: 0,
+                down: 0,
+                total: 0,
+                sharePct: 0,
+                online: false,
+                upSpeed: 0,
+                downSpeed: 0,
+                deleted: false,
+                nodes: [],
+              },
+              {
+                email: 'heavy-multi-node',
+                up: 1024 * 1024 * 80,
+                down: 1024 * 1024 * 720,
+                total: 1024 * 1024 * 800,
+                sharePct: 40,
+                online: true,
+                upSpeed: 0,
+                downSpeed: 0,
+                deleted: false,
+                nodes: manyNodes,
+              },
+            ],
+          }),
+        );
+      }
+      if (url.startsWith('/panel/api/traffic/client/')) {
+        return new Msg(true, '', makeClientDetail());
+      }
+      return new Msg(true, '', {});
+    });
+
+    renderTrafficPage();
+
+    const aliceNodes = await screen.findByTestId('traffic-client-nodes-alice');
+    expect(aliceNodes.textContent).toContain('By node');
+    expect(aliceNodes.textContent).toContain('HK-01');
+    expect(aliceNodes.textContent).toContain('400.00 MB');
+    expect(aliceNodes.textContent).toContain('66.67%');
+    expect(aliceNodes.textContent).toContain('Local Panel');
+    expect(aliceNodes.textContent).toContain('150.00 MB');
+    expect(aliceNodes.textContent).toContain('Node #99');
+    expect(aliceNodes.textContent).toContain('(Deleted)');
+
+    // Client with no node breakdown renders no distribution block.
+    expect(screen.getByTestId('traffic-client-row-idle-user')).toBeTruthy();
+    expect(screen.queryByTestId('traffic-client-nodes-idle-user')).toBeNull();
+
+    // Client with > 6 nodes caps visible chips and renders +2 more overflow indicator.
+    const multiNodes = screen.getByTestId('traffic-client-nodes-heavy-multi-node');
+    expect(multiNodes.textContent).toContain('Edge-1');
+    expect(multiNodes.textContent).toContain('Edge-6');
+    expect(multiNodes.textContent).not.toContain('Edge-7');
+    expect(multiNodes.textContent).toContain('+2 more');
   });
 });

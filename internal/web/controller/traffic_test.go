@@ -133,3 +133,64 @@ func TestTrafficController_RequiresAuth(t *testing.T) {
 		t.Fatalf("unauthenticated XHR status = %d, want 401", rec.Code)
 	}
 }
+
+func TestTrafficController_ClientsIncludesPerNodeBreakdown(t *testing.T) {
+	engine := newTrafficControllerTestEngine(t)
+	db := database.GetDB()
+
+	now := time.Now().UTC()
+	today := now.Format("2006-01-02")
+	if err := db.Create(&model.Node{
+		Id: 1, Name: "HK-01", Address: "198.51.100.1", Port: 2053, ApiToken: "t", Guid: "g1", Enable: true, Status: "online",
+	}).Error; err != nil {
+		t.Fatalf("create node: %v", err)
+	}
+	if err := db.Create(&[]model.ClientRecord{
+		{Email: "alice", UUID: "u1", SubID: "s1", Enable: true},
+		{Email: "idle", UUID: "u2", SubID: "s2", Enable: true},
+	}).Error; err != nil {
+		t.Fatalf("create clients: %v", err)
+	}
+	h := now.Truncate(time.Hour).Unix()
+	if err := db.Create(&[]model.TrafficHourly{
+		{HourBucket: h, NodeId: 1, Email: "alice", Up: 300, Down: 700},
+		{HourBucket: h, NodeId: 0, Email: "alice", Up: 100, Down: 400},
+	}).Error; err != nil {
+		t.Fatalf("seed hourly: %v", err)
+	}
+
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "/panel/api/traffic/clients?period=day&anchor="+today+"&activeOnly=false", nil)
+	engine.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200; body=%s", rec.Code, rec.Body.String())
+	}
+
+	var env struct {
+		Success bool `json:"success"`
+		Obj     struct {
+			Items []struct {
+				Email string          `json:"email"`
+				Total int64           `json:"total"`
+				Nodes json.RawMessage `json:"nodes"`
+			} `json:"items"`
+		} `json:"obj"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &env); err != nil {
+		t.Fatalf("unmarshal response: %v", err)
+	}
+	if !env.Success || len(env.Obj.Items) != 2 {
+		t.Fatalf("unexpected envelope: %s", rec.Body.String())
+	}
+
+	var aliceNodes []service.TrafficNodeBreakdownItem
+	if err := json.Unmarshal(env.Obj.Items[0].Nodes, &aliceNodes); err != nil {
+		t.Fatalf("unmarshal alice nodes: %v", err)
+	}
+	if len(aliceNodes) != 2 || aliceNodes[0].NodeName != "HK-01" || aliceNodes[0].Total != 1000 || aliceNodes[1].NodeName != "Local" || aliceNodes[1].Total != 500 {
+		t.Fatalf("unexpected alice nodes: %+v", aliceNodes)
+	}
+	if string(env.Obj.Items[1].Nodes) != "[]" {
+		t.Fatalf("idle client nodes JSON = %s, want []", string(env.Obj.Items[1].Nodes))
+	}
+}

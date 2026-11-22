@@ -4621,7 +4621,7 @@ export const SCHEMAS: Record<string, unknown> = {
     "type": "object"
   },
   "TrafficClientRankItem": {
-    "description": "TrafficClientRankItem holds one client's period usage and live speed in the ranking list.",
+    "description": "TrafficClientRankItem holds one client's period usage, per-node breakdown, and live speed in the ranking list.",
     "properties": {
       "deleted": {
         "example": false,
@@ -4640,6 +4640,12 @@ export const SCHEMAS: Record<string, unknown> = {
       "email": {
         "example": "alice@example.com",
         "type": "string"
+      },
+      "nodes": {
+        "items": {
+          "$ref": "#/components/schemas/TrafficNodeBreakdownItem"
+        },
+        "type": "array"
       },
       "online": {
         "example": true,
@@ -4670,6 +4676,7 @@ export const SCHEMAS: Record<string, unknown> = {
       "down",
       "downSpeed",
       "email",
+      "nodes",
       "online",
       "sharePct",
       "total",
@@ -4715,7 +4722,7 @@ export const SCHEMAS: Record<string, unknown> = {
     "type": "object"
   },
   "TrafficNodeBreakdownItem": {
-    "description": "TrafficNodeBreakdownItem holds one node's share inside a client's detail drawer.",
+    "description": "TrafficNodeBreakdownItem holds one node's share of a client's traffic.",
     "properties": {
       "deleted": {
         "example": false,

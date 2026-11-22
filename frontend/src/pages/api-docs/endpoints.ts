@@ -2874,6 +2874,8 @@ export const sections: readonly Section[] = [
         method: 'GET',
         path: '/panel/api/traffic/clients',
         summary: 'Return a paginated, searchable, sortable ranking of clients for a period.',
+        description:
+          'Each returned client item includes its non-zero per-node traffic breakdown (`nodes`) for the same period, matching GET /panel/api/traffic/client/:email.',
         params: [
           {
             name: 'period',
