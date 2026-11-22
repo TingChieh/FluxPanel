@@ -1,10 +1,16 @@
 package service
 
 import (
+	"fmt"
+	"reflect"
+	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/TingChieh/FluxPanel/internal/database/model"
+
+	"gorm.io/gorm"
 )
 
 func setPanelTimeLocationForTest(t *testing.T, tz string) {
@@ -317,5 +323,205 @@ func TestTrafficAnalytics_ActiveClientsNeverExceedsTotalClients(t *testing.T) {
 	}
 	if res.Summary.ActiveClients != 1 || res.Summary.TotalClients != 1 {
 		t.Fatalf("active/total clients = (%d, %d), want (1, 1)", res.Summary.ActiveClients, res.Summary.TotalClients)
+	}
+}
+
+func TestTrafficAnalytics_ClientsPageNodeBreakdownMatchesDetailAndAvoidsNPlusOne(t *testing.T) {
+	db := initTrafficLedgerTestDB(t)
+	ResetLiveSpeedsForTest()
+	t.Cleanup(ResetLiveSpeedsForTest)
+	setPanelTimeLocationForTest(t, "UTC")
+
+	now := time.Date(2026, 11, 20, 12, 0, 0, 0, time.UTC)
+	if err := db.Create(&[]model.Node{
+		{Id: 1, Name: "HK-01", Address: "198.51.100.1", Port: 2053, ApiToken: "t1", Guid: "g1", Enable: true, Status: "online"},
+		{Id: 2, Name: "JP-02", Address: "198.51.100.2", Port: 2053, ApiToken: "t2", Guid: "g2", Enable: false, Status: "offline"},
+	}).Error; err != nil {
+		t.Fatalf("seed nodes: %v", err)
+	}
+	if err := db.Create(&[]model.ClientRecord{
+		{Email: "alice", UUID: "u1", SubID: "s1", Enable: true},
+		{Email: "bob", UUID: "u2", SubID: "s2", Enable: true},
+		{Email: "idle", UUID: "u3", SubID: "s3", Enable: true},
+	}).Error; err != nil {
+		t.Fatalf("seed clients: %v", err)
+	}
+
+	h1 := now.Truncate(time.Hour).Unix()
+	h2 := now.Add(-time.Hour).Truncate(time.Hour).Unix()
+	if err := db.Create(&[]model.TrafficHourly{
+		{HourBucket: h1, NodeId: 0, Email: "alice", Up: 100, Down: 300},
+		{HourBucket: h2, NodeId: 1, Email: "alice", Up: 200, Down: 400},
+		{HourBucket: h1, NodeId: 2, Email: "alice", Up: 0, Down: 0},    // zero traffic: excluded
+		{HourBucket: h1, NodeId: 99, Email: "alice", Up: 25, Down: 75}, // deleted node
+		{HourBucket: h1, NodeId: 2, Email: "bob", Up: 50, Down: 150},
+		{HourBucket: h1, NodeId: 0, Email: "ghost", Up: 30, Down: 70}, // deleted client
+	}).Error; err != nil {
+		t.Fatalf("seed hourly: %v", err)
+	}
+	// Unflushed in-memory delta on node 1 for alice must be merged identically.
+	RecordTrafficDelta(now, 1, "alice", 50, 50)
+
+	svc := TrafficAnalyticsService{nowFn: func() time.Time { return now }}
+	page, err := svc.GetClientsPage("day", "2026-11-20", "", "traffic", false, 1, 10)
+	if err != nil {
+		t.Fatalf("GetClientsPage: %v", err)
+	}
+	if page.Total != 4 || len(page.Items) != 4 {
+		t.Fatalf("page total/len = (%d, %d), want (4, 4)", page.Total, len(page.Items))
+	}
+
+	byEmail := make(map[string]TrafficClientRankItem, len(page.Items))
+	for _, item := range page.Items {
+		byEmail[item.Email] = item
+		if item.Nodes == nil {
+			t.Fatalf("client %q has nil Nodes slice; want non-nil slice for JSON []", item.Email)
+		}
+		var sumUp, sumDown, sumTotal int64
+		for _, n := range item.Nodes {
+			if n.Total <= 0 {
+				t.Fatalf("client %q returned zero-traffic node %+v", item.Email, n)
+			}
+			sumUp += n.Up
+			sumDown += n.Down
+			sumTotal += n.Total
+		}
+		if sumUp != item.Up || sumDown != item.Down || sumTotal != item.Total {
+			t.Fatalf("client %q node sums (%d, %d, %d) != client totals (%d, %d, %d)",
+				item.Email, sumUp, sumDown, sumTotal, item.Up, item.Down, item.Total)
+		}
+	}
+
+	alice := byEmail["alice"]
+	detail, err := svc.GetClientDetail("alice", "day", "2026-11-20")
+	if err != nil {
+		t.Fatalf("GetClientDetail(alice): %v", err)
+	}
+	if !reflect.DeepEqual(alice.Nodes, detail.Nodes) {
+		t.Fatalf("alice rank nodes != detail nodes:\nrank:   %+v\ndetail: %+v", alice.Nodes, detail.Nodes)
+	}
+	if len(alice.Nodes) != 3 {
+		t.Fatalf("alice nodes len = %d, want 3 (HK-01, Local, Node #99; zero node 2 excluded)", len(alice.Nodes))
+	}
+	if alice.Nodes[0].NodeId != 1 || alice.Nodes[0].NodeName != "HK-01" || alice.Nodes[0].Status != "online" || alice.Nodes[0].Total != 700 {
+		t.Fatalf("unexpected alice top node: %+v", alice.Nodes[0])
+	}
+	if alice.Nodes[1].NodeId != 0 || alice.Nodes[1].NodeName != "Local" || alice.Nodes[1].Total != 400 {
+		t.Fatalf("unexpected alice second node: %+v", alice.Nodes[1])
+	}
+	if alice.Nodes[2].NodeId != 99 || alice.Nodes[2].NodeName != "Node #99" || !alice.Nodes[2].Deleted || alice.Nodes[2].Status != "deleted" {
+		t.Fatalf("unexpected alice deleted node: %+v", alice.Nodes[2])
+	}
+
+	bob := byEmail["bob"]
+	if len(bob.Nodes) != 1 || bob.Nodes[0].NodeId != 2 || bob.Nodes[0].NodeName != "JP-02" || bob.Nodes[0].Status != "offline" {
+		t.Fatalf("unexpected bob nodes: %+v", bob.Nodes)
+	}
+
+	idle := byEmail["idle"]
+	if len(idle.Nodes) != 0 {
+		t.Fatalf("expected idle client to have 0 nodes, got %+v", idle.Nodes)
+	}
+
+	// Verify pagination, search, and activeOnly still return exact per-node data.
+	paged, err := svc.GetClientsPage("day", "2026-11-20", "", "traffic", true, 2, 2)
+	if err != nil {
+		t.Fatalf("GetClientsPage page 2: %v", err)
+	}
+	if paged.Total != 3 || len(paged.Items) != 1 || paged.Items[0].Email != "ghost" {
+		t.Fatalf("page 2 activeOnly = %+v, want [ghost]", paged.Items)
+	}
+	if len(paged.Items[0].Nodes) != 1 || paged.Items[0].Nodes[0].NodeId != 0 || paged.Items[0].Nodes[0].Total != 100 {
+		t.Fatalf("ghost nodes on page 2 = %+v", paged.Items[0].Nodes)
+	}
+
+	// Verify batched query count does not scale per client (no N+1).
+	for i := 0; i < 12; i++ {
+		em := fmt.Sprintf("bulk-%02d", i)
+		if err := db.Create(&model.TrafficHourly{
+			HourBucket: h1, NodeId: 1, Email: em, Up: 10, Down: 20,
+		}).Error; err != nil {
+			t.Fatalf("seed bulk client %s: %v", em, err)
+		}
+	}
+	var hourlyQueries atomic.Int32
+	const cbName = "test:count_traffic_hourly_queries"
+	countHourly := func(tx *gorm.DB) {
+		if strings.Contains(tx.Statement.SQL.String(), "traffic_hourlies") {
+			hourlyQueries.Add(1)
+		}
+	}
+	if err := db.Callback().Query().After("gorm:query").Register(cbName, countHourly); err != nil {
+		t.Fatalf("register query callback: %v", err)
+	}
+	if err := db.Callback().Row().After("gorm:row").Register(cbName, countHourly); err != nil {
+		t.Fatalf("register row callback: %v", err)
+	}
+	t.Cleanup(func() {
+		_ = db.Callback().Query().Remove(cbName)
+		_ = db.Callback().Row().Remove(cbName)
+	})
+
+	bulkPage, err := svc.GetClientsPage("day", "2026-11-20", "", "traffic", true, 1, 25)
+	if err != nil {
+		t.Fatalf("GetClientsPage bulk: %v", err)
+	}
+	if len(bulkPage.Items) != 15 {
+		t.Fatalf("bulk page len = %d, want 15", len(bulkPage.Items))
+	}
+	// Expected traffic_hourlies queries: 1 scalar total + 1 by-email + 1 batched by-email-and-node = 3.
+	if got := hourlyQueries.Load(); got != 3 {
+		t.Fatalf("traffic_hourlies query count for 15 clients = %d, want 3 (no N+1)", got)
+	}
+}
+
+func TestTrafficAnalytics_ClientsPageNodeBreakdownAcrossCutoffAndHalfHourTZ(t *testing.T) {
+	db := initTrafficLedgerTestDB(t)
+	ResetLiveSpeedsForTest()
+	t.Cleanup(ResetLiveSpeedsForTest)
+	setPanelTimeLocationForTest(t, "Asia/Kolkata")
+
+	loc, err := time.LoadLocation("Asia/Kolkata")
+	if err != nil {
+		t.Fatalf("load tz: %v", err)
+	}
+	now := time.Date(2026, 11, 20, 15, 0, 0, 0, loc)
+	// Week containing cutoff 2026-08-22 is 2026-08-17..2026-08-23.
+	if err := db.Create(&model.Node{
+		Id: 1, Name: "SG-01", Address: "198.51.100.5", Port: 2053, ApiToken: "t", Guid: "g5", Enable: true, Status: "online",
+	}).Error; err != nil {
+		t.Fatalf("seed node: %v", err)
+	}
+	if err := db.Create(&[]model.TrafficDaily{
+		{Date: "2026-08-20", NodeId: 0, Email: "alice", Up: 100, Down: 200},
+		{Date: "2026-08-21", NodeId: 1, Email: "alice", Up: 150, Down: 250},
+	}).Error; err != nil {
+		t.Fatalf("seed daily: %v", err)
+	}
+	// Hourly on 2026-08-22 (>= cutoff) plus boundary hour on 2026-08-16 23:30 +05:30 (outside week).
+	inWeekHour := time.Date(2026, 8, 22, 10, 0, 0, 0, loc).UTC().Truncate(time.Hour).Unix()
+	prevDayBoundaryHour := time.Date(2026, 8, 16, 23, 45, 0, 0, loc).UTC().Truncate(time.Hour).Unix()
+	if err := db.Create(&[]model.TrafficHourly{
+		{HourBucket: inWeekHour, NodeId: 1, Email: "alice", Up: 50, Down: 50},
+		{HourBucket: prevDayBoundaryHour, NodeId: 0, Email: "alice", Up: 9999, Down: 9999},
+	}).Error; err != nil {
+		t.Fatalf("seed hourly: %v", err)
+	}
+	RecordTrafficDelta(time.Date(2026, 8, 23, 23, 45, 0, 0, loc), 0, "alice", 20, 80)
+
+	svc := TrafficAnalyticsService{nowFn: func() time.Time { return now }}
+	page, err := svc.GetClientsPage("week", "2026-08-22", "", "traffic", true, 1, 10)
+	if err != nil {
+		t.Fatalf("GetClientsPage week: %v", err)
+	}
+	detail, err := svc.GetClientDetail("alice", "week", "2026-08-22")
+	if err != nil {
+		t.Fatalf("GetClientDetail week: %v", err)
+	}
+	if len(page.Items) != 1 || page.Items[0].Total != 900 || detail.Summary.Total != 900 {
+		t.Fatalf("week totals mismatch: page=%+v detail=%+v", page.Items, detail.Summary)
+	}
+	if !reflect.DeepEqual(page.Items[0].Nodes, detail.Nodes) {
+		t.Fatalf("week rank nodes != detail nodes:\nrank:   %+v\ndetail: %+v", page.Items[0].Nodes, detail.Nodes)
 	}
 }

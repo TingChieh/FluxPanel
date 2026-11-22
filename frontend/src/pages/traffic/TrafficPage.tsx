@@ -41,6 +41,8 @@ import type { LiveSpeed, TrafficPeriod, TrafficSort } from '@/schemas/traffic';
 import TrafficDetailDrawer, { type TrafficDrawerTarget } from './TrafficDetailDrawer';
 import './TrafficPage.css';
 
+const MAX_VISIBLE_CLIENT_NODES = 6;
+
 function shiftAnchor(anchor: string, period: TrafficPeriod, delta: number): string {
   const base = dayjs(anchor);
   if (!base.isValid()) return anchor;
@@ -495,6 +497,63 @@ export default function TrafficPage() {
                               <span>{item.sharePct}%</span>
                             </div>
                             <Progress percent={item.sharePct} showInfo={false} size="small" />
+                            {item.nodes.length > 0 && (
+                              <div
+                                className="traffic-client-nodes"
+                                data-testid={`traffic-client-nodes-${item.email}`}
+                                aria-label={t('pages.traffic.nodeDistribution')}
+                              >
+                                <span className="traffic-client-nodes-label">
+                                  {t('pages.traffic.nodeDistribution')}
+                                </span>
+                                {item.nodes.slice(0, MAX_VISIBLE_CLIENT_NODES).map((node) => {
+                                  const nodeLabel =
+                                    node.nodeId === 0
+                                      ? t('pages.traffic.localNode')
+                                      : node.nodeName;
+                                  return (
+                                    <span
+                                      key={node.nodeId}
+                                      className="traffic-client-node-chip"
+                                      title={`${nodeLabel}: ${SizeFormatter.sizeFormat(node.total)} (${node.sharePct}%)`}
+                                    >
+                                      <span className={`traffic-status-dot is-${node.status}`} />
+                                      <span className="traffic-client-node-name">{nodeLabel}</span>
+                                      {node.deleted && (
+                                        <span className="traffic-client-node-deleted">
+                                          ({t('pages.traffic.deleted')})
+                                        </span>
+                                      )}
+                                      <span className="traffic-client-node-value">
+                                        {SizeFormatter.sizeFormat(node.total)}
+                                      </span>
+                                      <span className="traffic-client-node-share">
+                                        {node.sharePct}%
+                                      </span>
+                                    </span>
+                                  );
+                                })}
+                                {item.nodes.length > MAX_VISIBLE_CLIENT_NODES && (
+                                  <span
+                                    className="traffic-client-node-chip traffic-client-node-more"
+                                    title={item.nodes
+                                      .slice(MAX_VISIBLE_CLIENT_NODES)
+                                      .map((node) => {
+                                        const nodeLabel =
+                                          node.nodeId === 0
+                                            ? t('pages.traffic.localNode')
+                                            : node.nodeName;
+                                        return `${nodeLabel}: ${SizeFormatter.sizeFormat(node.total)} (${node.sharePct}%)`;
+                                      })
+                                      .join(', ')}
+                                  >
+                                    {t('pages.traffic.moreNodes', {
+                                      count: item.nodes.length - MAX_VISIBLE_CLIENT_NODES,
+                                    })}
+                                  </span>
+                                )}
+                              </div>
+                            )}
                           </button>
                         );
                       })}

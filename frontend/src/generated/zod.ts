@@ -1117,6 +1117,7 @@ export const TrafficClientRankItemSchema = z.object({
   down: z.number().int(),
   downSpeed: z.number().int(),
   email: z.string(),
+  nodes: z.array(z.lazy(() => TrafficNodeBreakdownItemSchema)),
   online: z.boolean(),
   sharePct: z.number(),
   total: z.number().int(),

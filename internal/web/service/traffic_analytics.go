@@ -59,17 +59,18 @@ type TrafficOverviewSummary struct {
 	HourlyExpired  bool     `json:"hourlyExpired" example:"false"`
 }
 
-// TrafficClientRankItem holds one client's period usage and live speed in the ranking list.
+// TrafficClientRankItem holds one client's period usage, per-node breakdown, and live speed in the ranking list.
 type TrafficClientRankItem struct {
-	Email     string  `json:"email" example:"alice@example.com"`
-	Up        int64   `json:"up" example:"268435456"`
-	Down      int64   `json:"down" example:"1073741824"`
-	Total     int64   `json:"total" example:"1342177280"`
-	SharePct  float64 `json:"sharePct" example:"20.83"`
-	Online    bool    `json:"online" example:"true"`
-	UpSpeed   int64   `json:"upSpeed" example:"65536"`
-	DownSpeed int64   `json:"downSpeed" example:"524288"`
-	Deleted   bool    `json:"deleted" example:"false"`
+	Email     string                     `json:"email" example:"alice@example.com"`
+	Up        int64                      `json:"up" example:"268435456"`
+	Down      int64                      `json:"down" example:"1073741824"`
+	Total     int64                      `json:"total" example:"1342177280"`
+	SharePct  float64                    `json:"sharePct" example:"20.83"`
+	Online    bool                       `json:"online" example:"true"`
+	UpSpeed   int64                      `json:"upSpeed" example:"65536"`
+	DownSpeed int64                      `json:"downSpeed" example:"524288"`
+	Deleted   bool                       `json:"deleted" example:"false"`
+	Nodes     []TrafficNodeBreakdownItem `json:"nodes"`
 }
 
 // TrafficNodeRankItem holds one node's period usage and live speed in the ranking list.
@@ -110,7 +111,7 @@ type TrafficClientsPageResponse struct {
 	Items       []TrafficClientRankItem `json:"items"`
 }
 
-// TrafficNodeBreakdownItem holds one node's share inside a client's detail drawer.
+// TrafficNodeBreakdownItem holds one node's share of a client's traffic.
 type TrafficNodeBreakdownItem struct {
 	NodeId   int     `json:"nodeId" example:"1"`
 	NodeName string  `json:"nodeName" example:"HK-01"`
@@ -343,6 +344,8 @@ func resolveTrafficRange(period, anchor string, now time.Time, loc *time.Locatio
 type trafficFilter struct {
 	nodeID      *int
 	email       *string
+	emails      []string
+	emailSet    map[string]struct{}
 	nonEmpty    bool
 	emailSearch string
 }
@@ -396,6 +399,8 @@ func applyTrafficFilter(q *gorm.DB, filter trafficFilter) *gorm.DB {
 	}
 	if filter.email != nil {
 		q = q.Where("email = ?", *filter.email)
+	} else if len(filter.emails) > 0 {
+		q = q.Where("email IN ?", filter.emails)
 	} else if filter.nonEmpty {
 		q = q.Where("email <> ''")
 	}
@@ -412,7 +417,14 @@ func matchesPendingFilter(k TrafficLedgerKey, filter trafficFilter) bool {
 	if filter.email != nil && k.Email != *filter.email {
 		return false
 	}
-	if filter.email == nil && filter.nonEmpty && k.Email == "" {
+	if len(filter.emailSet) > 0 {
+		if _, ok := filter.emailSet[k.Email]; !ok {
+			return false
+		}
+	} else if len(filter.emails) > 0 && !slices.Contains(filter.emails, k.Email) {
+		return false
+	}
+	if filter.email == nil && len(filter.emails) == 0 && len(filter.emailSet) == 0 && filter.nonEmpty && k.Email == "" {
 		return false
 	}
 	if filter.emailSearch != "" && !strings.Contains(strings.ToLower(k.Email), strings.ToLower(filter.emailSearch)) {
@@ -613,24 +625,50 @@ func queryTrafficByEmail(db *gorm.DB, plan trafficWindowPlan, pending map[Traffi
 		}
 	}
 	if plan.hourlyEnd > plan.hourlyStart {
-		// Group in SQL directly by email over the exact local-midnight-aligned [hourlyStart, hourlyEnd) window.
-		var rows []struct {
-			Email string
-			Up    int64
-			Down  int64
-		}
-		q := applyTrafficFilter(
-			db.Model(&model.TrafficHourly{}).Where("hour_bucket >= ? AND hour_bucket < ?", plan.hourlyStart, plan.hourlyEnd),
-			filter,
-		)
-		if err := q.Select("email, COALESCE(SUM(up), 0) AS up, COALESCE(SUM(down), 0) AS down").Group("email").Scan(&rows).Error; err != nil {
-			return nil, err
-		}
-		for _, r := range rows {
-			cur := byEmail[r.Email]
-			cur.Up += r.Up
-			cur.Down += r.Down
-			byEmail[r.Email] = cur
+		if !hourlyPlanNeedsDateFilter(plan) {
+			// Group in SQL directly by email over the exact local-midnight-aligned [hourlyStart, hourlyEnd) window.
+			var rows []struct {
+				Email string
+				Up    int64
+				Down  int64
+			}
+			q := applyTrafficFilter(
+				db.Model(&model.TrafficHourly{}).Where("hour_bucket >= ? AND hour_bucket < ?", plan.hourlyStart, plan.hourlyEnd),
+				filter,
+			)
+			if err := q.Select("email, COALESCE(SUM(up), 0) AS up, COALESCE(SUM(down), 0) AS down").Group("email").Scan(&rows).Error; err != nil {
+				return nil, err
+			}
+			for _, r := range rows {
+				cur := byEmail[r.Email]
+				cur.Up += r.Up
+				cur.Down += r.Down
+				byEmail[r.Email] = cur
+			}
+		} else {
+			var rows []struct {
+				HourBucket int64
+				Email      string
+				Up         int64
+				Down       int64
+			}
+			q := applyTrafficFilter(
+				db.Model(&model.TrafficHourly{}).Where("hour_bucket >= ? AND hour_bucket < ?", plan.hourlyStart, plan.hourlyEnd),
+				filter,
+			)
+			if err := q.Select("hour_bucket, email, COALESCE(SUM(up), 0) AS up, COALESCE(SUM(down), 0) AS down").Group("hour_bucket, email").Scan(&rows).Error; err != nil {
+				return nil, err
+			}
+			for _, r := range rows {
+				ds := time.Unix(r.HourBucket, 0).In(plan.loc).Format("2006-01-02")
+				if _, ok := plan.hourlyDateSet[ds]; !ok {
+					continue
+				}
+				cur := byEmail[r.Email]
+				cur.Up += r.Up
+				cur.Down += r.Down
+				byEmail[r.Email] = cur
+			}
 		}
 		for k, d := range pending {
 			if !matchesPendingFilter(k, filter) {
@@ -646,6 +684,139 @@ func queryTrafficByEmail(db *gorm.DB, plan trafficWindowPlan, pending map[Traffi
 		}
 	}
 	return byEmail, nil
+}
+
+func hourlyPlanNeedsDateFilter(plan trafficWindowPlan) bool {
+	if plan.bucketUnit != "day" || plan.hourlyEnd <= plan.hourlyStart {
+		return false
+	}
+	_, startOK := plan.hourlyDateSet[time.Unix(plan.hourlyStart, 0).In(plan.loc).Format("2006-01-02")]
+	_, endOK := plan.hourlyDateSet[time.Unix(plan.hourlyEnd-1, 0).In(plan.loc).Format("2006-01-02")]
+	return !startOK || !endOK
+}
+
+func addEmailNodeDelta(dst map[string]map[int]TrafficDelta, email string, nodeID int, up, down int64) {
+	byNode := dst[email]
+	if byNode == nil {
+		byNode = make(map[int]TrafficDelta)
+		dst[email] = byNode
+	}
+	cur := byNode[nodeID]
+	cur.Up += up
+	cur.Down += down
+	byNode[nodeID] = cur
+}
+
+func queryTrafficByEmailAndNode(db *gorm.DB, plan trafficWindowPlan, pending map[TrafficLedgerKey]TrafficDelta, filter trafficFilter) (map[string]map[int]TrafficDelta, error) {
+	byEmailNode := make(map[string]map[int]TrafficDelta)
+	if len(plan.dailyDates) > 0 {
+		var rows []struct {
+			Email  string
+			NodeId int
+			Up     int64
+			Down   int64
+		}
+		q := applyTrafficFilter(db.Model(&model.TrafficDaily{}).Where("date IN ?", plan.dailyDates), filter)
+		if err := q.Select("email, node_id, COALESCE(SUM(up), 0) AS up, COALESCE(SUM(down), 0) AS down").Group("email, node_id").Scan(&rows).Error; err != nil {
+			return nil, err
+		}
+		for _, r := range rows {
+			addEmailNodeDelta(byEmailNode, r.Email, r.NodeId, r.Up, r.Down)
+		}
+	}
+	if plan.hourlyEnd > plan.hourlyStart {
+		if !hourlyPlanNeedsDateFilter(plan) {
+			var rows []struct {
+				Email  string
+				NodeId int
+				Up     int64
+				Down   int64
+			}
+			q := applyTrafficFilter(
+				db.Model(&model.TrafficHourly{}).Where("hour_bucket >= ? AND hour_bucket < ?", plan.hourlyStart, plan.hourlyEnd),
+				filter,
+			)
+			if err := q.Select("email, node_id, COALESCE(SUM(up), 0) AS up, COALESCE(SUM(down), 0) AS down").Group("email, node_id").Scan(&rows).Error; err != nil {
+				return nil, err
+			}
+			for _, r := range rows {
+				addEmailNodeDelta(byEmailNode, r.Email, r.NodeId, r.Up, r.Down)
+			}
+		} else {
+			var rows []struct {
+				HourBucket int64
+				Email      string
+				NodeId     int
+				Up         int64
+				Down       int64
+			}
+			q := applyTrafficFilter(
+				db.Model(&model.TrafficHourly{}).Where("hour_bucket >= ? AND hour_bucket < ?", plan.hourlyStart, plan.hourlyEnd),
+				filter,
+			)
+			if err := q.Select("hour_bucket, email, node_id, COALESCE(SUM(up), 0) AS up, COALESCE(SUM(down), 0) AS down").Group("hour_bucket, email, node_id").Scan(&rows).Error; err != nil {
+				return nil, err
+			}
+			for _, r := range rows {
+				ds := time.Unix(r.HourBucket, 0).In(plan.loc).Format("2006-01-02")
+				if _, ok := plan.hourlyDateSet[ds]; !ok {
+					continue
+				}
+				addEmailNodeDelta(byEmailNode, r.Email, r.NodeId, r.Up, r.Down)
+			}
+		}
+		for k, d := range pending {
+			if !matchesPendingFilter(k, filter) {
+				continue
+			}
+			if _, ok := pendingBucketKey(k, plan); !ok {
+				continue
+			}
+			addEmailNodeDelta(byEmailNode, k.Email, k.NodeId, d.Up, d.Down)
+		}
+	}
+	return byEmailNode, nil
+}
+
+func resolveTrafficNodeMeta(nodeID int, nodeMap map[int]model.Node, localStatus string) (name, status string, deleted bool) {
+	if nodeID == 0 {
+		return "Local", localStatus, false
+	}
+	if n, ok := nodeMap[nodeID]; ok {
+		if n.Enable && n.Status == "online" {
+			return n.Name, "online", false
+		}
+		return n.Name, "offline", false
+	}
+	return fmt.Sprintf("Node #%d", nodeID), "deleted", true
+}
+
+func buildClientNodeBreakdown(nodeTotals map[int]TrafficDelta, clientTotal int64, nodeMap map[int]model.Node, localStatus string) []TrafficNodeBreakdownItem {
+	nodes := make([]TrafficNodeBreakdownItem, 0, len(nodeTotals))
+	for id, d := range nodeTotals {
+		tot := d.Up + d.Down
+		if tot <= 0 {
+			continue
+		}
+		nodeName, status, deleted := resolveTrafficNodeMeta(id, nodeMap, localStatus)
+		nodes = append(nodes, TrafficNodeBreakdownItem{
+			NodeId:   id,
+			NodeName: nodeName,
+			Status:   status,
+			Up:       d.Up,
+			Down:     d.Down,
+			Total:    tot,
+			SharePct: calcSharePct(tot, clientTotal),
+			Deleted:  deleted,
+		})
+	}
+	slices.SortFunc(nodes, func(a, b TrafficNodeBreakdownItem) int {
+		if c := cmp.Compare(b.Total, a.Total); c != 0 {
+			return c
+		}
+		return cmp.Compare(a.NodeId, b.NodeId)
+	})
+	return nodes
 }
 
 func buildSeriesPoints(specs []trafficBucketSpec, byKey map[string]TrafficDelta) []TrafficSeriesPoint {
@@ -831,29 +1002,18 @@ func (s *TrafficAnalyticsService) GetOverview(period, anchor string) (*TrafficOv
 	for id := range nodeIDSet {
 		d := nodeTotals[id]
 		sp := live.Nodes[id]
+		nodeName, status, deleted := resolveTrafficNodeMeta(id, nodeMap, localStatus)
 		item := TrafficNodeRankItem{
 			NodeId:    id,
+			NodeName:  nodeName,
+			Status:    status,
 			Up:        d.Up,
 			Down:      d.Down,
 			Total:     d.Up + d.Down,
 			SharePct:  calcSharePct(d.Up+d.Down, total),
 			UpSpeed:   sp.Up,
 			DownSpeed: sp.Down,
-		}
-		if id == 0 {
-			item.NodeName = "Local"
-			item.Status = localStatus
-		} else if n, ok := nodeMap[id]; ok {
-			item.NodeName = n.Name
-			if n.Enable && n.Status == "online" {
-				item.Status = "online"
-			} else {
-				item.Status = "offline"
-			}
-		} else {
-			item.NodeName = fmt.Sprintf("Node #%d", id)
-			item.Status = "deleted"
-			item.Deleted = true
+			Deleted:   deleted,
 		}
 		nodeItems = append(nodeItems, item)
 	}
@@ -939,10 +1099,19 @@ func (s *TrafficAnalyticsService) GetClientsPage(period, anchor, search, sortBy 
 	db := database.GetDB()
 	qSearch := strings.TrimSpace(search)
 
+	clientSet, nodeMap, err := loadExistingClientsAndNodes(db)
+	if err != nil {
+		return nil, err
+	}
+	onlineSet := s.onlineEmailSet()
+	live := GetLiveSpeedSnapshot(now)
+
 	var (
-		periodUp     int64
-		periodDown   int64
-		clientTotals map[string]TrafficDelta
+		periodUp    int64
+		periodDown  int64
+		totalCount  int
+		pageItems   []TrafficClientRankItem
+		byEmailNode map[string]map[int]TrafficDelta
 	)
 	if err := WithTrafficLedgerReadLock(func() error {
 		pending := SnapshotPendingTraffic()
@@ -950,90 +1119,115 @@ func (s *TrafficAnalyticsService) GetClientsPage(period, anchor, search, sortBy 
 		if periodUp, periodDown, innerErr = queryTrafficScalarTotal(db, curPlan, pending, trafficFilter{}); innerErr != nil {
 			return innerErr
 		}
-		clientTotals, innerErr = queryTrafficByEmail(db, curPlan, pending, trafficFilter{
+		clientTotals, innerErr := queryTrafficByEmail(db, curPlan, pending, trafficFilter{
 			nonEmpty:    true,
 			emailSearch: qSearch,
 		})
-		return innerErr
+		if innerErr != nil {
+			return innerErr
+		}
+		periodTotal := periodUp + periodDown
+
+		candidates := make(map[string]struct{}, len(clientSet)+len(clientTotals))
+		lowerSearch := strings.ToLower(qSearch)
+		for email := range clientSet {
+			if lowerSearch != "" && !strings.Contains(strings.ToLower(email), lowerSearch) {
+				continue
+			}
+			candidates[email] = struct{}{}
+		}
+		for email, d := range clientTotals {
+			if d.Up+d.Down > 0 {
+				candidates[email] = struct{}{}
+			}
+		}
+
+		items := make([]TrafficClientRankItem, 0, len(candidates))
+		for email := range candidates {
+			d := clientTotals[email]
+			tot := d.Up + d.Down
+			_, exists := clientSet[email]
+			_, online := onlineSet[email]
+			sp := live.Users[email]
+			hasLive := online || sp.Up > 0 || sp.Down > 0
+
+			if activeOnly {
+				if tot <= 0 && (!rng.includesToday || !hasLive) {
+					continue
+				}
+			}
+
+			items = append(items, TrafficClientRankItem{
+				Email:     email,
+				Up:        d.Up,
+				Down:      d.Down,
+				Total:     tot,
+				SharePct:  calcSharePct(tot, periodTotal),
+				Online:    online,
+				UpSpeed:   sp.Up,
+				DownSpeed: sp.Down,
+				Deleted:   !exists,
+			})
+		}
+
+		slices.SortFunc(items, func(a, b TrafficClientRankItem) int {
+			if sortBy == "speed" {
+				if c := cmp.Compare(b.UpSpeed+b.DownSpeed, a.UpSpeed+a.DownSpeed); c != 0 {
+					return c
+				}
+			}
+			if c := cmp.Compare(b.Total, a.Total); c != 0 {
+				return c
+			}
+			return cmp.Compare(a.Email, b.Email)
+		})
+
+		totalCount = len(items)
+		start := (page - 1) * pageSize
+		if start > totalCount {
+			start = totalCount
+		}
+		end := min(start+pageSize, totalCount)
+		pageItems = items[start:end]
+
+		pageEmails := make([]string, 0, len(pageItems))
+		pageEmailSet := make(map[string]struct{}, len(pageItems))
+		for _, item := range pageItems {
+			if item.Total > 0 {
+				pageEmails = append(pageEmails, item.Email)
+				pageEmailSet[item.Email] = struct{}{}
+			}
+		}
+		if len(pageEmails) > 0 {
+			byEmailNode, innerErr = queryTrafficByEmailAndNode(db, curPlan, pending, trafficFilter{
+				emails:   pageEmails,
+				emailSet: pageEmailSet,
+			})
+			if innerErr != nil {
+				return innerErr
+			}
+		}
+		return nil
 	}); err != nil {
 		return nil, err
 	}
-	periodTotal := periodUp + periodDown
 
-	clientSet, _, err := loadExistingClientsAndNodes(db)
-	if err != nil {
-		return nil, err
+	localStatus := s.localNodeStatus()
+	for i := range pageItems {
+		pageItems[i].Nodes = buildClientNodeBreakdown(
+			byEmailNode[pageItems[i].Email],
+			pageItems[i].Total,
+			nodeMap,
+			localStatus,
+		)
 	}
-	onlineSet := s.onlineEmailSet()
-	live := GetLiveSpeedSnapshot(now)
-
-	candidates := make(map[string]struct{}, len(clientSet)+len(clientTotals))
-	lowerSearch := strings.ToLower(qSearch)
-	for email := range clientSet {
-		if lowerSearch != "" && !strings.Contains(strings.ToLower(email), lowerSearch) {
-			continue
-		}
-		candidates[email] = struct{}{}
-	}
-	for email, d := range clientTotals {
-		if d.Up+d.Down > 0 {
-			candidates[email] = struct{}{}
-		}
-	}
-
-	items := make([]TrafficClientRankItem, 0, len(candidates))
-	for email := range candidates {
-		d := clientTotals[email]
-		tot := d.Up + d.Down
-		_, exists := clientSet[email]
-		_, online := onlineSet[email]
-		sp := live.Users[email]
-		hasLive := online || sp.Up > 0 || sp.Down > 0
-
-		if activeOnly {
-			if tot <= 0 && (!rng.includesToday || !hasLive) {
-				continue
-			}
-		}
-
-		items = append(items, TrafficClientRankItem{
-			Email:     email,
-			Up:        d.Up,
-			Down:      d.Down,
-			Total:     tot,
-			SharePct:  calcSharePct(tot, periodTotal),
-			Online:    online,
-			UpSpeed:   sp.Up,
-			DownSpeed: sp.Down,
-			Deleted:   !exists,
-		})
-	}
-
-	slices.SortFunc(items, func(a, b TrafficClientRankItem) int {
-		if sortBy == "speed" {
-			if c := cmp.Compare(b.UpSpeed+b.DownSpeed, a.UpSpeed+a.DownSpeed); c != 0 {
-				return c
-			}
-		}
-		if c := cmp.Compare(b.Total, a.Total); c != 0 {
-			return c
-		}
-		return cmp.Compare(a.Email, b.Email)
-	})
-
-	totalCount := len(items)
-	start := (page - 1) * pageSize
-	if start > totalCount {
-		start = totalCount
-	}
-	end := min(start+pageSize, totalCount)
 
 	return &TrafficClientsPageResponse{
 		Total:       totalCount,
 		Page:        page,
 		PageSize:    pageSize,
-		PeriodTotal: periodTotal,
-		Items:       items[start:end],
+		PeriodTotal: periodUp + periodDown,
+		Items:       pageItems,
 	}, nil
 }
 
@@ -1091,43 +1285,7 @@ func (s *TrafficAnalyticsService) GetClientDetail(email, period, anchor string) 
 	onlineSet := s.onlineEmailSet()
 	live := GetLiveSpeedSnapshot(now)
 
-	localStatus := s.localNodeStatus()
-	nodes := make([]TrafficNodeBreakdownItem, 0, len(nodeTotals))
-	for id, d := range nodeTotals {
-		tot := d.Up + d.Down
-		if tot <= 0 {
-			continue
-		}
-		item := TrafficNodeBreakdownItem{
-			NodeId:   id,
-			Up:       d.Up,
-			Down:     d.Down,
-			Total:    tot,
-			SharePct: calcSharePct(tot, total),
-		}
-		if id == 0 {
-			item.NodeName = "Local"
-			item.Status = localStatus
-		} else if n, ok := nodeMap[id]; ok {
-			item.NodeName = n.Name
-			if n.Enable && n.Status == "online" {
-				item.Status = "online"
-			} else {
-				item.Status = "offline"
-			}
-		} else {
-			item.NodeName = fmt.Sprintf("Node #%d", id)
-			item.Status = "deleted"
-			item.Deleted = true
-		}
-		nodes = append(nodes, item)
-	}
-	slices.SortFunc(nodes, func(a, b TrafficNodeBreakdownItem) int {
-		if c := cmp.Compare(b.Total, a.Total); c != 0 {
-			return c
-		}
-		return cmp.Compare(a.NodeId, b.NodeId)
-	})
+	nodes := buildClientNodeBreakdown(nodeTotals, total, nodeMap, s.localNodeStatus())
 
 	_, exists := clientSet[email]
 	_, online := onlineSet[email]
@@ -1214,26 +1372,12 @@ func (s *TrafficAnalyticsService) GetNodeDetail(nodeID int, period, anchor, sear
 	total := totalUp + totalDown
 	prevTotal := prevUp + prevDown
 
-	var nodeName, status string
-	var deleted bool
-	if nodeID == 0 {
-		nodeName = "Local"
-		status = s.localNodeStatus()
-	} else if n, ok := nodeMap[nodeID]; ok {
-		nodeName = n.Name
-		if n.Enable && n.Status == "online" {
-			status = "online"
-		} else {
-			status = "offline"
-		}
-	} else {
-		if total == 0 && prevTotal == 0 {
+	if nodeID != 0 {
+		if _, ok := nodeMap[nodeID]; !ok && total == 0 && prevTotal == 0 {
 			return nil, gorm.ErrRecordNotFound
 		}
-		nodeName = fmt.Sprintf("Node #%d", nodeID)
-		status = "deleted"
-		deleted = true
 	}
+	nodeName, status, deleted := resolveTrafficNodeMeta(nodeID, nodeMap, s.localNodeStatus())
 
 	onlineSet := s.onlineEmailSet()
 	live := GetLiveSpeedSnapshot(now)

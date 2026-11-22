@@ -1029,6 +1029,7 @@ export interface TrafficClientRankItem {
   down: number;
   downSpeed: number;
   email: string;
+  nodes: TrafficNodeBreakdownItem[];
   online: boolean;
   sharePct: number;
   total: number;

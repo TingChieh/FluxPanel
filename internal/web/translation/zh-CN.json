@@ -2179,6 +2179,8 @@
       "clientDetailTitle": "用户流量详情",
       "nodeDetailTitle": "节点流量详情",
       "nodeBreakdown": "各节点分摊",
+      "nodeDistribution": "节点分布",
+      "moreNodes": "+{count} 项",
       "clientBreakdown": "各用户消耗",
       "share": "占比",
       "noBreakdownData": "本周期暂无流量记录"
