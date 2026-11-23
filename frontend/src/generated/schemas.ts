@@ -2531,6 +2531,9 @@ export const SCHEMAS: Record<string, unknown> = {
       "auth": {
         "type": "string"
       },
+      "autoDisabled": {
+        "type": "boolean"
+      },
       "clientHostRuleIds": {
         "example": [
           1,

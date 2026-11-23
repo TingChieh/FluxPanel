@@ -1609,7 +1609,7 @@ func (s *ClientService) BulkSetEnable(inboundSvc *InboundService, emails []strin
 					return e
 				}
 				if e := tx.Model(&model.ClientRecord{}).Where("email IN ?", batch).
-					Updates(map[string]any{"enable": enable, "updated_at": now}).Error; e != nil {
+					Updates(map[string]any{"enable": enable, "auto_disabled": false, "updated_at": now}).Error; e != nil {
 					return e
 				}
 			}

@@ -46,11 +46,12 @@ _openapi:
       url: '#atomically-zero-client_traffics-client_global_traffics-and-node_client_traffics-for-every-child-email-of-the-account-while-preserving-traffic_hourlies-and-traffic_dailies-re-enabling-quota-depleted-children'
     - depth: 2
       title: Atomically retag one Shadowsocks or VLESS client on a single inbound to a
-        new target email keeping the exact same password or UUID. Enforces
-        RemoveUser strictly before AddUser over the runtime, rolls back DB and
-        runtime on failure, persists config.json, and leaves sourceEmail history
-        and other inbound attachments untouched.
-      url: '#atomically-retag-one-shadowsocks-or-vless-client-on-a-single-inbound-to-a-new-target-email-keeping-the-exact-same-password-or-uuid-enforces-removeuser-strictly-before-adduser-over-the-runtime-rolls-back-db-and-runtime-on-failure-persists-configjson-and-leaves-sourceemail-history-and-other-inbound-attachments-untouched'
+        new target email keeping the exact same password or UUID (node-sync
+        tokens allowed for master-to-node pushes). Enforces RemoveUser strictly
+        before AddUser over the runtime, rolls back DB and runtime on failure,
+        persists config.json, and leaves sourceEmail history and other inbound
+        attachments untouched.
+      url: '#atomically-retag-one-shadowsocks-or-vless-client-on-a-single-inbound-to-a-new-target-email-keeping-the-exact-same-password-or-uuid-node-sync-tokens-allowed-for-master-to-node-pushes-enforces-removeuser-strictly-before-adduser-over-the-runtime-rolls-back-db-and-runtime-on-failure-persists-configjson-and-leaves-sourceemail-history-and-other-inbound-attachments-untouched'
   structuredData:
     headings:
       - content: List all logical accounts with their bound child emails, inbound
@@ -83,11 +84,12 @@ _openapi:
           quota-depleted children.
         id: atomically-zero-client_traffics-client_global_traffics-and-node_client_traffics-for-every-child-email-of-the-account-while-preserving-traffic_hourlies-and-traffic_dailies-re-enabling-quota-depleted-children
       - content: Atomically retag one Shadowsocks or VLESS client on a single inbound to
-          a new target email keeping the exact same password or UUID. Enforces
-          RemoveUser strictly before AddUser over the runtime, rolls back DB and
-          runtime on failure, persists config.json, and leaves sourceEmail
-          history and other inbound attachments untouched.
-        id: atomically-retag-one-shadowsocks-or-vless-client-on-a-single-inbound-to-a-new-target-email-keeping-the-exact-same-password-or-uuid-enforces-removeuser-strictly-before-adduser-over-the-runtime-rolls-back-db-and-runtime-on-failure-persists-configjson-and-leaves-sourceemail-history-and-other-inbound-attachments-untouched
+          a new target email keeping the exact same password or UUID (node-sync
+          tokens allowed for master-to-node pushes). Enforces RemoveUser
+          strictly before AddUser over the runtime, rolls back DB and runtime on
+          failure, persists config.json, and leaves sourceEmail history and
+          other inbound attachments untouched.
+        id: atomically-retag-one-shadowsocks-or-vless-client-on-a-single-inbound-to-a-new-target-email-keeping-the-exact-same-password-or-uuid-node-sync-tokens-allowed-for-master-to-node-pushes-enforces-removeuser-strictly-before-adduser-over-the-runtime-rolls-back-db-and-runtime-on-failure-persists-configjson-and-leaves-sourceemail-history-and-other-inbound-attachments-untouched
     contents: []
 ---
 

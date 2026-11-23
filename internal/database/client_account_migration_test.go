@@ -47,6 +47,9 @@ func TestMigrateClientAccountsIdempotentAndPreservesLegacyClients(t *testing.T) 
 		if !migrator.HasColumn(&model.ClientRecord{}, "landing_tag") {
 			t.Fatalf("pass %d: clients.landing_tag column missing", pass)
 		}
+		if !migrator.HasColumn(&model.ClientRecord{}, "auto_disabled") {
+			t.Fatalf("pass %d: clients.auto_disabled column missing", pass)
+		}
 		if !migrator.HasIndex(&model.ClientRecord{}, "idx_clients_account_id") {
 			t.Fatalf("pass %d: idx_clients_account_id missing", pass)
 		}
@@ -58,7 +61,7 @@ func TestMigrateClientAccountsIdempotentAndPreservesLegacyClients(t *testing.T) 
 		if err := g.Where("email = ?", "legacy-user").First(&rec).Error; err != nil {
 			t.Fatalf("pass %d: legacy client lost: %v", pass, err)
 		}
-		if rec.AccountID != nil || rec.LandingTag != "" || rec.Password != "pwd-legacy" {
+		if rec.AccountID != nil || rec.LandingTag != "" || rec.AutoDisabled || rec.Password != "pwd-legacy" {
 			t.Fatalf("pass %d: legacy client altered: %+v", pass, rec)
 		}
 		CloseDB()

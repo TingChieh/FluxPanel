@@ -16,6 +16,7 @@ import (
 	"github.com/TingChieh/FluxPanel/internal/database"
 	"github.com/TingChieh/FluxPanel/internal/database/dbtest"
 	"github.com/TingChieh/FluxPanel/internal/database/model"
+	"github.com/TingChieh/FluxPanel/internal/web/runtime"
 	"github.com/TingChieh/FluxPanel/internal/xray"
 
 	_ "github.com/xtls/xray-core/app/dispatcher"
@@ -306,6 +307,119 @@ func TestSplitInboundClientRollsBackExistingTargetOnAddUserFailure(t *testing.T)
 	}
 	if trAfter.InboundId != ibOther.Id || trAfter.Total != 8192 || trAfter.ExpiryTime != origExpiry || trAfter.Reset != 14 {
 		t.Fatalf("existing target traffic metadata not restored: %+v", trAfter)
+	}
+}
+
+type recordingRemoteRetagger struct {
+	recordingLocalRuntime
+	retagCalls  [][4]string
+	deleteCalls []string
+	addCalls    []string
+	failRetag   error
+}
+
+func (r *recordingRemoteRetagger) DeleteUser(_ context.Context, _ *model.Inbound, email string) error {
+	r.mu.Lock()
+	r.deleteCalls = append(r.deleteCalls, email)
+	r.mu.Unlock()
+	return nil
+}
+
+func (r *recordingRemoteRetagger) AddClient(_ context.Context, _ *model.Inbound, c model.Client) error {
+	r.mu.Lock()
+	r.addCalls = append(r.addCalls, c.Email)
+	r.mu.Unlock()
+	return nil
+}
+
+func (r *recordingRemoteRetagger) RetagInboundClient(_ context.Context, ib *model.Inbound, sourceEmail, targetEmail, landingTag string) error {
+	r.mu.Lock()
+	r.retagCalls = append(r.retagCalls, [4]string{ib.Tag, sourceEmail, targetEmail, landingTag})
+	err := r.failRetag
+	r.mu.Unlock()
+	return err
+}
+
+func TestSplitInboundClientRemoteNodeUsesAtomicRetagRPCAndRollsBackOnError(t *testing.T) {
+	dbtest.InitDB(t, filepath.Join(t.TempDir(), "remote-split.db"))
+	if err := (&SettingService{}).SetRestartXrayOnClientDisable(true); err != nil {
+		t.Fatalf("SetRestartXrayOnClientDisable: %v", err)
+	}
+	isNeedXrayRestart.Store(false)
+
+	node := &model.Node{Id: 9, Name: "edge-9", Address: "198.51.100.9", Port: 2053, ApiToken: "tok", Guid: "edge-9-guid", Enable: true}
+	if err := database.GetDB().Create(node).Error; err != nil {
+		t.Fatalf("seed node: %v", err)
+	}
+	spy := &recordingRemoteRetagger{}
+	prev := runtime.GetManager()
+	mgr := runtime.NewManager(runtime.LocalDeps{})
+	mgr.SetRuntimeOverride(node.Id, spy)
+	runtime.SetManager(mgr)
+	t.Cleanup(func() {
+		mgr.SetRuntimeOverride(node.Id, nil)
+		runtime.SetManager(prev)
+	})
+
+	nodeID := node.Id
+	ibNode := &model.Inbound{
+		UserId: 1, Enable: true, Remark: "n9-ss", Listen: "0.0.0.0", Port: 20022,
+		Protocol: model.Shadowsocks, Tag: "n9-inbound-20022", NodeID: &nodeID,
+		Settings: `{"method":"2022-blake3-aes-256-gcm","password":"` + testSSKeyA + `","network":"tcp,udp","clients":[]}`,
+	}
+	if err := database.GetDB().Create(ibNode).Error; err != nil {
+		t.Fatalf("seed node inbound: %v", err)
+	}
+
+	clientSvc := &ClientService{}
+	inboundSvc := &InboundService{}
+	accSvc := &AccountService{}
+	if _, err := clientSvc.Create(inboundSvc, &ClientCreatePayload{
+		InboundIds: []int{ibNode.Id},
+		Client:     model.Client{Email: "alice", Password: testClientSSKey, Enable: true},
+	}); err != nil {
+		t.Fatalf("create alice on node inbound: %v", err)
+	}
+
+	// Failure path first: RetagInboundClient error must roll back master DB without calling DeleteUser/AddClient.
+	spy.failRetag = io.ErrUnexpectedEOF
+	if _, err := accSvc.SplitInboundClient(inboundSvc, &XrayService{}, ClientAccountSplitRequest{
+		InboundId:   ibNode.Id,
+		SourceEmail: "alice",
+		TargetEmail: "alice__exit-a",
+		LandingTag:  "to-exit-a",
+	}); err == nil {
+		t.Fatal("expected error when remote RetagInboundClient fails")
+	}
+	if _, err := clientSvc.GetRecordByEmail(nil, "alice__exit-a"); err == nil {
+		t.Fatal("master target record was not rolled back on remote retag error")
+	}
+
+	// Success path: exactly one RetagInboundClient call, zero DeleteUser/AddClient, zero restart flag.
+	spy.failRetag = nil
+	spy.retagCalls = nil
+	spy.deleteCalls = nil
+	spy.addCalls = nil
+	res, err := accSvc.SplitInboundClient(inboundSvc, &XrayService{}, ClientAccountSplitRequest{
+		InboundId:   ibNode.Id,
+		SourceEmail: "alice",
+		TargetEmail: "alice__exit-a",
+		LandingTag:  "to-exit-a",
+	})
+	if err != nil {
+		t.Fatalf("SplitInboundClient remote success: %v", err)
+	}
+	if !res.HotApplied {
+		t.Fatalf("expected HotApplied=true, got %+v", res)
+	}
+	if isNeedXrayRestart.Load() {
+		t.Fatal("remote atomic split must not mark master xray for restart")
+	}
+	if len(spy.deleteCalls) != 0 || len(spy.addCalls) != 0 {
+		t.Fatalf("remote split must not call DeleteUser/AddClient, got delete=%v add=%v", spy.deleteCalls, spy.addCalls)
+	}
+	if len(spy.retagCalls) != 1 || spy.retagCalls[0] != [4]string{"n9-inbound-20022", "alice", "alice__exit-a", "to-exit-a"} {
+		t.Fatalf("retagCalls = %+v, want single atomic RetagInboundClient", spy.retagCalls)
 	}
 }
 

@@ -759,6 +759,7 @@ export const EXAMPLES: Record<string, unknown> = {
     "adTag": "",
     "allowedIPs": "",
     "auth": "",
+    "autoDisabled": false,
     "clientHostRuleIds": [
       1,
       2

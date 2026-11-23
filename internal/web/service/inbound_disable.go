@@ -221,6 +221,16 @@ func (s *InboundService) disableInvalidClients(tx *gorm.DB, mutationBatch *traff
 		count += result.RowsAffected
 	}
 
+	if len(accEmails) > 0 {
+		for _, batch := range chunkStrings(accEmails, sqlInChunk) {
+			if err := tx.Model(&model.ClientRecord{}).
+				Where("email IN ? AND enable = ?", batch, true).
+				Updates(map[string]any{"enable": false, "auto_disabled": true, "updated_at": now}).Error; err != nil {
+				return false, count, nil, err
+			}
+		}
+	}
+
 	for _, batch := range chunkStrings(depletedEmails, sqlInChunk) {
 		if err := tx.Model(&model.ClientRecord{}).
 			Where("email IN ?", batch).

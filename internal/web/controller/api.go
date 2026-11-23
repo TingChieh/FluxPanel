@@ -107,6 +107,7 @@ var nodeSyncScopeAllow = map[string]map[string]struct{}{
 	"/clients/:email/detach":       {http.MethodPost: {}},
 	"/clients/update/:email":       {http.MethodPost: {}},
 	"/clients/update":              {http.MethodPost: {}},
+	"/accounts/splitFromInbound":   {http.MethodPost: {}},
 	"/server/restartXrayService":   {http.MethodPost: {}},
 	"/server/getWebCertFiles":      {http.MethodGet: {}},
 	"/server/descendants":          {http.MethodGet: {}},

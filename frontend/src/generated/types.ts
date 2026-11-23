@@ -577,6 +577,7 @@ export interface ClientRecord {
   adTag: string;
   allowedIPs: string;
   auth: string;
+  autoDisabled?: boolean;
   clientHostRuleIds?: number[];
   comment: string;
   createdAt: number;

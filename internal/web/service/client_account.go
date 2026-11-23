@@ -400,11 +400,22 @@ func (s *AccountService) Update(inboundSvc *InboundService, clientSvc *ClientSer
 	}
 	if len(childEmails) > 0 && inboundSvc != nil && clientSvc != nil {
 		if !nextEnable {
-			_, nr, err := clientSvc.BulkSetEnable(inboundSvc, childEmails, false)
-			if err != nil {
-				return &existing, nr, err
+			var activeEmails []string
+			if err := db.Model(&model.ClientRecord{}).
+				Where("account_id = ? AND enable = ?", id, true).
+				Pluck("email", &activeEmails).Error; err != nil {
+				return &existing, false, err
 			}
-			needRestart = needRestart || nr
+			if len(activeEmails) > 0 {
+				_, nr, err := clientSvc.BulkSetEnable(inboundSvc, activeEmails, false)
+				if err != nil {
+					return &existing, nr, err
+				}
+				needRestart = needRestart || nr
+				if err := markAccountChildrenAutoDisabled(db, id, activeEmails); err != nil {
+					return &existing, needRestart, err
+				}
+			}
 		} else if !accountIsDepleted(db, &existing, now) {
 			lifted := (!prevEnable && nextEnable) ||
 				(prevTotalGB > 0 && (req.TotalGB == 0 || req.TotalGB > prevTotalGB)) ||
@@ -412,7 +423,7 @@ func (s *AccountService) Update(inboundSvc *InboundService, clientSvc *ClientSer
 			if lifted {
 				var disabled []string
 				if err := db.Model(&model.ClientRecord{}).
-					Where("account_id = ? AND enable = ?", id, false).
+					Where("account_id = ? AND enable = ? AND auto_disabled = ?", id, false, true).
 					Pluck("email", &disabled).Error; err == nil && len(disabled) > 0 {
 					_, nr, err := clientSvc.BulkSetEnable(inboundSvc, disabled, true)
 					if err != nil {
@@ -459,7 +470,7 @@ func (s *AccountService) Delete(inboundSvc *InboundService, clientSvc *ClientSer
 	if err := db.Transaction(func(tx *gorm.DB) error {
 		if err := tx.Model(&model.ClientRecord{}).
 			Where("account_id = ?", id).
-			UpdateColumn("account_id", nil).Error; err != nil {
+			Updates(map[string]any{"account_id": nil, "auto_disabled": false}).Error; err != nil {
 			return err
 		}
 		return tx.Delete(&model.ClientAccount{}, id).Error
@@ -550,8 +561,22 @@ func (s *AccountService) BindClients(inboundSvc *InboundService, clientSvc *Clie
 			return affected, nr, err
 		}
 		needRestart = nr
+		if err := markAccountChildrenAutoDisabled(db, accountID, enabledToDisable); err != nil {
+			return affected, needRestart, err
+		}
 	}
 	return affected, needRestart, nil
+}
+
+func markAccountChildrenAutoDisabled(db *gorm.DB, accountID int, emails []string) error {
+	for _, batch := range chunkStrings(emails, sqlInChunk) {
+		if err := db.Model(&model.ClientRecord{}).
+			Where("account_id = ? AND email IN ? AND enable = ?", accountID, batch, false).
+			Update("auto_disabled", true).Error; err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (s *AccountService) UnbindClients(accountID int, req ClientAccountUnbindRequest) (int, error) {
@@ -570,8 +595,9 @@ func (s *AccountService) UnbindClients(accountID int, req ClientAccountUnbindReq
 	}
 
 	updates := map[string]any{
-		"account_id": nil,
-		"updated_at": time.Now().UnixMilli(),
+		"account_id":    nil,
+		"auto_disabled": false,
+		"updated_at":    time.Now().UnixMilli(),
 	}
 	if req.ClearLandingTag {
 		updates["landing_tag"] = ""
@@ -623,7 +649,7 @@ func (s *AccountService) ResetTraffic(inboundSvc *InboundService, clientSvc *Cli
 				expired := acc.ExpiryTime > 0 && acc.ExpiryTime <= now
 				if !expired {
 					for _, c := range children {
-						if !c.Enable {
+						if !c.Enable && c.AutoDisabled {
 							restore = append(restore, c.Email)
 						}
 					}
@@ -632,9 +658,11 @@ func (s *AccountService) ResetTraffic(inboundSvc *InboundService, clientSvc *Cli
 			if err := adjustGroupBaselinesForRemovedTraffic(tx, childEmails); err != nil {
 				return err
 			}
-			keepOff := []string(nil)
-			if !acc.Enable {
-				keepOff = childEmails
+			var keepOff []string
+			for _, c := range children {
+				if !acc.Enable || (!c.Enable && !c.AutoDisabled) {
+					keepOff = append(keepOff, c.Email)
+				}
 			}
 			if _, err := zeroClientTraffics(tx, childEmails, keepOff); err != nil {
 				return err
@@ -919,7 +947,7 @@ func (s *InboundService) autoRenewAccounts(tx *gorm.DB, mutationBatch *trafficMu
 				continue
 			}
 			resetEmails = append(resetEmails, c.Email)
-			if acc.Enable && !c.Enable {
+			if acc.Enable && !c.Enable && c.AutoDisabled {
 				reenableEmails = append(reenableEmails, c.Email)
 			}
 		}
@@ -982,7 +1010,7 @@ func (s *InboundService) reenableRenewedAccountChildren(tx *gorm.DB, emails []st
 	for _, batch := range chunkStrings(emails, sqlInChunk) {
 		if err := tx.Model(&model.ClientRecord{}).
 			Where("email IN ?", batch).
-			Updates(map[string]any{"enable": true, "updated_at": now}).Error; err != nil {
+			Updates(map[string]any{"enable": true, "auto_disabled": false, "updated_at": now}).Error; err != nil {
 			return err
 		}
 	}

@@ -326,11 +326,24 @@ func TestMasterNodeContract(t *testing.T) {
 					}
 					return nil
 				}, nil},
-				{"DeleteUser detaches the client from the inbound", []string{"DeleteUser"}, func() error {
-					return master.DeleteUser(ctx, masterInbound("updated", false), "c3")
+				{"RetagInboundClient atomically retags one client on the node inbound", []string{"RetagInboundClient"}, func() error {
+					(&service.XrayService{}).IsNeedRestartAndSetFalse()
+					return master.RetagInboundClient(ctx, masterInbound("updated", false), "c3", "c3__exit-a", "to-exit-a")
 				}, func(t *testing.T) {
-					if got := nodeEmails(t); strings.Contains(strings.Join(got, ","), "c3") {
-						t.Fatalf("node clients = %v, want c3 gone", got)
+					got := nodeEmails(t)
+					joined := strings.Join(got, ",")
+					if strings.Contains(joined, ",c3,") || strings.HasSuffix(joined, ",c3") || !strings.Contains(joined, "c3__exit-a") {
+						t.Fatalf("node clients = %v, want c3 replaced by c3__exit-a", got)
+					}
+					if (&service.XrayService{}).IsNeedRestartAndSetFalse() {
+						t.Fatal("RetagInboundClient must not mark node Xray for restart")
+					}
+				}},
+				{"DeleteUser detaches the client from the inbound", []string{"DeleteUser"}, func() error {
+					return master.DeleteUser(ctx, masterInbound("updated", false), "c3__exit-a")
+				}, func(t *testing.T) {
+					if got := nodeEmails(t); strings.Contains(strings.Join(got, ","), "c3__exit-a") {
+						t.Fatalf("node clients = %v, want c3__exit-a gone", got)
 					}
 				}},
 				{"DeleteClient removes the client everywhere", []string{"DeleteClient"}, func() error {

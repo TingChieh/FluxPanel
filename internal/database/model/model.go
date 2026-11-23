@@ -848,6 +848,7 @@ type ClientRecord struct {
 	Group             string         `json:"group" gorm:"column:group_name;default:'';index:idx_client_record_group"`
 	AccountID         *int           `json:"accountId,omitempty" gorm:"column:account_id;index:idx_clients_account_id" example:"1"`
 	LandingTag        string         `json:"landingTag,omitempty" gorm:"column:landing_tag;default:'';index:idx_clients_landing_tag" example:"to-exit-a"`
+	AutoDisabled      bool           `json:"autoDisabled,omitempty" gorm:"column:auto_disabled;default:false"`
 	Comment           string         `json:"comment"`
 	Reset             int            `json:"reset" gorm:"default:0"`
 	ResetDay          int            `json:"resetDay" gorm:"column:reset_day;default:0"`

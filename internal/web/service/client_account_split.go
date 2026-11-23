@@ -85,6 +85,10 @@ func inferLandingTagForInboundTag(inboundTag string) string {
 	return found
 }
 
+type inboundRetagger interface {
+	RetagInboundClient(ctx context.Context, ib *model.Inbound, sourceEmail, targetEmail, landingTag string) error
+}
+
 // applyRetagHotSwap enforces RemoveUser strictly before AddUser: xray's SS-2022 and
 // VLESS validators delete the shared key index on RemoveUser, so reversing breaks auth.
 func applyRetagHotSwap(
@@ -92,20 +96,18 @@ func applyRetagHotSwap(
 	rt runtime.Runtime,
 	ib *model.Inbound,
 	sourceEmail string,
-	sourceClient model.Client,
-	targetClient model.Client,
+	targetEmail string,
+	landingTag string,
 	sourceUserMap map[string]any,
 	targetUserMap map[string]any,
 ) error {
 	if ib.NodeID != nil {
-		if err := rt.DeleteUser(ctx, ib, sourceEmail); err != nil {
-			return fmt.Errorf("remote remove source user %q: %w", sourceEmail, err)
+		retagger, ok := rt.(inboundRetagger)
+		if !ok {
+			return fmt.Errorf("remote runtime %s does not support atomic inbound retagging", rt.Name())
 		}
-		if err := rt.AddClient(ctx, ib, targetClient); err != nil {
-			if rbErr := rt.AddClient(ctx, ib, sourceClient); rbErr != nil {
-				logger.Warning("split rollback remote AddClient failed:", rbErr)
-			}
-			return fmt.Errorf("remote add target user %q: %w", targetClient.Email, err)
+		if err := retagger.RetagInboundClient(ctx, ib, sourceEmail, targetEmail, landingTag); err != nil {
+			return fmt.Errorf("remote retag %q -> %q: %w", sourceEmail, targetEmail, err)
 		}
 		return nil
 	}
@@ -117,7 +119,7 @@ func applyRetagHotSwap(
 		if rbErr := rt.AddUser(ctx, ib, sourceUserMap); rbErr != nil {
 			logger.Warning("split rollback local AddUser failed:", rbErr)
 		}
-		return fmt.Errorf("add target user %q: %w", targetClient.Email, err)
+		return fmt.Errorf("add target user %q: %w", targetEmail, err)
 	}
 	return nil
 }
@@ -297,11 +299,6 @@ func (s *AccountService) SplitInboundClient(
 		return nil, fmt.Errorf("parse target client: %w", err)
 	}
 	targetClient := targetParsed[0]
-	sourceParsed, err := settingsEntriesToClients([]any{sourceMap})
-	if err != nil || len(sourceParsed) == 0 {
-		return nil, fmt.Errorf("parse source client: %w", err)
-	}
-	sourceClient := sourceParsed[0]
 
 	rt, push, _, perr := inboundSvc.nodePushPlan(&updatedIb)
 	if perr != nil {
@@ -474,12 +471,12 @@ func (s *AccountService) SplitInboundClient(
 
 	hotApplied := false
 	configPersisted := false
-	if sourceEnable && push && rt != nil {
+	if (updatedIb.NodeID != nil || (sourceEnable && updatedIb.Enable)) && push && rt != nil {
 		// Same-credential retag keeps the user active; never trigger restartXrayOnClientDisable.
 		sourceUserMap := apiUserFromClient(sourceMap, cipher)
 		targetUserMap := apiUserFromClient(targetMap, cipher)
 		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-		hotErr := applyRetagHotSwap(ctx, rt, &updatedIb, req.SourceEmail, sourceClient, targetClient, sourceUserMap, targetUserMap)
+		hotErr := applyRetagHotSwap(ctx, rt, &updatedIb, req.SourceEmail, targetClient.Email, landingTag, sourceUserMap, targetUserMap)
 		cancel()
 		if hotErr != nil {
 			rollbackDB()

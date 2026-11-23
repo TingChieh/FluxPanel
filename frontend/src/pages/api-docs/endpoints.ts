@@ -1757,7 +1757,7 @@ export const sections: readonly Section[] = [
         method: 'POST',
         path: '/panel/api/accounts/splitFromInbound',
         summary:
-          'Atomically retag one Shadowsocks or VLESS client on a single inbound to a new target email keeping the exact same password or UUID. Enforces RemoveUser strictly before AddUser over the runtime, rolls back DB and runtime on failure, persists config.json, and leaves sourceEmail history and other inbound attachments untouched.',
+          'Atomically retag one Shadowsocks or VLESS client on a single inbound to a new target email keeping the exact same password or UUID (node-sync tokens allowed for master-to-node pushes). Enforces RemoveUser strictly before AddUser over the runtime, rolls back DB and runtime on failure, persists config.json, and leaves sourceEmail history and other inbound attachments untouched.',
         requestSchema: { $ref: '#/components/schemas/ClientAccountSplitRequest' },
         responseSchema: 'ClientAccountSplitResult',
       },

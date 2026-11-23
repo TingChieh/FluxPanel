@@ -491,7 +491,7 @@ func TestAccountDelayedExpiryActivationAutoRenewAndManualReset(t *testing.T) {
 		t.Fatalf("clear child expiry: %v", err)
 	}
 	if err := database.GetDB().Model(&model.ClientRecord{}).Where("account_id = ?", acc.Id).
-		Update("enable", false).Error; err != nil {
+		Updates(map[string]any{"enable": false, "auto_disabled": true}).Error; err != nil {
 		t.Fatalf("disable children: %v", err)
 	}
 
@@ -607,6 +607,130 @@ func TestAccountDelayedExpiryActivatesFromRemoteNodeTraffic(t *testing.T) {
 	if refreshed.ExpiryTime <= 0 {
 		t.Fatalf("expected remote traffic to activate negative account expiry, got %d", refreshed.ExpiryTime)
 	}
+}
+
+func TestAccountRestorePreservesManuallyDisabledChildren(t *testing.T) {
+	dbtest.InitDB(t, filepath.Join(t.TempDir(), "manual-disable.db"))
+	installRecordingRuntime(t, &recordingLocalRuntime{})
+
+	ib1 := seedSS2022Inbound(t, 20002, "inbound-20002", testSSKeyA)
+	ib2 := seedSS2022Inbound(t, 20003, "inbound-20003", testSSKeyB)
+
+	clientSvc := &ClientService{}
+	inboundSvc := &InboundService{}
+	accSvc := &AccountService{}
+
+	for _, c := range []struct {
+		email string
+		ibID  int
+	}{
+		{"u__auto-a", ib1.Id},
+		{"u__auto-b", ib2.Id},
+		{"u__manual", ib2.Id},
+	} {
+		if _, err := clientSvc.Create(inboundSvc, &ClientCreatePayload{
+			InboundIds: []int{c.ibID},
+			Client:     model.Client{Email: c.email, Password: testClientSSKey, Enable: true},
+		}); err != nil {
+			t.Fatalf("create %s: %v", c.email, err)
+		}
+	}
+
+	acc, err := accSvc.Create(ClientAccountMutation{Name: "u", TotalGB: 1000, Reset: 7})
+	if err != nil {
+		t.Fatalf("create account: %v", err)
+	}
+	if _, _, err := accSvc.BindClients(inboundSvc, clientSvc, acc.Id, ClientAccountBindRequest{
+		Emails: []string{"u__auto-a", "u__auto-b", "u__manual"},
+	}); err != nil {
+		t.Fatalf("bind: %v", err)
+	}
+
+	// Admin manually disables u__manual; auto_disabled must stay false.
+	if _, _, err := clientSvc.BulkSetEnable(inboundSvc, []string{"u__manual"}, false); err != nil {
+		t.Fatalf("manual disable u__manual: %v", err)
+	}
+
+	// 1) Shared quota depletion disables active children with auto_disabled=true.
+	if _, disabled, err := inboundSvc.AddTraffic(nil, []*xray.ClientTraffic{
+		{Email: "u__auto-a", Up: 600, Down: 0},
+		{Email: "u__auto-b", Up: 500, Down: 0},
+	}); err != nil || !disabled {
+		t.Fatalf("expected quota depletion, disabled=%v err=%v", disabled, err)
+	}
+	assertState := func(step string, wantAutoEnable bool) {
+		t.Helper()
+		for _, email := range []string{"u__auto-a", "u__auto-b"} {
+			rec, err := clientSvc.GetRecordByEmail(nil, email)
+			if err != nil || rec.Enable != wantAutoEnable {
+				t.Fatalf("%s: %s enable=%v (err=%v), want %v", step, email, rec.Enable, err, wantAutoEnable)
+			}
+		}
+		manRec, err := clientSvc.GetRecordByEmail(nil, "u__manual")
+		if err != nil || manRec.Enable || manRec.AutoDisabled {
+			t.Fatalf("%s: u__manual must stay manually disabled (enable=false, autoDisabled=false), got %+v (err=%v)", step, manRec, err)
+		}
+		var manTr xray.ClientTraffic
+		if err := database.GetDB().Where("email = ?", "u__manual").First(&manTr).Error; err != nil || manTr.Enable {
+			t.Fatalf("%s: u__manual traffic row must stay disabled, got %+v (err=%v)", step, manTr, err)
+		}
+	}
+	assertState("after quota trip", false)
+
+	// 2) Raising totalGB via AccountService.Update restores only auto-disabled children.
+	enableTrue := true
+	if _, _, err := accSvc.Update(inboundSvc, clientSvc, acc.Id, ClientAccountMutation{
+		Name:    "u",
+		Enable:  &enableTrue,
+		TotalGB: 2000,
+		Reset:   7,
+	}); err != nil {
+		t.Fatalf("raise totalGB: %v", err)
+	}
+	assertState("after raising totalGB", true)
+
+	// 3) Disabling then re-enabling parent restores only children disabled by parent.
+	enableFalse := false
+	if _, _, err := accSvc.Update(inboundSvc, clientSvc, acc.Id, ClientAccountMutation{
+		Name:    "u",
+		Enable:  &enableFalse,
+		TotalGB: 2000,
+		Reset:   7,
+	}); err != nil {
+		t.Fatalf("disable parent: %v", err)
+	}
+	assertState("after parent disable", false)
+	if _, _, err := accSvc.Update(inboundSvc, clientSvc, acc.Id, ClientAccountMutation{
+		Name:    "u",
+		Enable:  &enableTrue,
+		TotalGB: 2000,
+		Reset:   7,
+	}); err != nil {
+		t.Fatalf("re-enable parent: %v", err)
+	}
+	assertState("after parent re-enable", true)
+
+	// 4) ResetTraffic after quota trip restores only auto-disabled children.
+	if _, disabled, err := inboundSvc.AddTraffic(nil, []*xray.ClientTraffic{
+		{Email: "u__auto-a", Up: 1000, Down: 0},
+	}); err != nil || !disabled {
+		t.Fatalf("expected second quota trip, disabled=%v err=%v", disabled, err)
+	}
+	if _, _, err := accSvc.ResetTraffic(inboundSvc, clientSvc, acc.Id); err != nil {
+		t.Fatalf("ResetTraffic: %v", err)
+	}
+	assertState("after ResetTraffic", true)
+
+	// 5) Auto-renewal after expiry restores only auto-disabled children.
+	past := time.Now().Add(-time.Hour).UnixMilli()
+	if err := database.GetDB().Model(&model.ClientAccount{}).Where("id = ?", acc.Id).
+		Update("expiry_time", past).Error; err != nil {
+		t.Fatalf("set past expiry: %v", err)
+	}
+	if _, _, err := inboundSvc.AddTraffic(nil, []*xray.ClientTraffic{}); err != nil {
+		t.Fatalf("AddTraffic auto-renew: %v", err)
+	}
+	assertState("after auto-renew", true)
 }
 
 func TestAccountExportImportRoundTrip(t *testing.T) {

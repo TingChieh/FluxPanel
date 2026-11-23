@@ -138,6 +138,11 @@ func migrateClientAccountColumns() error {
 			return err
 		}
 	}
+	if !migrator.HasColumn(&model.ClientRecord{}, "auto_disabled") {
+		if err := migrator.AddColumn(&model.ClientRecord{}, "AutoDisabled"); err != nil {
+			return err
+		}
+	}
 	if !migrator.HasIndex(&model.ClientRecord{}, "idx_clients_account_id") {
 		if err := migrator.CreateIndex(&model.ClientRecord{}, "idx_clients_account_id"); err != nil {
 			return err

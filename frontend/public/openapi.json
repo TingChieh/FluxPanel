@@ -2557,6 +2557,9 @@
           "auth": {
             "type": "string"
           },
+          "autoDisabled": {
+            "type": "boolean"
+          },
           "clientHostRuleIds": {
             "example": [
               1,
@@ -12449,7 +12452,7 @@
         "tags": [
           "Logical Accounts"
         ],
-        "summary": "Atomically retag one Shadowsocks or VLESS client on a single inbound to a new target email keeping the exact same password or UUID. Enforces RemoveUser strictly before AddUser over the runtime, rolls back DB and runtime on failure, persists config.json, and leaves sourceEmail history and other inbound attachments untouched.",
+        "summary": "Atomically retag one Shadowsocks or VLESS client on a single inbound to a new target email keeping the exact same password or UUID (node-sync tokens allowed for master-to-node pushes). Enforces RemoveUser strictly before AddUser over the runtime, rolls back DB and runtime on failure, persists config.json, and leaves sourceEmail history and other inbound attachments untouched.",
         "operationId": "post_panel_api_accounts_splitFromInbound",
         "requestBody": {
           "required": true,
