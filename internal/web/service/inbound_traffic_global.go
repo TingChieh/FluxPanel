@@ -89,7 +89,13 @@ func (s *InboundService) AcceptGlobalTraffic(masterGuid string, traffics []*xray
 					return err
 				}
 			}
-			return nil
+			var activeEmails []string
+			for _, r := range rows {
+				if r.Up > 0 || r.Down > 0 {
+					activeEmails = append(activeEmails, r.Email)
+				}
+			}
+			return activateAccountDelayedExpiriesForEmails(tx, activeEmails)
 		})
 	})
 }

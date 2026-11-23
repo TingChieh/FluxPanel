@@ -245,6 +245,70 @@ func TestSplitInboundClientRollsBackDBAndRuntimeOnAddUserFailure(t *testing.T) {
 	}
 }
 
+func TestSplitInboundClientRollsBackExistingTargetOnAddUserFailure(t *testing.T) {
+	dbtest.InitDB(t, filepath.Join(t.TempDir(), "existing-target.db"))
+	spy := &recordingLocalRuntime{failAddEmail: "alice__exit-b"}
+	installRecordingRuntime(t, spy)
+
+	ibOther := seedSS2022Inbound(t, 20001, "inbound-20001", testSSKeyA)
+	ibExitB := seedSS2022Inbound(t, 20003, "inbound-20003", testSSKeyB)
+	clientSvc := &ClientService{}
+	inboundSvc := &InboundService{}
+	accSvc := &AccountService{}
+
+	// Target already exists on ibOther with its own quota, expiry, and standalone account state.
+	origExpiry := time.Now().Add(48 * time.Hour).UnixMilli()
+	if _, err := clientSvc.Create(inboundSvc, &ClientCreatePayload{
+		InboundIds: []int{ibOther.Id},
+		Client: model.Client{
+			Email:      "alice__exit-b",
+			Password:   testClientSSKey,
+			Enable:     true,
+			TotalGB:    8192,
+			ExpiryTime: origExpiry,
+			Reset:      14,
+		},
+	}); err != nil {
+		t.Fatalf("create existing target: %v", err)
+	}
+	if _, err := clientSvc.Create(inboundSvc, &ClientCreatePayload{
+		InboundIds: []int{ibExitB.Id},
+		Client:     model.Client{Email: "alice", Password: testClientSSKey, Enable: true},
+	}); err != nil {
+		t.Fatalf("create source alice: %v", err)
+	}
+	acc, err := accSvc.Create(ClientAccountMutation{Name: "alice"})
+	if err != nil {
+		t.Fatalf("create account: %v", err)
+	}
+
+	_, err = accSvc.SplitInboundClient(inboundSvc, &XrayService{}, ClientAccountSplitRequest{
+		InboundId:   ibExitB.Id,
+		SourceEmail: "alice",
+		TargetEmail: "alice__exit-b",
+		AccountId:   &acc.Id,
+		LandingTag:  "to-exit-b",
+	})
+	if err == nil {
+		t.Fatal("expected split error when runtime AddUser fails on existing target")
+	}
+
+	recAfter, err := clientSvc.GetRecordByEmail(nil, "alice__exit-b")
+	if err != nil {
+		t.Fatalf("existing target record must survive rollback: %v", err)
+	}
+	if recAfter.AccountID != nil || recAfter.LandingTag != "" {
+		t.Fatalf("existing target metadata not restored: accountId=%v landingTag=%q", recAfter.AccountID, recAfter.LandingTag)
+	}
+	var trAfter xray.ClientTraffic
+	if err := database.GetDB().Where("email = ?", "alice__exit-b").First(&trAfter).Error; err != nil {
+		t.Fatalf("load existing target traffic: %v", err)
+	}
+	if trAfter.InboundId != ibOther.Id || trAfter.Total != 8192 || trAfter.ExpiryTime != origExpiry || trAfter.Reset != 14 {
+		t.Fatalf("existing target traffic metadata not restored: %+v", trAfter)
+	}
+}
+
 func TestSplitInboundClientWorksWithEncryptedInboundSettings(t *testing.T) {
 	enableTestInboundEncryption(t)
 

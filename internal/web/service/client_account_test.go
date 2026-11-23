@@ -160,7 +160,8 @@ const (
 
 func TestAccountCRUDAndBindRespectsCurrentInbounds(t *testing.T) {
 	dbtest.InitDB(t, filepath.Join(t.TempDir(), "x-ui.db"))
-	installRecordingRuntime(t, &recordingLocalRuntime{})
+	spy := &recordingLocalRuntime{}
+	installRecordingRuntime(t, spy)
 
 	ibExitA := seedSS2022Inbound(t, 20002, "inbound-20002", testSSKeyA)
 	ibExitB := seedSS2022Inbound(t, 20003, "inbound-20003", testSSKeyB)
@@ -198,7 +199,7 @@ func TestAccountCRUDAndBindRespectsCurrentInbounds(t *testing.T) {
 		t.Fatal("expected duplicate case-insensitive account name error")
 	}
 
-	n, err := accSvc.BindClients(acc.Id, ClientAccountBindRequest{
+	n, _, err := accSvc.BindClients(inboundSvc, clientSvc, acc.Id, ClientAccountBindRequest{
 		Emails: []string{"alice__exit-a", "alice__exit-b"},
 		LandingByEmail: map[string]string{
 			"alice__exit-a": "to-exit-a",
@@ -223,7 +224,7 @@ func TestAccountCRUDAndBindRespectsCurrentInbounds(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create bob account: %v", err)
 	}
-	if _, err := accSvc.BindClients(acc2.Id, ClientAccountBindRequest{Emails: []string{"alice__exit-a"}}); err == nil {
+	if _, _, err := accSvc.BindClients(inboundSvc, clientSvc, acc2.Id, ClientAccountBindRequest{Emails: []string{"alice__exit-a"}}); err == nil {
 		t.Fatal("expected error binding client already owned by another account")
 	}
 
@@ -240,8 +241,34 @@ func TestAccountCRUDAndBindRespectsCurrentInbounds(t *testing.T) {
 		t.Fatalf("expected AccountID=nil after unbind delete, got %v", *rec.AccountID)
 	}
 
+	// Binding an enabled child to a disabled parent must immediately disable that child.
+	disabledFlag := false
+	disabledAcc, err := accSvc.Create(ClientAccountMutation{Name: "disabled-parent", Enable: &disabledFlag})
+	if err != nil {
+		t.Fatalf("create disabled account: %v", err)
+	}
+	spy.mu.Lock()
+	spy.ops = nil
+	spy.mu.Unlock()
+	if _, _, err := accSvc.BindClients(inboundSvc, clientSvc, disabledAcc.Id, ClientAccountBindRequest{Emails: []string{"alice__exit-b"}}); err != nil {
+		t.Fatalf("bind to disabled parent: %v", err)
+	}
+	bRec, err := clientSvc.GetRecordByEmail(nil, "alice__exit-b")
+	if err != nil || bRec.Enable {
+		t.Fatalf("expected child disabled when bound to disabled parent, got %+v (err=%v)", bRec, err)
+	}
+	var removedOnBind bool
+	for _, op := range spy.snapshotOps() {
+		if op.op == "RemoveUser" && op.email == "alice__exit-b" {
+			removedOnBind = true
+		}
+	}
+	if !removedOnBind {
+		t.Fatalf("expected runtime RemoveUser when binding active child to disabled parent, ops=%+v", spy.snapshotOps())
+	}
+
 	// Re-bind to acc2 and Delete(deleteChildren=true) cascade-deletes children.
-	if _, err := accSvc.BindClients(acc2.Id, ClientAccountBindRequest{Emails: []string{"alice__exit-a"}}); err != nil {
+	if _, _, err := accSvc.BindClients(inboundSvc, clientSvc, acc2.Id, ClientAccountBindRequest{Emails: []string{"alice__exit-a"}}); err != nil {
 		t.Fatalf("rebind to acc2: %v", err)
 	}
 	affected, _, err = accSvc.Delete(inboundSvc, clientSvc, acc2.Id, true, false)
@@ -294,16 +321,16 @@ func TestAccountSharedQuotaAndGlobalTrafficMaxDisablesAllChildren(t *testing.T) 
 	if err != nil {
 		t.Fatalf("create account: %v", err)
 	}
-	if _, err := accSvc.BindClients(acc.Id, ClientAccountBindRequest{
+	if _, _, err := accSvc.BindClients(inboundSvc, clientSvc, acc.Id, ClientAccountBindRequest{
 		Emails: []string{"alice__exit-a", "alice__exit-b", "alice__disabled"},
 	}); err != nil {
 		t.Fatalf("bind: %v", err)
 	}
 
-	// Disabled child carries 900B but must not count against enabled children's 400B.
+	// Disabled child carries 300B; total 300 + 200 + 200 = 700 < 1000 stays active.
 	if err := database.GetDB().Model(&xray.ClientTraffic{}).
 		Where("email = ?", "alice__disabled").
-		Updates(map[string]any{"up": 900, "down": 0}).Error; err != nil {
+		Updates(map[string]any{"up": 300, "down": 0}).Error; err != nil {
 		t.Fatalf("seed disabled child traffic: %v", err)
 	}
 	_, disabled, err := inboundSvc.AddTraffic(nil, []*xray.ClientTraffic{
@@ -315,12 +342,12 @@ func TestAccountSharedQuotaAndGlobalTrafficMaxDisablesAllChildren(t *testing.T) 
 		t.Fatalf("AddTraffic below quota: %v", err)
 	}
 	if disabled {
-		t.Fatal("disabled child traffic must not trip enabled children below quota")
+		t.Fatal("account below 1000B shared quota must not trip")
 	}
 
-	// Push fresh global traffic: MAX(200, 800) + 200 = 1000 >= 1000 trips shared quota!
+	// Global MAX on exit-a (500) + disabled (300) + exit-b (200) = 1000 trips shared quota.
 	if err := inboundSvc.AcceptGlobalTraffic("master-remote", []*xray.ClientTraffic{
-		{Email: "alice__exit-a", Up: 800, Down: 0},
+		{Email: "alice__exit-a", Up: 500, Down: 0},
 	}); err != nil {
 		t.Fatalf("AcceptGlobalTraffic: %v", err)
 	}
@@ -331,7 +358,7 @@ func TestAccountSharedQuotaAndGlobalTrafficMaxDisablesAllChildren(t *testing.T) 
 		t.Fatalf("AddTraffic tripping quota: %v", err)
 	}
 	if !disabled {
-		t.Fatal("expected shared quota + global MAX to disable all account children")
+		t.Fatal("expected shared quota (including disabled child + global MAX) to disable all account children")
 	}
 
 	for _, email := range []string{"alice__exit-a", "alice__exit-b"} {
@@ -343,6 +370,19 @@ func TestAccountSharedQuotaAndGlobalTrafficMaxDisablesAllChildren(t *testing.T) 
 		if err := database.GetDB().Where("email = ?", email).First(&tr).Error; err != nil || tr.Enable {
 			t.Fatalf("%s: expected ClientTraffic.Enable=false, got %+v (err=%v)", email, tr, err)
 		}
+	}
+	// Editing a depleted account without lifting quota above usage must not re-enable disabled children.
+	enableTrue := true
+	if _, _, err := accSvc.Update(inboundSvc, clientSvc, acc.Id, ClientAccountMutation{
+		Name:    "alice",
+		Enable:  &enableTrue,
+		TotalGB: 1000,
+		Comment: "still-depleted",
+	}); err != nil {
+		t.Fatalf("Update depleted account: %v", err)
+	}
+	if rec, _ := clientSvc.GetRecordByEmail(nil, "alice__exit-a"); rec.Enable {
+		t.Fatal("updating a still-depleted account must not re-enable depleted children")
 	}
 	// Standalone client remained enabled because its own total is 200 < 500.
 	soloRec, err := clientSvc.GetRecordByEmail(nil, "solo")
@@ -401,7 +441,7 @@ func TestAccountDelayedExpiryActivationAutoRenewAndManualReset(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create account: %v", err)
 	}
-	if _, err := accSvc.BindClients(acc.Id, ClientAccountBindRequest{
+	if _, _, err := accSvc.BindClients(inboundSvc, clientSvc, acc.Id, ClientAccountBindRequest{
 		Emails: []string{"bob__exit-a", "bob__exit-b"},
 	}); err != nil {
 		t.Fatalf("bind: %v", err)
@@ -508,6 +548,67 @@ func TestAccountDelayedExpiryActivationAutoRenewAndManualReset(t *testing.T) {
 	}
 }
 
+func TestAccountDelayedExpiryActivatesFromRemoteNodeTraffic(t *testing.T) {
+	dbtest.InitDB(t, filepath.Join(t.TempDir(), "remote.db"))
+	installRecordingRuntime(t, &recordingLocalRuntime{})
+
+	db := database.GetDB()
+	node := &model.Node{Id: 1, Name: "edge-1", Address: "198.51.100.10", Port: 2053, ApiToken: "tok", Guid: "edge-guid-1", Enable: true}
+	if err := db.Create(node).Error; err != nil {
+		t.Fatalf("seed node: %v", err)
+	}
+
+	inboundSvc := &InboundService{}
+	clientSvc := &ClientService{}
+	accSvc := &AccountService{}
+
+	// First remote snapshot adopts the node inbound and remote-only child with 0 traffic.
+	mkSnap := func(up, down int64) *runtime.TrafficSnapshot {
+		return &runtime.TrafficSnapshot{
+			Inbounds: []*model.Inbound{{
+				Id:          10,
+				UserId:      1,
+				Enable:      true,
+				Remark:      "edge-ss",
+				Listen:      "0.0.0.0",
+				Port:        20010,
+				Protocol:    model.Shadowsocks,
+				Tag:         "inbound-20010",
+				Settings:    `{"method":"2022-blake3-aes-256-gcm","password":"` + testSSKeyA + `","clients":[{"email":"remote__exit-a","password":"` + testClientSSKey + `","enable":true}]}`,
+				ClientStats: []xray.ClientTraffic{{InboundId: 10, Email: "remote__exit-a", Enable: true, Up: up, Down: down}},
+			}},
+		}
+	}
+	if _, err := inboundSvc.SetRemoteTraffic(node.Id, mkSnap(0, 0), false, false); err != nil {
+		t.Fatalf("SetRemoteTraffic initial: %v", err)
+	}
+
+	acc, err := accSvc.Create(ClientAccountMutation{
+		Name:       "remote-user",
+		ExpiryTime: -int64(2 * time.Hour / time.Millisecond),
+	})
+	if err != nil {
+		t.Fatalf("create remote account: %v", err)
+	}
+	if _, _, err := accSvc.BindClients(inboundSvc, clientSvc, acc.Id, ClientAccountBindRequest{
+		Emails: []string{"remote__exit-a"},
+	}); err != nil {
+		t.Fatalf("bind remote child: %v", err)
+	}
+
+	// Second remote snapshot reports positive traffic delta; account negative expiry must activate.
+	if _, err := inboundSvc.SetRemoteTraffic(node.Id, mkSnap(1024, 2048), false, false); err != nil {
+		t.Fatalf("SetRemoteTraffic delta: %v", err)
+	}
+	var refreshed model.ClientAccount
+	if err := db.First(&refreshed, acc.Id).Error; err != nil {
+		t.Fatalf("reload remote account: %v", err)
+	}
+	if refreshed.ExpiryTime <= 0 {
+		t.Fatalf("expected remote traffic to activate negative account expiry, got %d", refreshed.ExpiryTime)
+	}
+}
+
 func TestAccountExportImportRoundTrip(t *testing.T) {
 	dbtest.InitDB(t, filepath.Join(t.TempDir(), "src.db"))
 	installRecordingRuntime(t, &recordingLocalRuntime{})
@@ -540,7 +641,7 @@ func TestAccountExportImportRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create carol account: %v", err)
 	}
-	if _, err := accSvc.BindClients(acc.Id, ClientAccountBindRequest{
+	if _, _, err := accSvc.BindClients(inboundSvc, clientSvc, acc.Id, ClientAccountBindRequest{
 		Emails:     []string{"carol__exit-a"},
 		LandingTag: "to-exit-a",
 	}); err != nil {

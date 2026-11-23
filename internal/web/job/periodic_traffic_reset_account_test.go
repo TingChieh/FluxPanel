@@ -48,7 +48,7 @@ func TestPeriodicTrafficResetJobDrivesParentAccountsAndSkipsBoundChildren(t *tes
 	if err != nil {
 		t.Fatalf("create account: %v", err)
 	}
-	if _, err := accSvc.BindClients(acc.Id, service.ClientAccountBindRequest{Emails: []string{"dave__exit-a"}}); err != nil {
+	if _, _, err := accSvc.BindClients(inboundSvc, clientSvc, acc.Id, service.ClientAccountBindRequest{Emails: []string{"dave__exit-a"}}); err != nil {
 		t.Fatalf("bind: %v", err)
 	}
 

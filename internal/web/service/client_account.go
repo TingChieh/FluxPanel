@@ -469,9 +469,9 @@ func (s *AccountService) Delete(inboundSvc *InboundService, clientSvc *ClientSer
 	return len(children), false, nil
 }
 
-func (s *AccountService) BindClients(accountID int, req ClientAccountBindRequest) (int, error) {
+func (s *AccountService) BindClients(inboundSvc *InboundService, clientSvc *ClientService, accountID int, req ClientAccountBindRequest) (int, bool, error) {
 	if accountID <= 0 {
-		return 0, common.NewError("invalid account id")
+		return 0, false, common.NewError("invalid account id")
 	}
 	emails := trimmedUniqueEmails(req.Emails)
 	for e := range req.LandingByEmail {
@@ -481,20 +481,20 @@ func (s *AccountService) BindClients(accountID int, req ClientAccountBindRequest
 		}
 	}
 	if len(emails) == 0 {
-		return 0, common.NewError("at least one client email is required")
+		return 0, false, common.NewError("at least one client email is required")
 	}
 
 	db := database.GetDB()
 	var acc model.ClientAccount
 	if err := db.First(&acc, accountID).Error; err != nil {
-		return 0, err
+		return 0, false, err
 	}
 
 	var records []model.ClientRecord
 	for _, batch := range chunkStrings(emails, sqlInChunk) {
 		var page []model.ClientRecord
 		if err := db.Where("email IN ?", batch).Find(&page).Error; err != nil {
-			return 0, err
+			return 0, false, err
 		}
 		records = append(records, page...)
 	}
@@ -505,19 +505,20 @@ func (s *AccountService) BindClients(accountID int, req ClientAccountBindRequest
 		}
 		for _, e := range emails {
 			if _, ok := found[e]; !ok {
-				return 0, common.NewError("client not found:", e)
+				return 0, false, common.NewError("client not found:", e)
 			}
 		}
 	}
 	for _, r := range records {
 		if r.AccountID != nil && *r.AccountID != accountID {
-			return 0, common.NewError("client already bound to another account:", r.Email)
+			return 0, false, common.NewError("client already bound to another account:", r.Email)
 		}
 	}
 
 	defaultLanding := strings.TrimSpace(req.LandingTag)
 	now := time.Now().UnixMilli()
 	affected := 0
+	var enabledToDisable []string
 	if err := db.Transaction(func(tx *gorm.DB) error {
 		for _, r := range records {
 			updates := map[string]any{
@@ -534,12 +535,23 @@ func (s *AccountService) BindClients(accountID int, req ClientAccountBindRequest
 				return res.Error
 			}
 			affected += int(res.RowsAffected)
+			if !acc.Enable && r.Enable {
+				enabledToDisable = append(enabledToDisable, r.Email)
+			}
 		}
 		return nil
 	}); err != nil {
-		return 0, err
+		return 0, false, err
 	}
-	return affected, nil
+	needRestart := false
+	if len(enabledToDisable) > 0 && inboundSvc != nil && clientSvc != nil {
+		_, nr, err := clientSvc.BulkSetEnable(inboundSvc, enabledToDisable, false)
+		if err != nil {
+			return affected, nr, err
+		}
+		needRestart = nr
+	}
+	return affected, needRestart, nil
 }
 
 func (s *AccountService) UnbindClients(accountID int, req ClientAccountUnbindRequest) (int, error) {
@@ -682,14 +694,14 @@ func accountIsDepleted(db *gorm.DB, acc *model.ClientAccount, now int64) bool {
 	if acc.TotalGB <= 0 {
 		return false
 	}
-	var enabledEmails []string
+	var allEmails []string
 	if err := db.Model(&model.ClientRecord{}).
-		Where("account_id = ? AND enable = ?", acc.Id, true).
-		Pluck("email", &enabledEmails).Error; err != nil || len(enabledEmails) == 0 {
+		Where("account_id = ?", acc.Id).
+		Pluck("email", &allEmails).Error; err != nil || len(allEmails) == 0 {
 		return false
 	}
 	var rows []xray.ClientTraffic
-	for _, batch := range chunkStrings(enabledEmails, sqlInChunk) {
+	for _, batch := range chunkStrings(allEmails, sqlInChunk) {
 		var page []xray.ClientTraffic
 		if err := db.Where("email IN ?", batch).Find(&page).Error; err != nil {
 			return false
@@ -716,6 +728,10 @@ func activateAccountDelayedExpiries(tx *gorm.DB, committed []*xray.ClientTraffic
 			emails = append(emails, ct.Email)
 		}
 	}
+	return activateAccountDelayedExpiriesForEmails(tx, emails)
+}
+
+func activateAccountDelayedExpiriesForEmails(tx *gorm.DB, emails []string) error {
 	emails = uniqueNonEmptyStrings(emails)
 	if len(emails) == 0 {
 		return nil
@@ -762,7 +778,7 @@ func activateAccountDelayedExpiries(tx *gorm.DB, committed []*xray.ClientTraffic
 }
 
 // collectDepletedAccountRows returns ClientTraffic rows and child emails for enabled
-// accounts whose shared quota or expiry tripped, summing enabled children + global MAX.
+// accounts whose shared quota or expiry tripped, summing all bound children + global MAX.
 func collectDepletedAccountRows(tx *gorm.DB, now int64) ([]xray.ClientTraffic, []string, error) {
 	var accounts []model.ClientAccount
 	if err := tx.Where("enable = ? AND (total_gb > 0 OR (expiry_time > 0 AND expiry_time <= ?))", true, now).
@@ -823,9 +839,6 @@ func collectDepletedAccountRows(tx *gorm.DB, now int64) ([]xray.ClientTraffic, [
 		if !tripped && acc.TotalGB > 0 {
 			var sum int64
 			for _, m := range members {
-				if !m.Enable {
-					continue
-				}
 				tr := trafficByEmail[m.Email]
 				sum = clampedTrafficAdd(sum, clampedTrafficAdd(tr.Up, tr.Down))
 			}

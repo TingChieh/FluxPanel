@@ -798,6 +798,7 @@ func (s *InboundService) setRemoteTrafficLocked(nodeID int, snap *runtime.Traffi
 
 	newInboundIDs := make(map[int]struct{})
 	ledgerClientDeltas := make(map[string]TrafficDelta)
+	var remoteActiveAccountEmails []string
 	var ledgerInboundUp, ledgerInboundDown int64
 
 	// Every pass below walks a central inbound's clients once per snapshot entry that
@@ -1342,6 +1343,9 @@ func (s *InboundService) setRemoteTrafficLocked(nodeID int, snap *runtime.Traffi
 				cur.Up += max(addUp, 0)
 				cur.Down += max(addDown, 0)
 				ledgerClientDeltas[cs.Email] = cur
+				remoteActiveAccountEmails = append(remoteActiveAccountEmails, cs.Email)
+			} else if !seen && !owed && (canon.Up > 0 || canon.Down > 0) {
+				remoteActiveAccountEmails = append(remoteActiveAccountEmails, cs.Email)
 			}
 			nodeBaselines[cs.Email] = nodeTrafficCounter{Up: canon.Up, Down: canon.Down}
 		}
@@ -1574,6 +1578,9 @@ func (s *InboundService) setRemoteTrafficLocked(nodeID int, snap *runtime.Traffi
 
 	if err := liftActivatedClientRecordExpiries(tx); err != nil {
 		logger.Warning("setRemoteTraffic: lift activated expiries failed:", err)
+	}
+	if err := activateAccountDelayedExpiriesForEmails(tx, remoteActiveAccountEmails); err != nil {
+		logger.Warning("setRemoteTraffic: activate delayed account expiries failed:", err)
 	}
 
 	if err := tx.Commit().Error; err != nil {

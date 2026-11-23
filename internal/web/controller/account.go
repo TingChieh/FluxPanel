@@ -144,10 +144,13 @@ func (a *AccountController) bind(c *gin.Context) {
 		jsonMsg(c, I18nWeb(c, "somethingWentWrong"), err)
 		return
 	}
-	affected, err := a.accountService.BindClients(id, req)
+	affected, needRestart, err := a.accountService.BindClients(&a.inboundService, &a.clientService, id, req)
 	if err != nil {
 		jsonMsg(c, I18nWeb(c, "somethingWentWrong"), err)
 		return
+	}
+	if needRestart {
+		a.xrayService.SetToNeedRestart()
 	}
 	jsonObj(c, service.ClientAccountActionResult{AccountId: id, Affected: affected}, nil)
 	notifyClientsChanged()

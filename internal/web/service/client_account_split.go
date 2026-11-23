@@ -310,6 +310,8 @@ func (s *AccountService) SplitInboundClient(
 
 	var prevSourceFlow string
 	var createdTargetID int
+	var origTargetTraffic xray.ClientTraffic
+	origTargetTrafficExists := false
 	prevSourceAccountID := sourceRec.AccountID
 	prevSourceLanding := sourceRec.LandingTag
 
@@ -319,6 +321,14 @@ func (s *AccountService) SplitInboundClient(
 			return err
 		}
 		prevSourceFlow = link.FlowOverride
+
+		if targetExists {
+			if err := tx.Where("email = ?", req.TargetEmail).First(&origTargetTraffic).Error; err == nil {
+				origTargetTrafficExists = true
+			} else if !errors.Is(err, gorm.ErrRecordNotFound) {
+				return err
+			}
+		}
 
 		if err := commitInboundClientSettings(tx, &updatedIb, prevSettings); err != nil {
 			return err
@@ -411,6 +421,32 @@ func (s *AccountService) SplitInboundClient(
 					return err
 				}
 				if err := tx.Delete(&model.ClientRecord{}, createdTargetID).Error; err != nil {
+					return err
+				}
+			} else if targetExists {
+				if err := tx.Model(&model.ClientRecord{}).Where("id = ?", existingTarget.Id).Updates(map[string]any{
+					"account_id":  existingTarget.AccountID,
+					"landing_tag": existingTarget.LandingTag,
+					"password":    existingTarget.Password,
+					"uuid":        existingTarget.UUID,
+					"updated_at":  existingTarget.UpdatedAt,
+				}).Error; err != nil {
+					return err
+				}
+				if origTargetTrafficExists {
+					if err := tx.Model(&xray.ClientTraffic{}).Where("id = ?", origTargetTraffic.Id).Updates(map[string]any{
+						"inbound_id":    origTargetTraffic.InboundId,
+						"total":         origTargetTraffic.Total,
+						"expiry_time":   origTargetTraffic.ExpiryTime,
+						"enable":        origTargetTraffic.Enable,
+						"reset":         origTargetTraffic.Reset,
+						"reset_day":     origTargetTraffic.ResetDay,
+						"reset_weekday": origTargetTraffic.ResetWeekday,
+						"reset_max":     origTargetTraffic.ResetMax,
+					}).Error; err != nil {
+						return err
+					}
+				} else if err := tx.Where("email = ?", req.TargetEmail).Delete(&xray.ClientTraffic{}).Error; err != nil {
 					return err
 				}
 			}
