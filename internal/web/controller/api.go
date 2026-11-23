@@ -212,6 +212,9 @@ func (a *APIController) initRouter(g *gin.RouterGroup) {
 	NewClientController(clients)
 	NewGroupController(clients)
 
+	// Logical accounts — parent users aggregating child emails across landings
+	NewAccountController(api.Group("/accounts"))
+
 	// Server API
 	server := api.Group("/server")
 	a.serverController = NewServerController(server)

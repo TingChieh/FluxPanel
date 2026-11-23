@@ -1,0 +1,104 @@
+---
+title: Logical Accounts
+description: Manage parent logical user accounts that group multiple per-landing
+  child client emails for shared quota, expiry, renewal, and atomic
+  same-credential retagging. All endpoints under /panel/api/accounts.
+full: true
+_openapi:
+  preload:
+    - ./public/openapi.json
+  toc:
+    - depth: 2
+      title: List all logical accounts with their bound child emails, inbound
+        attachments, and aggregated traffic.
+      url: '#list-all-logical-accounts-with-their-bound-child-emails-inbound-attachments-and-aggregated-traffic'
+    - depth: 2
+      title: Return one logical account with its bound children and aggregated usage.
+      url: '#return-one-logical-account-with-its-bound-children-and-aggregated-usage'
+    - depth: 2
+      title: Create a new logical account with optional shared traffic limit, expiry,
+        and renewal schedule.
+      url: '#create-a-new-logical-account-with-optional-shared-traffic-limit-expiry-and-renewal-schedule'
+    - depth: 2
+      title: Update a logical account. Disabling cascades to bound children;
+        re-enabling or raising quota/expiry restores lifecycle-disabled
+        children.
+      url: '#update-a-logical-account-disabling-cascades-to-bound-children-re-enabling-or-raising-quotaexpiry-restores-lifecycle-disabled-children'
+    - depth: 2
+      title: Delete a logical account. Defaults to cascade-deleting bound child
+        clients (deleteChildren=true); pass deleteChildren=false to unbind
+        children and keep them as standalone clients.
+      url: '#delete-a-logical-account-defaults-to-cascade-deleting-bound-child-clients-deletechildrentrue-pass-deletechildrenfalse-to-unbind-children-and-keep-them-as-standalone-clients'
+    - depth: 2
+      title: Bind existing client emails to a logical account with optional
+        per-landing tags. Respects current client_inbounds membership and never
+        attaches new inbounds.
+      url: '#bind-existing-client-emails-to-a-logical-account-with-optional-per-landing-tags-respects-current-client_inbounds-membership-and-never-attaches-new-inbounds'
+    - depth: 2
+      title: Unbind client emails from a logical account, returning them to standalone
+        client lifecycle rules.
+      url: '#unbind-client-emails-from-a-logical-account-returning-them-to-standalone-client-lifecycle-rules'
+    - depth: 2
+      title: Atomically zero client_traffics, client_global_traffics, and
+        node_client_traffics for every child email of the account while
+        preserving traffic_hourlies and traffic_dailies, re-enabling
+        quota-depleted children.
+      url: '#atomically-zero-client_traffics-client_global_traffics-and-node_client_traffics-for-every-child-email-of-the-account-while-preserving-traffic_hourlies-and-traffic_dailies-re-enabling-quota-depleted-children'
+    - depth: 2
+      title: Atomically retag one Shadowsocks or VLESS client on a single inbound to a
+        new target email keeping the exact same password or UUID. Enforces
+        RemoveUser strictly before AddUser over the runtime, rolls back DB and
+        runtime on failure, persists config.json, and leaves sourceEmail history
+        and other inbound attachments untouched.
+      url: '#atomically-retag-one-shadowsocks-or-vless-client-on-a-single-inbound-to-a-new-target-email-keeping-the-exact-same-password-or-uuid-enforces-removeuser-strictly-before-adduser-over-the-runtime-rolls-back-db-and-runtime-on-failure-persists-configjson-and-leaves-sourceemail-history-and-other-inbound-attachments-untouched'
+  structuredData:
+    headings:
+      - content: List all logical accounts with their bound child emails, inbound
+          attachments, and aggregated traffic.
+        id: list-all-logical-accounts-with-their-bound-child-emails-inbound-attachments-and-aggregated-traffic
+      - content: Return one logical account with its bound children and aggregated
+          usage.
+        id: return-one-logical-account-with-its-bound-children-and-aggregated-usage
+      - content: Create a new logical account with optional shared traffic limit,
+          expiry, and renewal schedule.
+        id: create-a-new-logical-account-with-optional-shared-traffic-limit-expiry-and-renewal-schedule
+      - content: Update a logical account. Disabling cascades to bound children;
+          re-enabling or raising quota/expiry restores lifecycle-disabled
+          children.
+        id: update-a-logical-account-disabling-cascades-to-bound-children-re-enabling-or-raising-quotaexpiry-restores-lifecycle-disabled-children
+      - content: Delete a logical account. Defaults to cascade-deleting bound child
+          clients (deleteChildren=true); pass deleteChildren=false to unbind
+          children and keep them as standalone clients.
+        id: delete-a-logical-account-defaults-to-cascade-deleting-bound-child-clients-deletechildrentrue-pass-deletechildrenfalse-to-unbind-children-and-keep-them-as-standalone-clients
+      - content: Bind existing client emails to a logical account with optional
+          per-landing tags. Respects current client_inbounds membership and
+          never attaches new inbounds.
+        id: bind-existing-client-emails-to-a-logical-account-with-optional-per-landing-tags-respects-current-client_inbounds-membership-and-never-attaches-new-inbounds
+      - content: Unbind client emails from a logical account, returning them to
+          standalone client lifecycle rules.
+        id: unbind-client-emails-from-a-logical-account-returning-them-to-standalone-client-lifecycle-rules
+      - content: Atomically zero client_traffics, client_global_traffics, and
+          node_client_traffics for every child email of the account while
+          preserving traffic_hourlies and traffic_dailies, re-enabling
+          quota-depleted children.
+        id: atomically-zero-client_traffics-client_global_traffics-and-node_client_traffics-for-every-child-email-of-the-account-while-preserving-traffic_hourlies-and-traffic_dailies-re-enabling-quota-depleted-children
+      - content: Atomically retag one Shadowsocks or VLESS client on a single inbound to
+          a new target email keeping the exact same password or UUID. Enforces
+          RemoveUser strictly before AddUser over the runtime, rolls back DB and
+          runtime on failure, persists config.json, and leaves sourceEmail
+          history and other inbound attachments untouched.
+        id: atomically-retag-one-shadowsocks-or-vless-client-on-a-single-inbound-to-a-new-target-email-keeping-the-exact-same-password-or-uuid-enforces-removeuser-strictly-before-adduser-over-the-runtime-rolls-back-db-and-runtime-on-failure-persists-configjson-and-leaves-sourceemail-history-and-other-inbound-attachments-untouched
+    contents: []
+---
+
+{/* This file was generated by Fumadocs. Do not edit this file directly. Any changes should be made by running the generation command again. */}
+
+export default function Layout(props) {
+  const { OpenAPIPage } = props.components ?? {};
+  return (
+    <>
+      {props.children}
+      <OpenAPIPage document="./public/openapi.json" webhooks={[]} operations={[{"path":"/panel/api/accounts/list","method":"get"},{"path":"/panel/api/accounts/get/{id}","method":"get"},{"path":"/panel/api/accounts/add","method":"post"},{"path":"/panel/api/accounts/update/{id}","method":"post"},{"path":"/panel/api/accounts/del/{id}","method":"post"},{"path":"/panel/api/accounts/{id}/bind","method":"post"},{"path":"/panel/api/accounts/{id}/unbind","method":"post"},{"path":"/panel/api/accounts/{id}/resetTraffic","method":"post"},{"path":"/panel/api/accounts/splitFromInbound","method":"post"}]} showTitle />
+    </>
+  );
+}

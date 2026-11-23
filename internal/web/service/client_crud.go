@@ -145,7 +145,7 @@ func clientResetCycles(tx *gorm.DB) *gorm.DB {
 func (s *ClientService) GetClientsByTrafficReset(period string) ([]ClientResetCycle, error) {
 	var cycles []ClientResetCycle
 	err := clientResetCycles(database.GetDB()).
-		Where("c.traffic_reset = ?", period).
+		Where("c.traffic_reset = ? AND c.account_id IS NULL", period).
 		Scan(&cycles).Error
 	if err != nil {
 		return nil, err

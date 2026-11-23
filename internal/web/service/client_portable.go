@@ -74,6 +74,41 @@ func (s *ClientService) ExportAll() ([]ClientCreatePayload, error) {
 		}
 	}
 
+	accountIDs := make([]int, 0)
+	for i := range rows {
+		if rows[i].AccountID != nil {
+			accountIDs = append(accountIDs, *rows[i].AccountID)
+		}
+	}
+	accountIDs = uniqueInts(accountIDs)
+	accountByID := make(map[int]*ClientAccountPortable, len(accountIDs))
+	for _, batch := range chunkInts(accountIDs, sqlInChunk) {
+		var accs []model.ClientAccount
+		if err := db.Where("id IN ?", batch).Find(&accs).Error; err != nil {
+			return nil, err
+		}
+		for i := range accs {
+			a := accs[i]
+			accountByID[a.Id] = &ClientAccountPortable{
+				Name:            a.Name,
+				Enable:          a.Enable,
+				TotalGB:         a.TotalGB,
+				ExpiryTime:      a.ExpiryTime,
+				Reset:           a.Reset,
+				ResetDay:        a.ResetDay,
+				ResetWeekday:    a.ResetWeekday,
+				ResetMax:        a.ResetMax,
+				ResetCount:      a.ResetCount,
+				TrafficReset:    a.TrafficReset,
+				TrafficResetDay: a.TrafficResetDay,
+				LimitIP:         a.LimitIP,
+				Group:           a.Group,
+				SubID:           a.SubID,
+				Comment:         a.Comment,
+			}
+		}
+	}
+
 	for i := range rows {
 		client := rows[i].ToClient()
 		// The per-inbound flow_override is the reliable flow for multi-inbound
@@ -81,10 +116,19 @@ func (s *ClientService) ExportAll() ([]ClientCreatePayload, error) {
 		if flow, err := s.EffectiveFlow(db, rows[i].Id); err == nil && flow != "" {
 			client.Flow = flow
 		}
+		var portableAcc *ClientAccountPortable
+		if rows[i].AccountID != nil {
+			if src := accountByID[*rows[i].AccountID]; src != nil {
+				cp := *src
+				portableAcc = &cp
+			}
+		}
 		out = append(out, ClientCreatePayload{
 			Client:     *client,
 			InboundIds: attachments[rows[i].Id],
 			Traffic:    trafficByEmail[rows[i].Email],
+			Account:    portableAcc,
+			LandingTag: rows[i].LandingTag,
 		})
 	}
 	return out, nil
@@ -216,8 +260,86 @@ func (s *ClientService) ImportClients(inboundSvc *InboundService, items []Client
 	if err := applyPortableTraffics(inboundSvc, items, inserted); err != nil {
 		return result, needRestart, err
 	}
+	if err := applyPortableAccounts(items, inserted); err != nil {
+		return result, needRestart, err
+	}
 
 	return result, needRestart, nil
+}
+
+func applyPortableAccounts(items []ClientCreatePayload, inserted []int) error {
+	if len(inserted) == 0 {
+		return nil
+	}
+	db := database.GetDB()
+	accountIDByName := make(map[string]int)
+	now := time.Now().UnixMilli()
+	for _, idx := range inserted {
+		item := items[idx]
+		email := strings.TrimSpace(item.Client.Email)
+		if email == "" || (item.Account == nil && strings.TrimSpace(item.LandingTag) == "") {
+			continue
+		}
+		updates := map[string]any{}
+		if tag := strings.TrimSpace(item.LandingTag); tag != "" {
+			updates["landing_tag"] = tag
+		}
+		if item.Account != nil && strings.TrimSpace(item.Account.Name) != "" {
+			name := strings.TrimSpace(item.Account.Name)
+			key := strings.ToLower(name)
+			accID, ok := accountIDByName[key]
+			if !ok {
+				var existing model.ClientAccount
+				err := db.Where("LOWER(name) = ?", key).First(&existing).Error
+				if err == nil {
+					accID = existing.Id
+				} else {
+					tr := item.Account.TrafficReset
+					if tr == "" {
+						tr = "never"
+					}
+					acc := model.ClientAccount{
+						Name:            name,
+						Enable:          item.Account.Enable,
+						TotalGB:         item.Account.TotalGB,
+						ExpiryTime:      item.Account.ExpiryTime,
+						Reset:           item.Account.Reset,
+						ResetDay:        item.Account.ResetDay,
+						ResetWeekday:    item.Account.ResetWeekday,
+						ResetMax:        item.Account.ResetMax,
+						ResetCount:      item.Account.ResetCount,
+						TrafficReset:    tr,
+						TrafficResetDay: normalizeTrafficResetDay(item.Account.TrafficResetDay),
+						LimitIP:         item.Account.LimitIP,
+						Group:           strings.TrimSpace(item.Account.Group),
+						SubID:           strings.TrimSpace(item.Account.SubID),
+						Comment:         item.Account.Comment,
+						CreatedAt:       now,
+						UpdatedAt:       now,
+					}
+					if err := db.Create(&acc).Error; err != nil {
+						return err
+					}
+					if !item.Account.Enable {
+						if err := db.Model(&model.ClientAccount{}).Where("id = ?", acc.Id).
+							UpdateColumn("enable", false).Error; err != nil {
+							return err
+						}
+					}
+					accID = acc.Id
+				}
+				accountIDByName[key] = accID
+			}
+			updates["account_id"] = accID
+		}
+		if len(updates) == 0 {
+			continue
+		}
+		if err := db.Model(&model.ClientRecord{}).Where("email = ?", email).Updates(updates).Error; err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // applyPortableTraffics restores counters only for items that inserted a record,
