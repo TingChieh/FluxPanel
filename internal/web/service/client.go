@@ -69,6 +69,8 @@ type ClientCreatePayload struct {
 	Client     model.Client           `json:"client"`
 	InboundIds []int                  `json:"inboundIds"`
 	Traffic    *ClientPortableTraffic `json:"traffic,omitempty"`
+	Account    *ClientAccountPortable `json:"account,omitempty"`
+	LandingTag string                 `json:"landingTag,omitempty"`
 }
 
 const sqlInChunk = 400
@@ -78,6 +80,8 @@ func (p *ClientCreatePayload) UnmarshalJSON(data []byte) error {
 		Client     json.RawMessage        `json:"client"`
 		InboundIds []int                  `json:"inboundIds"`
 		Traffic    *ClientPortableTraffic `json:"traffic"`
+		Account    *ClientAccountPortable `json:"account"`
+		LandingTag string                 `json:"landingTag"`
 	}
 	if err := json.Unmarshal(data, &raw); err != nil {
 		return err
@@ -91,6 +95,8 @@ func (p *ClientCreatePayload) UnmarshalJSON(data []byte) error {
 	p.Client = client
 	p.InboundIds = raw.InboundIds
 	p.Traffic = raw.Traffic
+	p.Account = raw.Account
+	p.LandingTag = raw.LandingTag
 	// Omit enable → true (legacy API); explicit false is preserved (#6478).
 	var keys map[string]json.RawMessage
 	if len(raw.Client) > 0 && json.Unmarshal(raw.Client, &keys) == nil {
@@ -106,9 +112,13 @@ func (p ClientCreatePayload) MarshalJSON() ([]byte, error) {
 		Client     model.Client           `json:"client"`
 		InboundIds []int                  `json:"inboundIds"`
 		Traffic    *ClientPortableTraffic `json:"traffic,omitempty"`
+		Account    *ClientAccountPortable `json:"account,omitempty"`
+		LandingTag string                 `json:"landingTag,omitempty"`
 	}{
 		Client:     p.Client,
 		InboundIds: p.InboundIds,
 		Traffic:    p.Traffic,
+		Account:    p.Account,
+		LandingTag: p.LandingTag,
 	})
 }

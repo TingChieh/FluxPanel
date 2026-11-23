@@ -680,6 +680,22 @@ func (r *Remote) UpdateUser(ctx context.Context, ib *model.Inbound, oldEmail str
 	return nil
 }
 
+// RetagInboundClient atomically replaces sourceEmail with targetEmail on one remote inbound
+// in a single node request without triggering restartXrayOnClientDisable on the node.
+func (r *Remote) RetagInboundClient(ctx context.Context, ib *model.Inbound, sourceEmail, targetEmail, landingTag string) error {
+	id, err := r.resolveRemoteID(ctx, ib.Tag)
+	if err != nil {
+		return err
+	}
+	_, err = r.do(ctx, http.MethodPost, "panel/api/accounts/splitFromInbound", map[string]any{
+		"inboundId":   id,
+		"sourceEmail": sourceEmail,
+		"targetEmail": targetEmail,
+		"landingTag":  landingTag,
+	})
+	return err
+}
+
 func (r *Remote) RestartXray(ctx context.Context) error {
 	_, err := r.do(ctx, http.MethodPost, "panel/api/server/restartXrayService", nil)
 	return err

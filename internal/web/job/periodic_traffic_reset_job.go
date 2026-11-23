@@ -21,6 +21,7 @@ type Period string
 type PeriodicTrafficResetJob struct {
 	inboundService service.InboundService
 	clientService  service.ClientService
+	accountService service.AccountService
 	xrayService    service.XrayService
 	period         Period
 	location       *time.Location
@@ -62,6 +63,7 @@ func forEachResetBounded(n int, reset func(i int)) {
 func (j *PeriodicTrafficResetJob) Run() {
 	j.resetInboundsOnSchedule()
 	j.resetClientsOnTheirOwnCycle()
+	j.resetAccountsOnTheirOwnCycle()
 }
 
 func (j *PeriodicTrafficResetJob) resetInboundsOnSchedule() {
@@ -173,5 +175,48 @@ func (j *PeriodicTrafficResetJob) resetClientsOnTheirOwnCycle() {
 
 	if resetCount > 0 {
 		logger.Infof("Periodic traffic reset completed: %d clients reset", resetCount)
+	}
+}
+
+func (j *PeriodicTrafficResetJob) resetAccountsOnTheirOwnCycle() {
+	accounts, err := j.accountService.GetAccountsByTrafficReset(string(j.period))
+	if err != nil {
+		logger.Warning("Failed to get accounts for traffic reset:", err)
+		return
+	}
+	now := time.Now().In(j.location)
+	due := accounts[:0]
+	for _, acc := range accounts {
+		if !acc.Enable {
+			continue
+		}
+		if j.period == "monthly" && !monthlyResetDue(acc.TrafficResetDay, now) {
+			continue
+		}
+		due = append(due, acc)
+	}
+	if len(due) == 0 {
+		return
+	}
+	var mu sync.Mutex
+	resetCount := 0
+	needRestart := false
+	forEachResetBounded(len(due), func(i int) {
+		acc := due[i]
+		_, nr, resetErr := j.accountService.ResetTraffic(&j.inboundService, &j.clientService, acc.Id)
+		if resetErr != nil {
+			logger.Warning("Failed to reset traffic for account", acc.Name, ":", resetErr)
+			return
+		}
+		mu.Lock()
+		needRestart = needRestart || nr
+		resetCount++
+		mu.Unlock()
+	})
+	if needRestart {
+		j.xrayService.SetToNeedRestart()
+	}
+	if resetCount > 0 {
+		logger.Infof("Periodic traffic reset completed: %d accounts reset", resetCount)
 	}
 }

@@ -457,6 +457,150 @@ export const ClientSchema = z.object({
 });
 export type Client = z.infer<typeof ClientSchema>;
 
+export const ClientAccountSchema = z.object({
+  comment: z.string(),
+  createdAt: z.number().int(),
+  enable: z.boolean(),
+  expiryTime: z.number().int(),
+  group: z.string(),
+  id: z.number().int(),
+  limitIp: z.number().int(),
+  name: z.string(),
+  reset: z.number().int(),
+  resetCount: z.number().int(),
+  resetDay: z.number().int(),
+  resetMax: z.number().int(),
+  resetWeekday: z.number().int(),
+  subId: z.string(),
+  totalGB: z.number().int(),
+  trafficReset: z.string(),
+  trafficResetDay: z.number().int(),
+  updatedAt: z.number().int(),
+});
+export type ClientAccount = z.infer<typeof ClientAccountSchema>;
+
+export const ClientAccountActionResultSchema = z.object({
+  accountId: z.number().int(),
+  affected: z.number().int(),
+});
+export type ClientAccountActionResult = z.infer<typeof ClientAccountActionResultSchema>;
+
+export const ClientAccountBindRequestSchema = z.object({
+  emails: z.array(z.string()),
+  landingByEmail: z.record(z.string(), z.string()).optional(),
+  landingTag: z.string().optional(),
+});
+export type ClientAccountBindRequest = z.infer<typeof ClientAccountBindRequestSchema>;
+
+export const ClientAccountChildSummarySchema = z.object({
+  clientId: z.number().int(),
+  down: z.number().int(),
+  email: z.string(),
+  enable: z.boolean(),
+  inboundIds: z.array(z.number().int()),
+  landingTag: z.string(),
+  total: z.number().int(),
+  up: z.number().int(),
+});
+export type ClientAccountChildSummary = z.infer<typeof ClientAccountChildSummarySchema>;
+
+export const ClientAccountDeleteRequestSchema = z.object({
+  deleteChildren: z.boolean().nullable().optional(),
+  keepTraffic: z.boolean().optional(),
+});
+export type ClientAccountDeleteRequest = z.infer<typeof ClientAccountDeleteRequestSchema>;
+
+export const ClientAccountMutationSchema = z.object({
+  comment: z.string(),
+  enable: z.boolean().nullable().optional(),
+  expiryTime: z.number().int(),
+  group: z.string(),
+  limitIp: z.number().int(),
+  name: z.string(),
+  reset: z.number().int(),
+  resetDay: z.number().int(),
+  resetMax: z.number().int(),
+  resetWeekday: z.number().int(),
+  subId: z.string(),
+  totalGB: z.number().int(),
+  trafficReset: z.string(),
+  trafficResetDay: z.number().int(),
+});
+export type ClientAccountMutation = z.infer<typeof ClientAccountMutationSchema>;
+
+export const ClientAccountPortableSchema = z.object({
+  comment: z.string().optional(),
+  enable: z.boolean(),
+  expiryTime: z.number().int(),
+  group: z.string().optional(),
+  limitIp: z.number().int(),
+  name: z.string(),
+  reset: z.number().int(),
+  resetCount: z.number().int(),
+  resetDay: z.number().int(),
+  resetMax: z.number().int(),
+  resetWeekday: z.number().int(),
+  subId: z.string().optional(),
+  totalGB: z.number().int(),
+  trafficReset: z.string(),
+  trafficResetDay: z.number().int(),
+});
+export type ClientAccountPortable = z.infer<typeof ClientAccountPortableSchema>;
+
+export const ClientAccountSplitRequestSchema = z.object({
+  accountId: z.number().int().nullable().optional(),
+  bindSourceAsLegacy: z.boolean().optional(),
+  inboundId: z.number().int(),
+  landingTag: z.string().optional(),
+  sourceEmail: z.string(),
+  targetEmail: z.string(),
+});
+export type ClientAccountSplitRequest = z.infer<typeof ClientAccountSplitRequestSchema>;
+
+export const ClientAccountSplitResultSchema = z.object({
+  accountId: z.number().int().nullable().optional(),
+  configPersisted: z.boolean(),
+  hotApplied: z.boolean(),
+  inboundId: z.number().int(),
+  landingTag: z.string().optional(),
+  sourceEmail: z.string(),
+  targetEmail: z.string(),
+});
+export type ClientAccountSplitResult = z.infer<typeof ClientAccountSplitResultSchema>;
+
+export const ClientAccountUnbindRequestSchema = z.object({
+  clearLandingTag: z.boolean().optional(),
+  emails: z.array(z.string()),
+});
+export type ClientAccountUnbindRequest = z.infer<typeof ClientAccountUnbindRequestSchema>;
+
+export const ClientAccountViewSchema = z.object({
+  childCount: z.number().int(),
+  children: z.array(z.lazy(() => ClientAccountChildSummarySchema)),
+  comment: z.string(),
+  createdAt: z.number().int(),
+  down: z.number().int(),
+  enable: z.boolean(),
+  expiryTime: z.number().int(),
+  group: z.string(),
+  id: z.number().int(),
+  limitIp: z.number().int(),
+  name: z.string(),
+  reset: z.number().int(),
+  resetCount: z.number().int(),
+  resetDay: z.number().int(),
+  resetMax: z.number().int(),
+  resetWeekday: z.number().int(),
+  subId: z.string(),
+  totalGB: z.number().int(),
+  trafficReset: z.string(),
+  trafficResetDay: z.number().int(),
+  trafficUsed: z.number().int(),
+  up: z.number().int(),
+  updatedAt: z.number().int(),
+});
+export type ClientAccountView = z.infer<typeof ClientAccountViewSchema>;
+
 export const ClientInboundSchema = z.object({
   clientId: z.number().int(),
   createdAt: z.number().int(),
@@ -486,9 +630,11 @@ export const ClientPageResponseSchema = z.object({
 export type ClientPageResponse = z.infer<typeof ClientPageResponseSchema>;
 
 export const ClientRecordSchema = z.object({
+  accountId: z.number().int().nullable().optional(),
   adTag: z.string(),
   allowedIPs: z.string(),
   auth: z.string(),
+  autoDisabled: z.boolean().optional(),
   clientHostRuleIds: z.array(z.number().int()).optional(),
   comment: z.string(),
   createdAt: z.number().int(),
@@ -500,6 +646,7 @@ export const ClientRecordSchema = z.object({
   group: z.string(),
   id: z.number().int(),
   keepAlive: z.union([z.number().int(), z.string()]),
+  landingTag: z.string().optional(),
   limitIp: z.number().int(),
   password: z.string(),
   preSharedKey: z.string(),

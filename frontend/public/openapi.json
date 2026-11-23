@@ -1817,6 +1817,620 @@
         ],
         "type": "object"
       },
+      "ClientAccount": {
+        "description": "ClientAccount represents a logical user that groups one or more child client\nemails for shared quota, expiry, renewal, and per-landing traffic attribution.",
+        "properties": {
+          "comment": {
+            "example": "Primary account",
+            "type": "string"
+          },
+          "createdAt": {
+            "example": 1735680000000,
+            "format": "int64",
+            "type": "integer"
+          },
+          "enable": {
+            "example": true,
+            "type": "boolean"
+          },
+          "expiryTime": {
+            "example": 1735689600000,
+            "format": "int64",
+            "type": "integer"
+          },
+          "group": {
+            "example": "vip",
+            "type": "string"
+          },
+          "id": {
+            "example": 1,
+            "type": "integer"
+          },
+          "limitIp": {
+            "example": 0,
+            "type": "integer"
+          },
+          "name": {
+            "example": "alice",
+            "type": "string"
+          },
+          "reset": {
+            "example": 0,
+            "type": "integer"
+          },
+          "resetCount": {
+            "example": 0,
+            "type": "integer"
+          },
+          "resetDay": {
+            "example": 0,
+            "type": "integer"
+          },
+          "resetMax": {
+            "example": 0,
+            "type": "integer"
+          },
+          "resetWeekday": {
+            "example": 0,
+            "type": "integer"
+          },
+          "subId": {
+            "example": "acc-sub-001",
+            "type": "string"
+          },
+          "totalGB": {
+            "example": 10737418240,
+            "format": "int64",
+            "type": "integer"
+          },
+          "trafficReset": {
+            "example": "never",
+            "type": "string"
+          },
+          "trafficResetDay": {
+            "example": 1,
+            "type": "integer"
+          },
+          "updatedAt": {
+            "example": 1735680000000,
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "comment",
+          "createdAt",
+          "enable",
+          "expiryTime",
+          "group",
+          "id",
+          "limitIp",
+          "name",
+          "reset",
+          "resetCount",
+          "resetDay",
+          "resetMax",
+          "resetWeekday",
+          "subId",
+          "totalGB",
+          "trafficReset",
+          "trafficResetDay",
+          "updatedAt"
+        ],
+        "type": "object"
+      },
+      "ClientAccountActionResult": {
+        "description": "ClientAccountActionResult reports the affected child count of an account operation.",
+        "properties": {
+          "accountId": {
+            "example": 1,
+            "type": "integer"
+          },
+          "affected": {
+            "example": 3,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "accountId",
+          "affected"
+        ],
+        "type": "object"
+      },
+      "ClientAccountBindRequest": {
+        "description": "ClientAccountBindRequest binds existing client emails to a logical account.",
+        "properties": {
+          "emails": {
+            "example": [
+              "alice__exit-a",
+              "alice__exit-b"
+            ],
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "landingByEmail": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object"
+          },
+          "landingTag": {
+            "example": "to-exit-a",
+            "type": "string"
+          }
+        },
+        "required": [
+          "emails"
+        ],
+        "type": "object"
+      },
+      "ClientAccountChildSummary": {
+        "description": "ClientAccountChildSummary summarizes one child client bound to a ClientAccount.",
+        "properties": {
+          "clientId": {
+            "example": 12,
+            "type": "integer"
+          },
+          "down": {
+            "example": 2097152,
+            "format": "int64",
+            "type": "integer"
+          },
+          "email": {
+            "example": "alice__exit-a",
+            "type": "string"
+          },
+          "enable": {
+            "example": true,
+            "type": "boolean"
+          },
+          "inboundIds": {
+            "example": [
+              1
+            ],
+            "items": {
+              "type": "integer"
+            },
+            "type": "array"
+          },
+          "landingTag": {
+            "example": "to-exit-a",
+            "type": "string"
+          },
+          "total": {
+            "example": 3145728,
+            "format": "int64",
+            "type": "integer"
+          },
+          "up": {
+            "example": 1048576,
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "clientId",
+          "down",
+          "email",
+          "enable",
+          "inboundIds",
+          "landingTag",
+          "total",
+          "up"
+        ],
+        "type": "object"
+      },
+      "ClientAccountDeleteRequest": {
+        "description": "ClientAccountDeleteRequest controls whether child emails are removed with the account.",
+        "properties": {
+          "deleteChildren": {
+            "example": true,
+            "nullable": true,
+            "type": "boolean"
+          },
+          "keepTraffic": {
+            "example": false,
+            "type": "boolean"
+          }
+        },
+        "type": "object"
+      },
+      "ClientAccountMutation": {
+        "description": "ClientAccountMutation holds create or update fields for a logical account.",
+        "properties": {
+          "comment": {
+            "example": "Primary account",
+            "type": "string"
+          },
+          "enable": {
+            "example": true,
+            "nullable": true,
+            "type": "boolean"
+          },
+          "expiryTime": {
+            "example": 1735689600000,
+            "format": "int64",
+            "type": "integer"
+          },
+          "group": {
+            "example": "vip",
+            "type": "string"
+          },
+          "limitIp": {
+            "example": 0,
+            "type": "integer"
+          },
+          "name": {
+            "example": "alice",
+            "type": "string"
+          },
+          "reset": {
+            "example": 0,
+            "type": "integer"
+          },
+          "resetDay": {
+            "example": 0,
+            "type": "integer"
+          },
+          "resetMax": {
+            "example": 0,
+            "type": "integer"
+          },
+          "resetWeekday": {
+            "example": 0,
+            "type": "integer"
+          },
+          "subId": {
+            "example": "acc-sub-001",
+            "type": "string"
+          },
+          "totalGB": {
+            "example": 10737418240,
+            "format": "int64",
+            "type": "integer"
+          },
+          "trafficReset": {
+            "example": "never",
+            "type": "string"
+          },
+          "trafficResetDay": {
+            "example": 1,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "comment",
+          "expiryTime",
+          "group",
+          "limitIp",
+          "name",
+          "reset",
+          "resetDay",
+          "resetMax",
+          "resetWeekday",
+          "subId",
+          "totalGB",
+          "trafficReset",
+          "trafficResetDay"
+        ],
+        "type": "object"
+      },
+      "ClientAccountPortable": {
+        "description": "ClientAccountPortable carries parent account attributes in client export/import JSON.",
+        "properties": {
+          "comment": {
+            "example": "Primary account",
+            "type": "string"
+          },
+          "enable": {
+            "example": true,
+            "type": "boolean"
+          },
+          "expiryTime": {
+            "example": 1735689600000,
+            "format": "int64",
+            "type": "integer"
+          },
+          "group": {
+            "example": "vip",
+            "type": "string"
+          },
+          "limitIp": {
+            "example": 0,
+            "type": "integer"
+          },
+          "name": {
+            "example": "alice",
+            "type": "string"
+          },
+          "reset": {
+            "example": 0,
+            "type": "integer"
+          },
+          "resetCount": {
+            "example": 0,
+            "type": "integer"
+          },
+          "resetDay": {
+            "example": 0,
+            "type": "integer"
+          },
+          "resetMax": {
+            "example": 0,
+            "type": "integer"
+          },
+          "resetWeekday": {
+            "example": 0,
+            "type": "integer"
+          },
+          "subId": {
+            "example": "acc-sub-001",
+            "type": "string"
+          },
+          "totalGB": {
+            "example": 10737418240,
+            "format": "int64",
+            "type": "integer"
+          },
+          "trafficReset": {
+            "example": "never",
+            "type": "string"
+          },
+          "trafficResetDay": {
+            "example": 1,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "enable",
+          "expiryTime",
+          "limitIp",
+          "name",
+          "reset",
+          "resetCount",
+          "resetDay",
+          "resetMax",
+          "resetWeekday",
+          "totalGB",
+          "trafficReset",
+          "trafficResetDay"
+        ],
+        "type": "object"
+      },
+      "ClientAccountSplitRequest": {
+        "description": "ClientAccountSplitRequest atomically retags one client on one inbound while\npreserving its exact Shadowsocks password or VLESS UUID without restarting Xray.",
+        "properties": {
+          "accountId": {
+            "example": 1,
+            "nullable": true,
+            "type": "integer"
+          },
+          "bindSourceAsLegacy": {
+            "example": false,
+            "type": "boolean"
+          },
+          "inboundId": {
+            "example": 1,
+            "type": "integer"
+          },
+          "landingTag": {
+            "example": "to-exit-a",
+            "type": "string"
+          },
+          "sourceEmail": {
+            "example": "alice",
+            "type": "string"
+          },
+          "targetEmail": {
+            "example": "alice__exit-a",
+            "type": "string"
+          }
+        },
+        "required": [
+          "inboundId",
+          "sourceEmail",
+          "targetEmail"
+        ],
+        "type": "object"
+      },
+      "ClientAccountSplitResult": {
+        "description": "ClientAccountSplitResult summarizes the outcome of an atomic inbound client split.",
+        "properties": {
+          "accountId": {
+            "example": 1,
+            "nullable": true,
+            "type": "integer"
+          },
+          "configPersisted": {
+            "example": true,
+            "type": "boolean"
+          },
+          "hotApplied": {
+            "example": true,
+            "type": "boolean"
+          },
+          "inboundId": {
+            "example": 1,
+            "type": "integer"
+          },
+          "landingTag": {
+            "example": "to-exit-a",
+            "type": "string"
+          },
+          "sourceEmail": {
+            "example": "alice",
+            "type": "string"
+          },
+          "targetEmail": {
+            "example": "alice__exit-a",
+            "type": "string"
+          }
+        },
+        "required": [
+          "configPersisted",
+          "hotApplied",
+          "inboundId",
+          "sourceEmail",
+          "targetEmail"
+        ],
+        "type": "object"
+      },
+      "ClientAccountUnbindRequest": {
+        "description": "ClientAccountUnbindRequest detaches client emails from a logical account.",
+        "properties": {
+          "clearLandingTag": {
+            "example": false,
+            "type": "boolean"
+          },
+          "emails": {
+            "example": [
+              "alice__exit-a"
+            ],
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "emails"
+        ],
+        "type": "object"
+      },
+      "ClientAccountView": {
+        "description": "ClientAccountView combines a logical account with its bound children and totals.",
+        "properties": {
+          "childCount": {
+            "example": 3,
+            "type": "integer"
+          },
+          "children": {
+            "items": {
+              "$ref": "#/components/schemas/ClientAccountChildSummary"
+            },
+            "type": "array"
+          },
+          "comment": {
+            "example": "Primary account",
+            "type": "string"
+          },
+          "createdAt": {
+            "example": 1735680000000,
+            "format": "int64",
+            "type": "integer"
+          },
+          "down": {
+            "example": 6291456,
+            "format": "int64",
+            "type": "integer"
+          },
+          "enable": {
+            "example": true,
+            "type": "boolean"
+          },
+          "expiryTime": {
+            "example": 1735689600000,
+            "format": "int64",
+            "type": "integer"
+          },
+          "group": {
+            "example": "vip",
+            "type": "string"
+          },
+          "id": {
+            "example": 1,
+            "type": "integer"
+          },
+          "limitIp": {
+            "example": 0,
+            "type": "integer"
+          },
+          "name": {
+            "example": "alice",
+            "type": "string"
+          },
+          "reset": {
+            "example": 0,
+            "type": "integer"
+          },
+          "resetCount": {
+            "example": 0,
+            "type": "integer"
+          },
+          "resetDay": {
+            "example": 0,
+            "type": "integer"
+          },
+          "resetMax": {
+            "example": 0,
+            "type": "integer"
+          },
+          "resetWeekday": {
+            "example": 0,
+            "type": "integer"
+          },
+          "subId": {
+            "example": "acc-sub-001",
+            "type": "string"
+          },
+          "totalGB": {
+            "example": 10737418240,
+            "format": "int64",
+            "type": "integer"
+          },
+          "trafficReset": {
+            "example": "never",
+            "type": "string"
+          },
+          "trafficResetDay": {
+            "example": 1,
+            "type": "integer"
+          },
+          "trafficUsed": {
+            "example": 9437184,
+            "format": "int64",
+            "type": "integer"
+          },
+          "up": {
+            "example": 3145728,
+            "format": "int64",
+            "type": "integer"
+          },
+          "updatedAt": {
+            "example": 1735680000000,
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "childCount",
+          "children",
+          "comment",
+          "createdAt",
+          "down",
+          "enable",
+          "expiryTime",
+          "group",
+          "id",
+          "limitIp",
+          "name",
+          "reset",
+          "resetCount",
+          "resetDay",
+          "resetMax",
+          "resetWeekday",
+          "subId",
+          "totalGB",
+          "trafficReset",
+          "trafficResetDay",
+          "trafficUsed",
+          "up",
+          "updatedAt"
+        ],
+        "type": "object"
+      },
       "ClientInbound": {
         "properties": {
           "clientId": {
@@ -1929,6 +2543,11 @@
       },
       "ClientRecord": {
         "properties": {
+          "accountId": {
+            "example": 1,
+            "nullable": true,
+            "type": "integer"
+          },
           "adTag": {
             "type": "string"
           },
@@ -1937,6 +2556,9 @@
           },
           "auth": {
             "type": "string"
+          },
+          "autoDisabled": {
+            "type": "boolean"
           },
           "clientHostRuleIds": {
             "example": [
@@ -1987,6 +2609,10 @@
                 "type": "string"
               }
             ]
+          },
+          "landingTag": {
+            "example": "to-exit-a",
+            "type": "string"
           },
           "limitIp": {
             "type": "integer"
@@ -5253,6 +5879,10 @@
     {
       "name": "Clients",
       "description": "Manage clients as first-class entities that can be attached to one or more inbounds. A single client row drives the settings.clients entry in every inbound it belongs to. Endpoints live under /panel/api/clients."
+    },
+    {
+      "name": "Logical Accounts",
+      "description": "Manage parent logical user accounts that group multiple per-landing child client emails for shared quota, expiry, renewal, and atomic same-credential retagging. All endpoints under /panel/api/accounts."
     },
     {
       "name": "Nodes",
@@ -11277,6 +11907,593 @@
                   "obj": [
                     "vless://uuid@host:443?...#user1"
                   ]
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/panel/api/accounts/list": {
+      "get": {
+        "tags": [
+          "Logical Accounts"
+        ],
+        "summary": "List all logical accounts with their bound child emails, inbound attachments, and aggregated traffic.",
+        "operationId": "get_panel_api_accounts_list",
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean"
+                    },
+                    "msg": {
+                      "type": "string"
+                    },
+                    "obj": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/ClientAccountView"
+                      }
+                    }
+                  }
+                },
+                "example": {
+                  "success": true,
+                  "obj": [
+                    {
+                      "childCount": 3,
+                      "children": [
+                        {
+                          "clientId": 12,
+                          "down": 2097152,
+                          "email": "alice__exit-a",
+                          "enable": true,
+                          "inboundIds": [
+                            1
+                          ],
+                          "landingTag": "to-exit-a",
+                          "total": 3145728,
+                          "up": 1048576
+                        }
+                      ],
+                      "comment": "Primary account",
+                      "createdAt": 1735680000000,
+                      "down": 6291456,
+                      "enable": true,
+                      "expiryTime": 1735689600000,
+                      "group": "vip",
+                      "id": 1,
+                      "limitIp": 0,
+                      "name": "alice",
+                      "reset": 0,
+                      "resetCount": 0,
+                      "resetDay": 0,
+                      "resetMax": 0,
+                      "resetWeekday": 0,
+                      "subId": "acc-sub-001",
+                      "totalGB": 10737418240,
+                      "trafficReset": "never",
+                      "trafficResetDay": 1,
+                      "trafficUsed": 9437184,
+                      "up": 3145728,
+                      "updatedAt": 1735680000000
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/panel/api/accounts/get/{id}": {
+      "get": {
+        "tags": [
+          "Logical Accounts"
+        ],
+        "summary": "Return one logical account with its bound children and aggregated usage.",
+        "operationId": "get_panel_api_accounts_get_id",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "Logical account ID.",
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean"
+                    },
+                    "msg": {
+                      "type": "string"
+                    },
+                    "obj": {
+                      "$ref": "#/components/schemas/ClientAccountView"
+                    }
+                  }
+                },
+                "example": {
+                  "success": true,
+                  "obj": {
+                    "childCount": 3,
+                    "children": [
+                      {
+                        "clientId": 12,
+                        "down": 2097152,
+                        "email": "alice__exit-a",
+                        "enable": true,
+                        "inboundIds": [
+                          1
+                        ],
+                        "landingTag": "to-exit-a",
+                        "total": 3145728,
+                        "up": 1048576
+                      }
+                    ],
+                    "comment": "Primary account",
+                    "createdAt": 1735680000000,
+                    "down": 6291456,
+                    "enable": true,
+                    "expiryTime": 1735689600000,
+                    "group": "vip",
+                    "id": 1,
+                    "limitIp": 0,
+                    "name": "alice",
+                    "reset": 0,
+                    "resetCount": 0,
+                    "resetDay": 0,
+                    "resetMax": 0,
+                    "resetWeekday": 0,
+                    "subId": "acc-sub-001",
+                    "totalGB": 10737418240,
+                    "trafficReset": "never",
+                    "trafficResetDay": 1,
+                    "trafficUsed": 9437184,
+                    "up": 3145728,
+                    "updatedAt": 1735680000000
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/panel/api/accounts/add": {
+      "post": {
+        "tags": [
+          "Logical Accounts"
+        ],
+        "summary": "Create a new logical account with optional shared traffic limit, expiry, and renewal schedule.",
+        "operationId": "post_panel_api_accounts_add",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ClientAccountMutation"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean"
+                    },
+                    "msg": {
+                      "type": "string"
+                    },
+                    "obj": {
+                      "$ref": "#/components/schemas/ClientAccount"
+                    }
+                  }
+                },
+                "example": {
+                  "success": true,
+                  "obj": {
+                    "comment": "Primary account",
+                    "createdAt": 1735680000000,
+                    "enable": true,
+                    "expiryTime": 1735689600000,
+                    "group": "vip",
+                    "id": 1,
+                    "limitIp": 0,
+                    "name": "alice",
+                    "reset": 0,
+                    "resetCount": 0,
+                    "resetDay": 0,
+                    "resetMax": 0,
+                    "resetWeekday": 0,
+                    "subId": "acc-sub-001",
+                    "totalGB": 10737418240,
+                    "trafficReset": "never",
+                    "trafficResetDay": 1,
+                    "updatedAt": 1735680000000
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/panel/api/accounts/update/{id}": {
+      "post": {
+        "tags": [
+          "Logical Accounts"
+        ],
+        "summary": "Update a logical account. Disabling cascades to bound children; re-enabling or raising quota/expiry restores lifecycle-disabled children.",
+        "operationId": "post_panel_api_accounts_update_id",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "Logical account ID.",
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ClientAccountMutation"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean"
+                    },
+                    "msg": {
+                      "type": "string"
+                    },
+                    "obj": {
+                      "$ref": "#/components/schemas/ClientAccount"
+                    }
+                  }
+                },
+                "example": {
+                  "success": true,
+                  "obj": {
+                    "comment": "Primary account",
+                    "createdAt": 1735680000000,
+                    "enable": true,
+                    "expiryTime": 1735689600000,
+                    "group": "vip",
+                    "id": 1,
+                    "limitIp": 0,
+                    "name": "alice",
+                    "reset": 0,
+                    "resetCount": 0,
+                    "resetDay": 0,
+                    "resetMax": 0,
+                    "resetWeekday": 0,
+                    "subId": "acc-sub-001",
+                    "totalGB": 10737418240,
+                    "trafficReset": "never",
+                    "trafficResetDay": 1,
+                    "updatedAt": 1735680000000
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/panel/api/accounts/del/{id}": {
+      "post": {
+        "tags": [
+          "Logical Accounts"
+        ],
+        "summary": "Delete a logical account. Defaults to cascade-deleting bound child clients (deleteChildren=true); pass deleteChildren=false to unbind children and keep them as standalone clients.",
+        "operationId": "post_panel_api_accounts_del_id",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "Logical account ID.",
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ClientAccountDeleteRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean"
+                    },
+                    "msg": {
+                      "type": "string"
+                    },
+                    "obj": {
+                      "$ref": "#/components/schemas/ClientAccountActionResult"
+                    }
+                  }
+                },
+                "example": {
+                  "success": true,
+                  "obj": {
+                    "accountId": 1,
+                    "affected": 3
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/panel/api/accounts/{id}/bind": {
+      "post": {
+        "tags": [
+          "Logical Accounts"
+        ],
+        "summary": "Bind existing client emails to a logical account with optional per-landing tags. Respects current client_inbounds membership and never attaches new inbounds.",
+        "operationId": "post_panel_api_accounts_id_bind",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "Logical account ID.",
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ClientAccountBindRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean"
+                    },
+                    "msg": {
+                      "type": "string"
+                    },
+                    "obj": {
+                      "$ref": "#/components/schemas/ClientAccountActionResult"
+                    }
+                  }
+                },
+                "example": {
+                  "success": true,
+                  "obj": {
+                    "accountId": 1,
+                    "affected": 3
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/panel/api/accounts/{id}/unbind": {
+      "post": {
+        "tags": [
+          "Logical Accounts"
+        ],
+        "summary": "Unbind client emails from a logical account, returning them to standalone client lifecycle rules.",
+        "operationId": "post_panel_api_accounts_id_unbind",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "Logical account ID.",
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ClientAccountUnbindRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean"
+                    },
+                    "msg": {
+                      "type": "string"
+                    },
+                    "obj": {
+                      "$ref": "#/components/schemas/ClientAccountActionResult"
+                    }
+                  }
+                },
+                "example": {
+                  "success": true,
+                  "obj": {
+                    "accountId": 1,
+                    "affected": 3
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/panel/api/accounts/{id}/resetTraffic": {
+      "post": {
+        "tags": [
+          "Logical Accounts"
+        ],
+        "summary": "Atomically zero client_traffics, client_global_traffics, and node_client_traffics for every child email of the account while preserving traffic_hourlies and traffic_dailies, re-enabling quota-depleted children.",
+        "operationId": "post_panel_api_accounts_id_resetTraffic",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "Logical account ID.",
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean"
+                    },
+                    "msg": {
+                      "type": "string"
+                    },
+                    "obj": {
+                      "$ref": "#/components/schemas/ClientAccountActionResult"
+                    }
+                  }
+                },
+                "example": {
+                  "success": true,
+                  "obj": {
+                    "accountId": 1,
+                    "affected": 3
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/panel/api/accounts/splitFromInbound": {
+      "post": {
+        "tags": [
+          "Logical Accounts"
+        ],
+        "summary": "Atomically retag one Shadowsocks or VLESS client on a single inbound to a new target email keeping the exact same password or UUID (node-sync tokens allowed for master-to-node pushes). Enforces RemoveUser strictly before AddUser over the runtime, rolls back DB and runtime on failure, persists config.json, and leaves sourceEmail history and other inbound attachments untouched.",
+        "operationId": "post_panel_api_accounts_splitFromInbound",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ClientAccountSplitRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean"
+                    },
+                    "msg": {
+                      "type": "string"
+                    },
+                    "obj": {
+                      "$ref": "#/components/schemas/ClientAccountSplitResult"
+                    }
+                  }
+                },
+                "example": {
+                  "success": true,
+                  "obj": {
+                    "accountId": 1,
+                    "configPersisted": true,
+                    "hotApplied": true,
+                    "inboundId": 1,
+                    "landingTag": "to-exit-a",
+                    "sourceEmail": "alice",
+                    "targetEmail": "alice__exit-a"
+                  }
                 }
               }
             }

@@ -145,7 +145,7 @@ func clientResetCycles(tx *gorm.DB) *gorm.DB {
 func (s *ClientService) GetClientsByTrafficReset(period string) ([]ClientResetCycle, error) {
 	var cycles []ClientResetCycle
 	err := clientResetCycles(database.GetDB()).
-		Where("c.traffic_reset = ?", period).
+		Where("c.traffic_reset = ? AND c.account_id IS NULL", period).
 		Scan(&cycles).Error
 	if err != nil {
 		return nil, err
@@ -938,7 +938,7 @@ func (s *ClientService) update(inboundSvc *InboundService, id int, updated model
 
 	if err := database.GetDB().Model(&model.ClientRecord{}).
 		Where("id = ?", id).
-		UpdateColumn("enable", updated.Enable).Error; err != nil {
+		Updates(map[string]any{"enable": updated.Enable, "auto_disabled": false}).Error; err != nil {
 		return needRestart, err
 	}
 

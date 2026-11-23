@@ -113,16 +113,39 @@ func (s *InboundService) disableInvalidClients(tx *gorm.DB, mutationBatch *traff
 	if err != nil {
 		return false, 0, nil, err
 	}
-	if len(depletedRows) == 0 {
+
+	accRows, accEmails, err := collectDepletedAccountRows(tx, now)
+	if err != nil {
+		return false, 0, nil, err
+	}
+	if len(depletedRows) == 0 && len(accEmails) == 0 {
 		return false, 0, nil, nil
 	}
 
-	depletedEmails := make([]string, 0, len(depletedRows))
+	seenRowID := make(map[int]struct{}, len(depletedRows)+len(accRows))
+	seenEmail := make(map[string]struct{}, len(depletedRows)+len(accEmails))
+	depletedEmails := make([]string, 0, len(depletedRows)+len(accEmails))
 	for i := range depletedRows {
-		if depletedRows[i].Email == "" {
+		seenRowID[depletedRows[i].Id] = struct{}{}
+		if depletedRows[i].Email != "" {
+			seenEmail[depletedRows[i].Email] = struct{}{}
+			depletedEmails = append(depletedEmails, depletedRows[i].Email)
+		}
+	}
+	for i := range accRows {
+		if _, dup := seenRowID[accRows[i].Id]; !dup {
+			seenRowID[accRows[i].Id] = struct{}{}
+			depletedRows = append(depletedRows, accRows[i])
+		}
+	}
+	for _, e := range accEmails {
+		if e == "" {
 			continue
 		}
-		depletedEmails = append(depletedEmails, depletedRows[i].Email)
+		if _, dup := seenEmail[e]; !dup {
+			seenEmail[e] = struct{}{}
+			depletedEmails = append(depletedEmails, e)
+		}
 	}
 
 	type target struct {
@@ -196,6 +219,16 @@ func (s *InboundService) disableInvalidClients(tx *gorm.DB, mutationBatch *traff
 			return false, count, nil, result.Error
 		}
 		count += result.RowsAffected
+	}
+
+	if len(accEmails) > 0 {
+		for _, batch := range chunkStrings(accEmails, sqlInChunk) {
+			if err := tx.Model(&model.ClientRecord{}).
+				Where("email IN ? AND enable = ?", batch, true).
+				Updates(map[string]any{"enable": false, "auto_disabled": true, "updated_at": now}).Error; err != nil {
+				return false, count, nil, err
+			}
+		}
 	}
 
 	for _, batch := range chunkStrings(depletedEmails, sqlInChunk) {

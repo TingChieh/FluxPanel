@@ -1791,6 +1791,620 @@ export const SCHEMAS: Record<string, unknown> = {
     ],
     "type": "object"
   },
+  "ClientAccount": {
+    "description": "ClientAccount represents a logical user that groups one or more child client\nemails for shared quota, expiry, renewal, and per-landing traffic attribution.",
+    "properties": {
+      "comment": {
+        "example": "Primary account",
+        "type": "string"
+      },
+      "createdAt": {
+        "example": 1735680000000,
+        "format": "int64",
+        "type": "integer"
+      },
+      "enable": {
+        "example": true,
+        "type": "boolean"
+      },
+      "expiryTime": {
+        "example": 1735689600000,
+        "format": "int64",
+        "type": "integer"
+      },
+      "group": {
+        "example": "vip",
+        "type": "string"
+      },
+      "id": {
+        "example": 1,
+        "type": "integer"
+      },
+      "limitIp": {
+        "example": 0,
+        "type": "integer"
+      },
+      "name": {
+        "example": "alice",
+        "type": "string"
+      },
+      "reset": {
+        "example": 0,
+        "type": "integer"
+      },
+      "resetCount": {
+        "example": 0,
+        "type": "integer"
+      },
+      "resetDay": {
+        "example": 0,
+        "type": "integer"
+      },
+      "resetMax": {
+        "example": 0,
+        "type": "integer"
+      },
+      "resetWeekday": {
+        "example": 0,
+        "type": "integer"
+      },
+      "subId": {
+        "example": "acc-sub-001",
+        "type": "string"
+      },
+      "totalGB": {
+        "example": 10737418240,
+        "format": "int64",
+        "type": "integer"
+      },
+      "trafficReset": {
+        "example": "never",
+        "type": "string"
+      },
+      "trafficResetDay": {
+        "example": 1,
+        "type": "integer"
+      },
+      "updatedAt": {
+        "example": 1735680000000,
+        "format": "int64",
+        "type": "integer"
+      }
+    },
+    "required": [
+      "comment",
+      "createdAt",
+      "enable",
+      "expiryTime",
+      "group",
+      "id",
+      "limitIp",
+      "name",
+      "reset",
+      "resetCount",
+      "resetDay",
+      "resetMax",
+      "resetWeekday",
+      "subId",
+      "totalGB",
+      "trafficReset",
+      "trafficResetDay",
+      "updatedAt"
+    ],
+    "type": "object"
+  },
+  "ClientAccountActionResult": {
+    "description": "ClientAccountActionResult reports the affected child count of an account operation.",
+    "properties": {
+      "accountId": {
+        "example": 1,
+        "type": "integer"
+      },
+      "affected": {
+        "example": 3,
+        "type": "integer"
+      }
+    },
+    "required": [
+      "accountId",
+      "affected"
+    ],
+    "type": "object"
+  },
+  "ClientAccountBindRequest": {
+    "description": "ClientAccountBindRequest binds existing client emails to a logical account.",
+    "properties": {
+      "emails": {
+        "example": [
+          "alice__exit-a",
+          "alice__exit-b"
+        ],
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      },
+      "landingByEmail": {
+        "additionalProperties": {
+          "type": "string"
+        },
+        "type": "object"
+      },
+      "landingTag": {
+        "example": "to-exit-a",
+        "type": "string"
+      }
+    },
+    "required": [
+      "emails"
+    ],
+    "type": "object"
+  },
+  "ClientAccountChildSummary": {
+    "description": "ClientAccountChildSummary summarizes one child client bound to a ClientAccount.",
+    "properties": {
+      "clientId": {
+        "example": 12,
+        "type": "integer"
+      },
+      "down": {
+        "example": 2097152,
+        "format": "int64",
+        "type": "integer"
+      },
+      "email": {
+        "example": "alice__exit-a",
+        "type": "string"
+      },
+      "enable": {
+        "example": true,
+        "type": "boolean"
+      },
+      "inboundIds": {
+        "example": [
+          1
+        ],
+        "items": {
+          "type": "integer"
+        },
+        "type": "array"
+      },
+      "landingTag": {
+        "example": "to-exit-a",
+        "type": "string"
+      },
+      "total": {
+        "example": 3145728,
+        "format": "int64",
+        "type": "integer"
+      },
+      "up": {
+        "example": 1048576,
+        "format": "int64",
+        "type": "integer"
+      }
+    },
+    "required": [
+      "clientId",
+      "down",
+      "email",
+      "enable",
+      "inboundIds",
+      "landingTag",
+      "total",
+      "up"
+    ],
+    "type": "object"
+  },
+  "ClientAccountDeleteRequest": {
+    "description": "ClientAccountDeleteRequest controls whether child emails are removed with the account.",
+    "properties": {
+      "deleteChildren": {
+        "example": true,
+        "nullable": true,
+        "type": "boolean"
+      },
+      "keepTraffic": {
+        "example": false,
+        "type": "boolean"
+      }
+    },
+    "type": "object"
+  },
+  "ClientAccountMutation": {
+    "description": "ClientAccountMutation holds create or update fields for a logical account.",
+    "properties": {
+      "comment": {
+        "example": "Primary account",
+        "type": "string"
+      },
+      "enable": {
+        "example": true,
+        "nullable": true,
+        "type": "boolean"
+      },
+      "expiryTime": {
+        "example": 1735689600000,
+        "format": "int64",
+        "type": "integer"
+      },
+      "group": {
+        "example": "vip",
+        "type": "string"
+      },
+      "limitIp": {
+        "example": 0,
+        "type": "integer"
+      },
+      "name": {
+        "example": "alice",
+        "type": "string"
+      },
+      "reset": {
+        "example": 0,
+        "type": "integer"
+      },
+      "resetDay": {
+        "example": 0,
+        "type": "integer"
+      },
+      "resetMax": {
+        "example": 0,
+        "type": "integer"
+      },
+      "resetWeekday": {
+        "example": 0,
+        "type": "integer"
+      },
+      "subId": {
+        "example": "acc-sub-001",
+        "type": "string"
+      },
+      "totalGB": {
+        "example": 10737418240,
+        "format": "int64",
+        "type": "integer"
+      },
+      "trafficReset": {
+        "example": "never",
+        "type": "string"
+      },
+      "trafficResetDay": {
+        "example": 1,
+        "type": "integer"
+      }
+    },
+    "required": [
+      "comment",
+      "expiryTime",
+      "group",
+      "limitIp",
+      "name",
+      "reset",
+      "resetDay",
+      "resetMax",
+      "resetWeekday",
+      "subId",
+      "totalGB",
+      "trafficReset",
+      "trafficResetDay"
+    ],
+    "type": "object"
+  },
+  "ClientAccountPortable": {
+    "description": "ClientAccountPortable carries parent account attributes in client export/import JSON.",
+    "properties": {
+      "comment": {
+        "example": "Primary account",
+        "type": "string"
+      },
+      "enable": {
+        "example": true,
+        "type": "boolean"
+      },
+      "expiryTime": {
+        "example": 1735689600000,
+        "format": "int64",
+        "type": "integer"
+      },
+      "group": {
+        "example": "vip",
+        "type": "string"
+      },
+      "limitIp": {
+        "example": 0,
+        "type": "integer"
+      },
+      "name": {
+        "example": "alice",
+        "type": "string"
+      },
+      "reset": {
+        "example": 0,
+        "type": "integer"
+      },
+      "resetCount": {
+        "example": 0,
+        "type": "integer"
+      },
+      "resetDay": {
+        "example": 0,
+        "type": "integer"
+      },
+      "resetMax": {
+        "example": 0,
+        "type": "integer"
+      },
+      "resetWeekday": {
+        "example": 0,
+        "type": "integer"
+      },
+      "subId": {
+        "example": "acc-sub-001",
+        "type": "string"
+      },
+      "totalGB": {
+        "example": 10737418240,
+        "format": "int64",
+        "type": "integer"
+      },
+      "trafficReset": {
+        "example": "never",
+        "type": "string"
+      },
+      "trafficResetDay": {
+        "example": 1,
+        "type": "integer"
+      }
+    },
+    "required": [
+      "enable",
+      "expiryTime",
+      "limitIp",
+      "name",
+      "reset",
+      "resetCount",
+      "resetDay",
+      "resetMax",
+      "resetWeekday",
+      "totalGB",
+      "trafficReset",
+      "trafficResetDay"
+    ],
+    "type": "object"
+  },
+  "ClientAccountSplitRequest": {
+    "description": "ClientAccountSplitRequest atomically retags one client on one inbound while\npreserving its exact Shadowsocks password or VLESS UUID without restarting Xray.",
+    "properties": {
+      "accountId": {
+        "example": 1,
+        "nullable": true,
+        "type": "integer"
+      },
+      "bindSourceAsLegacy": {
+        "example": false,
+        "type": "boolean"
+      },
+      "inboundId": {
+        "example": 1,
+        "type": "integer"
+      },
+      "landingTag": {
+        "example": "to-exit-a",
+        "type": "string"
+      },
+      "sourceEmail": {
+        "example": "alice",
+        "type": "string"
+      },
+      "targetEmail": {
+        "example": "alice__exit-a",
+        "type": "string"
+      }
+    },
+    "required": [
+      "inboundId",
+      "sourceEmail",
+      "targetEmail"
+    ],
+    "type": "object"
+  },
+  "ClientAccountSplitResult": {
+    "description": "ClientAccountSplitResult summarizes the outcome of an atomic inbound client split.",
+    "properties": {
+      "accountId": {
+        "example": 1,
+        "nullable": true,
+        "type": "integer"
+      },
+      "configPersisted": {
+        "example": true,
+        "type": "boolean"
+      },
+      "hotApplied": {
+        "example": true,
+        "type": "boolean"
+      },
+      "inboundId": {
+        "example": 1,
+        "type": "integer"
+      },
+      "landingTag": {
+        "example": "to-exit-a",
+        "type": "string"
+      },
+      "sourceEmail": {
+        "example": "alice",
+        "type": "string"
+      },
+      "targetEmail": {
+        "example": "alice__exit-a",
+        "type": "string"
+      }
+    },
+    "required": [
+      "configPersisted",
+      "hotApplied",
+      "inboundId",
+      "sourceEmail",
+      "targetEmail"
+    ],
+    "type": "object"
+  },
+  "ClientAccountUnbindRequest": {
+    "description": "ClientAccountUnbindRequest detaches client emails from a logical account.",
+    "properties": {
+      "clearLandingTag": {
+        "example": false,
+        "type": "boolean"
+      },
+      "emails": {
+        "example": [
+          "alice__exit-a"
+        ],
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      }
+    },
+    "required": [
+      "emails"
+    ],
+    "type": "object"
+  },
+  "ClientAccountView": {
+    "description": "ClientAccountView combines a logical account with its bound children and totals.",
+    "properties": {
+      "childCount": {
+        "example": 3,
+        "type": "integer"
+      },
+      "children": {
+        "items": {
+          "$ref": "#/components/schemas/ClientAccountChildSummary"
+        },
+        "type": "array"
+      },
+      "comment": {
+        "example": "Primary account",
+        "type": "string"
+      },
+      "createdAt": {
+        "example": 1735680000000,
+        "format": "int64",
+        "type": "integer"
+      },
+      "down": {
+        "example": 6291456,
+        "format": "int64",
+        "type": "integer"
+      },
+      "enable": {
+        "example": true,
+        "type": "boolean"
+      },
+      "expiryTime": {
+        "example": 1735689600000,
+        "format": "int64",
+        "type": "integer"
+      },
+      "group": {
+        "example": "vip",
+        "type": "string"
+      },
+      "id": {
+        "example": 1,
+        "type": "integer"
+      },
+      "limitIp": {
+        "example": 0,
+        "type": "integer"
+      },
+      "name": {
+        "example": "alice",
+        "type": "string"
+      },
+      "reset": {
+        "example": 0,
+        "type": "integer"
+      },
+      "resetCount": {
+        "example": 0,
+        "type": "integer"
+      },
+      "resetDay": {
+        "example": 0,
+        "type": "integer"
+      },
+      "resetMax": {
+        "example": 0,
+        "type": "integer"
+      },
+      "resetWeekday": {
+        "example": 0,
+        "type": "integer"
+      },
+      "subId": {
+        "example": "acc-sub-001",
+        "type": "string"
+      },
+      "totalGB": {
+        "example": 10737418240,
+        "format": "int64",
+        "type": "integer"
+      },
+      "trafficReset": {
+        "example": "never",
+        "type": "string"
+      },
+      "trafficResetDay": {
+        "example": 1,
+        "type": "integer"
+      },
+      "trafficUsed": {
+        "example": 9437184,
+        "format": "int64",
+        "type": "integer"
+      },
+      "up": {
+        "example": 3145728,
+        "format": "int64",
+        "type": "integer"
+      },
+      "updatedAt": {
+        "example": 1735680000000,
+        "format": "int64",
+        "type": "integer"
+      }
+    },
+    "required": [
+      "childCount",
+      "children",
+      "comment",
+      "createdAt",
+      "down",
+      "enable",
+      "expiryTime",
+      "group",
+      "id",
+      "limitIp",
+      "name",
+      "reset",
+      "resetCount",
+      "resetDay",
+      "resetMax",
+      "resetWeekday",
+      "subId",
+      "totalGB",
+      "trafficReset",
+      "trafficResetDay",
+      "trafficUsed",
+      "up",
+      "updatedAt"
+    ],
+    "type": "object"
+  },
   "ClientInbound": {
     "properties": {
       "clientId": {
@@ -1903,6 +2517,11 @@ export const SCHEMAS: Record<string, unknown> = {
   },
   "ClientRecord": {
     "properties": {
+      "accountId": {
+        "example": 1,
+        "nullable": true,
+        "type": "integer"
+      },
       "adTag": {
         "type": "string"
       },
@@ -1911,6 +2530,9 @@ export const SCHEMAS: Record<string, unknown> = {
       },
       "auth": {
         "type": "string"
+      },
+      "autoDisabled": {
+        "type": "boolean"
       },
       "clientHostRuleIds": {
         "example": [
@@ -1961,6 +2583,10 @@ export const SCHEMAS: Record<string, unknown> = {
             "type": "string"
           }
         ]
+      },
+      "landingTag": {
+        "example": "to-exit-a",
+        "type": "string"
       },
       "limitIp": {
         "type": "integer"

@@ -414,6 +414,139 @@ export interface Client {
   updated_at?: number;
 }
 
+export interface ClientAccount {
+  comment: string;
+  createdAt: number;
+  enable: boolean;
+  expiryTime: number;
+  group: string;
+  id: number;
+  limitIp: number;
+  name: string;
+  reset: number;
+  resetCount: number;
+  resetDay: number;
+  resetMax: number;
+  resetWeekday: number;
+  subId: string;
+  totalGB: number;
+  trafficReset: string;
+  trafficResetDay: number;
+  updatedAt: number;
+}
+
+export interface ClientAccountActionResult {
+  accountId: number;
+  affected: number;
+}
+
+export interface ClientAccountBindRequest {
+  emails: string[];
+  landingByEmail?: Record<string, string>;
+  landingTag?: string;
+}
+
+export interface ClientAccountChildSummary {
+  clientId: number;
+  down: number;
+  email: string;
+  enable: boolean;
+  inboundIds: number[];
+  landingTag: string;
+  total: number;
+  up: number;
+}
+
+export interface ClientAccountDeleteRequest {
+  deleteChildren?: boolean | null;
+  keepTraffic?: boolean;
+}
+
+export interface ClientAccountMutation {
+  comment: string;
+  enable?: boolean | null;
+  expiryTime: number;
+  group: string;
+  limitIp: number;
+  name: string;
+  reset: number;
+  resetDay: number;
+  resetMax: number;
+  resetWeekday: number;
+  subId: string;
+  totalGB: number;
+  trafficReset: string;
+  trafficResetDay: number;
+}
+
+export interface ClientAccountPortable {
+  comment?: string;
+  enable: boolean;
+  expiryTime: number;
+  group?: string;
+  limitIp: number;
+  name: string;
+  reset: number;
+  resetCount: number;
+  resetDay: number;
+  resetMax: number;
+  resetWeekday: number;
+  subId?: string;
+  totalGB: number;
+  trafficReset: string;
+  trafficResetDay: number;
+}
+
+export interface ClientAccountSplitRequest {
+  accountId?: number | null;
+  bindSourceAsLegacy?: boolean;
+  inboundId: number;
+  landingTag?: string;
+  sourceEmail: string;
+  targetEmail: string;
+}
+
+export interface ClientAccountSplitResult {
+  accountId?: number | null;
+  configPersisted: boolean;
+  hotApplied: boolean;
+  inboundId: number;
+  landingTag?: string;
+  sourceEmail: string;
+  targetEmail: string;
+}
+
+export interface ClientAccountUnbindRequest {
+  clearLandingTag?: boolean;
+  emails: string[];
+}
+
+export interface ClientAccountView {
+  childCount: number;
+  children: ClientAccountChildSummary[];
+  comment: string;
+  createdAt: number;
+  down: number;
+  enable: boolean;
+  expiryTime: number;
+  group: string;
+  id: number;
+  limitIp: number;
+  name: string;
+  reset: number;
+  resetCount: number;
+  resetDay: number;
+  resetMax: number;
+  resetWeekday: number;
+  subId: string;
+  totalGB: number;
+  trafficReset: string;
+  trafficResetDay: number;
+  trafficUsed: number;
+  up: number;
+  updatedAt: number;
+}
+
 export interface ClientInbound {
   clientId: number;
   createdAt: number;
@@ -440,9 +573,11 @@ export interface ClientPageResponse {
 }
 
 export interface ClientRecord {
+  accountId?: number | null;
   adTag: string;
   allowedIPs: string;
   auth: string;
+  autoDisabled?: boolean;
   clientHostRuleIds?: number[];
   comment: string;
   createdAt: number;
@@ -454,6 +589,7 @@ export interface ClientRecord {
   group: string;
   id: number;
   keepAlive: number | string;
+  landingTag?: string;
   limitIp: number;
   password: string;
   preSharedKey: string;

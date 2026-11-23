@@ -1681,6 +1681,90 @@ export const sections: readonly Section[] = [
   },
 
   {
+    id: 'accounts',
+    title: 'Logical Accounts',
+    description:
+      'Manage parent logical user accounts that group multiple per-landing child client emails for shared quota, expiry, renewal, and atomic same-credential retagging. All endpoints under /panel/api/accounts.',
+    endpoints: [
+      {
+        method: 'GET',
+        path: '/panel/api/accounts/list',
+        summary:
+          'List all logical accounts with their bound child emails, inbound attachments, and aggregated traffic.',
+        responseSchema: 'ClientAccountView',
+        responseSchemaArray: true,
+      },
+      {
+        method: 'GET',
+        path: '/panel/api/accounts/get/:id',
+        summary: 'Return one logical account with its bound children and aggregated usage.',
+        params: [{ name: 'id', in: 'path', type: 'integer', desc: 'Logical account ID.' }],
+        responseSchema: 'ClientAccountView',
+      },
+      {
+        method: 'POST',
+        path: '/panel/api/accounts/add',
+        summary:
+          'Create a new logical account with optional shared traffic limit, expiry, and renewal schedule.',
+        requestSchema: { $ref: '#/components/schemas/ClientAccountMutation' },
+        responseSchema: 'ClientAccount',
+      },
+      {
+        method: 'POST',
+        path: '/panel/api/accounts/update/:id',
+        summary:
+          'Update a logical account. Disabling cascades to bound children; re-enabling or raising quota/expiry restores lifecycle-disabled children.',
+        params: [{ name: 'id', in: 'path', type: 'integer', desc: 'Logical account ID.' }],
+        requestSchema: { $ref: '#/components/schemas/ClientAccountMutation' },
+        responseSchema: 'ClientAccount',
+      },
+      {
+        method: 'POST',
+        path: '/panel/api/accounts/del/:id',
+        summary:
+          'Delete a logical account. Defaults to cascade-deleting bound child clients (deleteChildren=true); pass deleteChildren=false to unbind children and keep them as standalone clients.',
+        params: [{ name: 'id', in: 'path', type: 'integer', desc: 'Logical account ID.' }],
+        requestSchema: { $ref: '#/components/schemas/ClientAccountDeleteRequest' },
+        responseSchema: 'ClientAccountActionResult',
+      },
+      {
+        method: 'POST',
+        path: '/panel/api/accounts/:id/bind',
+        summary:
+          'Bind existing client emails to a logical account with optional per-landing tags. Respects current client_inbounds membership and never attaches new inbounds.',
+        params: [{ name: 'id', in: 'path', type: 'integer', desc: 'Logical account ID.' }],
+        requestSchema: { $ref: '#/components/schemas/ClientAccountBindRequest' },
+        responseSchema: 'ClientAccountActionResult',
+      },
+      {
+        method: 'POST',
+        path: '/panel/api/accounts/:id/unbind',
+        summary:
+          'Unbind client emails from a logical account, returning them to standalone client lifecycle rules.',
+        params: [{ name: 'id', in: 'path', type: 'integer', desc: 'Logical account ID.' }],
+        requestSchema: { $ref: '#/components/schemas/ClientAccountUnbindRequest' },
+        responseSchema: 'ClientAccountActionResult',
+      },
+      {
+        method: 'POST',
+        path: '/panel/api/accounts/:id/resetTraffic',
+        summary:
+          'Atomically zero client_traffics, client_global_traffics, and node_client_traffics for every child email of the account while preserving traffic_hourlies and traffic_dailies, re-enabling quota-depleted children.',
+        params: [{ name: 'id', in: 'path', type: 'integer', desc: 'Logical account ID.' }],
+        responseSchema: 'ClientAccountActionResult',
+      },
+      {
+        method: 'POST',
+        path: '/panel/api/accounts/splitFromInbound',
+        summary:
+          'Atomically retag one Shadowsocks or VLESS client on a single inbound to a new target email keeping the exact same password or UUID (node-sync tokens allowed for master-to-node pushes). Enforces RemoveUser strictly before AddUser over the runtime, rolls back DB and runtime on failure, persists config.json, and leaves sourceEmail history and other inbound attachments untouched.',
+        requestSchema: { $ref: '#/components/schemas/ClientAccountSplitRequest' },
+        responseSchema: 'ClientAccountSplitResult',
+      },
+    ],
+  },
+
+  {
     id: 'nodes',
     title: 'Nodes',
     description:

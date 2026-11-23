@@ -550,6 +550,148 @@ export const EXAMPLES: Record<string, unknown> = {
     "trafficResetDay": 1,
     "updated_at": 0
   },
+  "ClientAccount": {
+    "comment": "Primary account",
+    "createdAt": 1735680000000,
+    "enable": true,
+    "expiryTime": 1735689600000,
+    "group": "vip",
+    "id": 1,
+    "limitIp": 0,
+    "name": "alice",
+    "reset": 0,
+    "resetCount": 0,
+    "resetDay": 0,
+    "resetMax": 0,
+    "resetWeekday": 0,
+    "subId": "acc-sub-001",
+    "totalGB": 10737418240,
+    "trafficReset": "never",
+    "trafficResetDay": 1,
+    "updatedAt": 1735680000000
+  },
+  "ClientAccountActionResult": {
+    "accountId": 1,
+    "affected": 3
+  },
+  "ClientAccountBindRequest": {
+    "emails": [
+      "alice__exit-a",
+      "alice__exit-b"
+    ],
+    "landingByEmail": {},
+    "landingTag": "to-exit-a"
+  },
+  "ClientAccountChildSummary": {
+    "clientId": 12,
+    "down": 2097152,
+    "email": "alice__exit-a",
+    "enable": true,
+    "inboundIds": [
+      1
+    ],
+    "landingTag": "to-exit-a",
+    "total": 3145728,
+    "up": 1048576
+  },
+  "ClientAccountDeleteRequest": {
+    "deleteChildren": true,
+    "keepTraffic": false
+  },
+  "ClientAccountMutation": {
+    "comment": "Primary account",
+    "enable": true,
+    "expiryTime": 1735689600000,
+    "group": "vip",
+    "limitIp": 0,
+    "name": "alice",
+    "reset": 0,
+    "resetDay": 0,
+    "resetMax": 0,
+    "resetWeekday": 0,
+    "subId": "acc-sub-001",
+    "totalGB": 10737418240,
+    "trafficReset": "never",
+    "trafficResetDay": 1
+  },
+  "ClientAccountPortable": {
+    "comment": "Primary account",
+    "enable": true,
+    "expiryTime": 1735689600000,
+    "group": "vip",
+    "limitIp": 0,
+    "name": "alice",
+    "reset": 0,
+    "resetCount": 0,
+    "resetDay": 0,
+    "resetMax": 0,
+    "resetWeekday": 0,
+    "subId": "acc-sub-001",
+    "totalGB": 10737418240,
+    "trafficReset": "never",
+    "trafficResetDay": 1
+  },
+  "ClientAccountSplitRequest": {
+    "accountId": 1,
+    "bindSourceAsLegacy": false,
+    "inboundId": 1,
+    "landingTag": "to-exit-a",
+    "sourceEmail": "alice",
+    "targetEmail": "alice__exit-a"
+  },
+  "ClientAccountSplitResult": {
+    "accountId": 1,
+    "configPersisted": true,
+    "hotApplied": true,
+    "inboundId": 1,
+    "landingTag": "to-exit-a",
+    "sourceEmail": "alice",
+    "targetEmail": "alice__exit-a"
+  },
+  "ClientAccountUnbindRequest": {
+    "clearLandingTag": false,
+    "emails": [
+      "alice__exit-a"
+    ]
+  },
+  "ClientAccountView": {
+    "childCount": 3,
+    "children": [
+      {
+        "clientId": 12,
+        "down": 2097152,
+        "email": "alice__exit-a",
+        "enable": true,
+        "inboundIds": [
+          1
+        ],
+        "landingTag": "to-exit-a",
+        "total": 3145728,
+        "up": 1048576
+      }
+    ],
+    "comment": "Primary account",
+    "createdAt": 1735680000000,
+    "down": 6291456,
+    "enable": true,
+    "expiryTime": 1735689600000,
+    "group": "vip",
+    "id": 1,
+    "limitIp": 0,
+    "name": "alice",
+    "reset": 0,
+    "resetCount": 0,
+    "resetDay": 0,
+    "resetMax": 0,
+    "resetWeekday": 0,
+    "subId": "acc-sub-001",
+    "totalGB": 10737418240,
+    "trafficReset": "never",
+    "trafficResetDay": 1,
+    "trafficUsed": 9437184,
+    "up": 3145728,
+    "updatedAt": 1735680000000
+  },
   "ClientInbound": {
     "clientId": 0,
     "createdAt": 0,
@@ -613,9 +755,11 @@ export const EXAMPLES: Record<string, unknown> = {
     "total": 2000
   },
   "ClientRecord": {
+    "accountId": 1,
     "adTag": "",
     "allowedIPs": "",
     "auth": "",
+    "autoDisabled": false,
     "clientHostRuleIds": [
       1,
       2
@@ -630,6 +774,7 @@ export const EXAMPLES: Record<string, unknown> = {
     "group": "",
     "id": 0,
     "keepAlive": 0,
+    "landingTag": "to-exit-a",
     "limitIp": 0,
     "password": "",
     "preSharedKey": "",

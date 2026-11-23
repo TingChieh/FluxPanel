@@ -62,6 +62,7 @@ func allModels() []any {
 		&model.Node{},
 		&model.ApiToken{},
 		&model.ClientRecord{},
+		&model.ClientAccount{},
 		&model.ClientInbound{},
 		&model.ClientExternalLink{},
 		&model.ClientGroup{},
@@ -120,6 +121,39 @@ func migrateClientExternalLinkDialerProxyColumn() error {
 		return nil
 	}
 	return migrator.AddColumn(&model.ClientExternalLink{}, "DialerProxy")
+}
+
+func migrateClientAccountColumns() error {
+	migrator := db.Migrator()
+	if !migrator.HasTable(&model.ClientRecord{}) {
+		return nil
+	}
+	if !migrator.HasColumn(&model.ClientRecord{}, "account_id") {
+		if err := migrator.AddColumn(&model.ClientRecord{}, "AccountID"); err != nil {
+			return err
+		}
+	}
+	if !migrator.HasColumn(&model.ClientRecord{}, "landing_tag") {
+		if err := migrator.AddColumn(&model.ClientRecord{}, "LandingTag"); err != nil {
+			return err
+		}
+	}
+	if !migrator.HasColumn(&model.ClientRecord{}, "auto_disabled") {
+		if err := migrator.AddColumn(&model.ClientRecord{}, "AutoDisabled"); err != nil {
+			return err
+		}
+	}
+	if !migrator.HasIndex(&model.ClientRecord{}, "idx_clients_account_id") {
+		if err := migrator.CreateIndex(&model.ClientRecord{}, "idx_clients_account_id"); err != nil {
+			return err
+		}
+	}
+	if !migrator.HasIndex(&model.ClientRecord{}, "idx_clients_landing_tag") {
+		if err := migrator.CreateIndex(&model.ClientRecord{}, "idx_clients_landing_tag"); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func migrateClientKeepAliveRangeColumn() error {
@@ -228,6 +262,9 @@ func initModels() error {
 		return err
 	}
 	if err := migrateClientExternalLinkDialerProxyColumn(); err != nil {
+		return err
+	}
+	if err := migrateClientAccountColumns(); err != nil {
 		return err
 	}
 	if err := migrateNodeClientTrafficAccColumns(); err != nil {

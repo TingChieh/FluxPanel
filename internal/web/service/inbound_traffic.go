@@ -58,7 +58,10 @@ func (s *InboundService) addTrafficLocked(inboundTraffics []*xray.Traffic, clien
 		}
 		var err error
 		committedClients, err = s.addClientTrafficCommitted(tx, clientTraffics)
-		return err
+		if err != nil {
+			return err
+		}
+		return activateAccountDelayedExpiries(tx, committedClients)
 	}); err != nil {
 		return false, false, nil, nil, nil, err
 	}
@@ -80,6 +83,14 @@ func (s *InboundService) addTrafficLocked(inboundTraffics []*xray.Traffic, clien
 			logger.Debugf("%v clients renewed", count)
 		}
 
+		needRestartAcc, accCount, err := s.autoRenewAccounts(tx, batch)
+		if err != nil {
+			return fmt.Errorf("renew accounts: %w", err)
+		}
+		if accCount > 0 {
+			logger.Debugf("%v accounts renewed", accCount)
+		}
+
 		needRestart1, count, nodeIDs, err := s.disableInvalidClients(tx, batch)
 		if err != nil {
 			return fmt.Errorf("disable invalid clients: %w", err)
@@ -99,7 +110,7 @@ func (s *InboundService) addTrafficLocked(inboundTraffics []*xray.Traffic, clien
 		if err := batch.markNodesTx(tx); err != nil {
 			return err
 		}
-		needRestart = needRestart0 || needRestart1 || needRestart2
+		needRestart = needRestart0 || needRestartAcc || needRestart1 || needRestart2
 		clientsDisabled = disabledClientsCount > 0
 		disabledNodeIDs = nodeIDs
 		return nil
@@ -425,7 +436,7 @@ func (s *InboundService) autoRenewClients(tx *gorm.DB, mutationBatch *trafficMut
 			Select("c.email").
 			Joins("JOIN clients c ON c.id = ci.client_id").
 			Joins("JOIN inbounds i ON i.id = ci.inbound_id").
-			Where("i.node_id IS NULL")).
+			Where("i.node_id IS NULL AND c.account_id IS NULL")).
 		Find(&traffics).Error
 	if err != nil {
 		return false, 0, err

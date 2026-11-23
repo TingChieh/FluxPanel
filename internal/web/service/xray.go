@@ -1223,6 +1223,28 @@ func persistHotConfig(process *xray.Process) {
 	}
 }
 
+// PersistRunningConfig rebuilds config.json from the DB and writes it to disk
+// after a direct runtime user hot-swap so a later Xray restart preserves it.
+func (s *XrayService) PersistRunningConfig() bool {
+	lock.Lock()
+	defer lock.Unlock()
+	process := currentXrayProcess()
+	if process == nil || !process.IsRunning() {
+		return false
+	}
+	newCfg, err := s.GetXrayConfig()
+	if err != nil {
+		logger.Warning("persist running config: build xray config failed:", err)
+		return false
+	}
+	process.SetConfig(newCfg)
+	if err := process.PersistConfig(); err != nil {
+		logger.Warning("persist running config: write config.json failed:", err)
+		return false
+	}
+	return true
+}
+
 // addUserReconciling adds a user, and on an email conflict (the user was
 // already applied through the runtime API) replaces the existing user instead.
 func addUserReconciling(api *xray.XrayAPI, u xray.UserOp) error {
