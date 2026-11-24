@@ -64,6 +64,7 @@ func seedVLESSInbound(t *testing.T, port int, tag string) *model.Inbound {
 func TestSplitInboundClientEnforcesRemoveBeforeAddAndPreservesHistory(t *testing.T) {
 	dbtest.InitDB(t, filepath.Join(t.TempDir(), "x-ui.db"))
 	ResetTrafficLedgerForTest()
+	t.Cleanup(ResetTrafficLedgerForTest)
 	spy := &recordingLocalRuntime{}
 	installRecordingRuntime(t, spy)
 
@@ -198,6 +199,8 @@ func TestSplitInboundClientEnforcesRemoveBeforeAddAndPreservesHistory(t *testing
 
 func TestSplitInboundClientRollsBackDBAndRuntimeOnAddUserFailure(t *testing.T) {
 	dbtest.InitDB(t, filepath.Join(t.TempDir(), "x-ui.db"))
+	ResetTrafficLedgerForTest()
+	t.Cleanup(ResetTrafficLedgerForTest)
 	spy := &recordingLocalRuntime{failAddEmail: "alice__exit-b"}
 	installRecordingRuntime(t, spy)
 
@@ -250,6 +253,8 @@ func TestSplitInboundClientRollsBackDBAndRuntimeOnAddUserFailure(t *testing.T) {
 
 func TestSplitInboundClientRollsBackExistingTargetOnAddUserFailure(t *testing.T) {
 	dbtest.InitDB(t, filepath.Join(t.TempDir(), "existing-target.db"))
+	ResetTrafficLedgerForTest()
+	t.Cleanup(ResetTrafficLedgerForTest)
 	spy := &recordingLocalRuntime{failAddEmail: "alice__exit-b"}
 	installRecordingRuntime(t, spy)
 
@@ -344,6 +349,8 @@ func (r *recordingRemoteRetagger) RetagInboundClient(_ context.Context, ib *mode
 
 func TestSplitInboundClientRemoteNodeUsesAtomicRetagRPCAndRollsBackOnError(t *testing.T) {
 	dbtest.InitDB(t, filepath.Join(t.TempDir(), "remote-split.db"))
+	ResetTrafficLedgerForTest()
+	t.Cleanup(ResetTrafficLedgerForTest)
 	if err := (&SettingService{}).SetRestartXrayOnClientDisable(true); err != nil {
 		t.Fatalf("SetRestartXrayOnClientDisable: %v", err)
 	}
@@ -429,6 +436,8 @@ func TestSplitInboundClientWorksWithEncryptedInboundSettings(t *testing.T) {
 	enableTestInboundEncryption(t)
 
 	dbtest.InitDB(t, filepath.Join(t.TempDir(), "enc.db"))
+	ResetTrafficLedgerForTest()
+	t.Cleanup(ResetTrafficLedgerForTest)
 	installRecordingRuntime(t, &recordingLocalRuntime{})
 
 	ibExitA := seedSS2022Inbound(t, 20002, "inbound-20002", testSSKeyA)
@@ -471,6 +480,8 @@ func TestSplitInboundClientWorksWithEncryptedInboundSettings(t *testing.T) {
 
 func TestSplitInboundClientLiveXraySS2022HotSwapAndReverseOrderGuard(t *testing.T) {
 	dbtest.InitDB(t, filepath.Join(t.TempDir(), "live.db"))
+	ResetTrafficLedgerForTest()
+	t.Cleanup(ResetTrafficLedgerForTest)
 
 	echoLn, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -661,6 +672,7 @@ func TestSplitInboundClientLiveXraySS2022HotSwapAndReverseOrderGuard(t *testing.
 func TestSplitInboundClientRejectsReusingDeletedEmailWithTrafficHistory(t *testing.T) {
 	dbtest.InitDB(t, filepath.Join(t.TempDir(), "x-ui.db"))
 	ResetTrafficLedgerForTest()
+	t.Cleanup(ResetTrafficLedgerForTest)
 	StartTrafficWriter()
 	t.Cleanup(StopTrafficWriter)
 	spy := &recordingLocalRuntime{}
