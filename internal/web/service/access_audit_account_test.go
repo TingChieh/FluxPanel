@@ -289,8 +289,8 @@ func TestAccessAuditTrustedClientsMatchesLogicalNameAndOriginalEmail(t *testing.
 		if got := sharingAlertsFor(t, svc, "2026-11-19", "bob"); len(got) != 0 {
 			t.Fatalf("TrustAlert(client) did not clear sharing alert: %v", got)
 		}
-		if got := svc.GetConfig().TrustedClients; !slices.Equal(got, []string{"bob"}) {
-			t.Fatalf("TrustedClients = %v, want [bob]", got)
+		if got := svc.GetConfig().TrustedClients; !slices.Equal(got, []string{"account:bob"}) {
+			t.Fatalf("TrustedClients = %v, want [account:bob]", got)
 		}
 	})
 }
@@ -396,5 +396,171 @@ func TestAccessAuditAckAlertAcknowledgesAllMergedChildAlerts(t *testing.T) {
 	}
 	if summary.UnackedAlerts != 0 {
 		t.Fatalf("summary.UnackedAlerts = %d, want 0", summary.UnackedAlerts)
+	}
+}
+
+func TestAccessAuditTrustOneAccountDoesNotClearAnotherAccountsAlert(t *testing.T) {
+	initAuditTestDB(t)
+	seedAuditLogicalAccount(t, "alice", map[string]string{
+		"alice__exit-a": "to-exit-a",
+	})
+	seedAuditLogicalAccount(t, "bob", map[string]string{
+		"alice": "legacy",
+	})
+
+	svc := &AccessAuditService{}
+	var b strings.Builder
+	for _, min := range []int{2, 12} {
+		writeBurst(&b, "2026/11/19", 15, min, 3, "198.51.100.1", "alice__exit-a")
+		writeBurst(&b, "2026/11/19", 15, min, 3, "203.0.113.2", "alice__exit-a")
+		writeBurst(&b, "2026/11/19", 15, min, 3, "192.0.2.3", "alice__exit-a")
+		writeBurst(&b, "2026/11/19", 16, min, 3, "198.51.100.11", "alice")
+		writeBurst(&b, "2026/11/19", 16, min, 3, "203.0.113.12", "alice")
+		writeBurst(&b, "2026/11/19", 16, min, 3, "192.0.2.13", "alice")
+	}
+	ingestAuditLines(t, svc, b.String())
+
+	aliceAlerts, err := svc.GetAlerts("2026-11-19", "alice", false, 20)
+	if err != nil || len(aliceAlerts) != 1 {
+		t.Fatalf("precondition alice alerts = %+v (%v), want 1", aliceAlerts, err)
+	}
+	bobAlerts, err := svc.GetAlerts("2026-11-19", "bob", false, 20)
+	if err != nil || len(bobAlerts) != 1 {
+		t.Fatalf("precondition bob alerts = %+v (%v), want 1", bobAlerts, err)
+	}
+
+	// Trusting logical account alice must clear alice's alert without clearing bob's alert.
+	if err := svc.TrustAlert(aliceAlerts[0].Id, AuditTrustClient); err != nil {
+		t.Fatalf("TrustAlert(alice): %v", err)
+	}
+	if got := sharingAlertsFor(t, svc, "2026-11-19", "alice"); len(got) != 0 {
+		t.Fatalf("alice sharing alerts after trust = %v, want 0", got)
+	}
+	if got := sharingAlertsFor(t, svc, "2026-11-19", "bob"); len(got) != 1 {
+		t.Fatalf("bob sharing alerts after trusting alice = %v, want 1 preserved", got)
+	}
+}
+
+func TestAccessAuditPreBindingAlertFollowsBoundAccountNotSameNameAccount(t *testing.T) {
+	initAuditTestDB(t)
+	svc := &AccessAuditService{}
+
+	// Raw email "alice" triggers a sharing alert BEFORE any logical account exists.
+	var b strings.Builder
+	for _, min := range []int{2, 12} {
+		writeBurst(&b, "2026/11/19", 15, min, 3, "198.51.100.1", "alice")
+		writeBurst(&b, "2026/11/19", 15, min, 3, "203.0.113.2", "alice")
+		writeBurst(&b, "2026/11/19", 15, min, 3, "192.0.2.3", "alice")
+	}
+	ingestAuditLines(t, svc, b.String())
+
+	// Bind raw email "alice" to account "bob" while creating independent account "alice".
+	seedAuditLogicalAccount(t, "alice", map[string]string{
+		"alice__exit-a": "to-exit-a",
+	})
+	seedAuditLogicalAccount(t, "bob", map[string]string{
+		"alice": "legacy",
+	})
+
+	aliceDetail, err := svc.GetClientDetail("alice", "2026-11-19", 1, true, AuditAllSources)
+	if err != nil {
+		t.Fatalf("GetClientDetail(alice): %v", err)
+	}
+	if len(aliceDetail.Alerts) != 0 {
+		t.Fatalf("account alice stole bob's pre-binding alert: %+v", aliceDetail.Alerts)
+	}
+	bobDetail, err := svc.GetClientDetail("bob", "2026-11-19", 1, true, AuditAllSources)
+	if err != nil {
+		t.Fatalf("GetClientDetail(bob): %v", err)
+	}
+	if bobDetail.TotalHits != 18 || len(bobDetail.Alerts) != 1 || bobDetail.Alerts[0].Email != "bob" {
+		t.Fatalf("bob detail = hits:%d alerts:%+v, want 18 hits and 1 alert under bob", bobDetail.TotalHits, bobDetail.Alerts)
+	}
+
+	// Acking that pre-binding alert must clear bob's unacked count without touching alice.
+	if err := svc.AckAlert(bobDetail.Alerts[0].Id); err != nil {
+		t.Fatalf("AckAlert: %v", err)
+	}
+	unackedBob, err := svc.GetAlerts("2026-11-19", "bob", true, 20)
+	if err != nil || len(unackedBob) != 0 {
+		t.Fatalf("bob unacked alerts after ack = %+v (%v), want 0", unackedBob, err)
+	}
+}
+
+func TestAccessAuditRoutineRefreshAfterBindingPreservesAckAndDoesNotDoubleCount(t *testing.T) {
+	initAuditTestDB(t)
+	svc := &AccessAuditService{}
+	cfg := svc.GetConfig()
+	cfg.SensitiveDomains = []string{"restricted.example"}
+	if err := svc.SaveConfig(cfg, false); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1) Pre-binding sensitive hit -> alert with HitCount=1 -> admin acknowledges it.
+	ingestAuditLines(t, svc, "2026/11/19 10:00:01.000000 from tcp:198.51.100.1:50001 accepted tcp:sub.restricted.example:443 [in-1 >> to-exit-a] email: alice__exit-a\n")
+	alertsBefore, err := svc.GetAlerts("2026-11-19", "alice__exit-a", false, 20)
+	if err != nil || len(alertsBefore) != 1 || alertsBefore[0].HitCount != 1 {
+		t.Fatalf("pre-binding alerts = %+v (%v), want 1 alert with HitCount=1", alertsBefore, err)
+	}
+	if err := svc.AckAlert(alertsBefore[0].Id); err != nil {
+		t.Fatalf("AckAlert: %v", err)
+	}
+
+	// 2) Bind child to logical account "alice", then ingest a normal same-day domain.
+	seedAuditLogicalAccount(t, "alice", map[string]string{
+		"alice__exit-a": "to-exit-a",
+	})
+	ingestAuditLines(t, svc, "2026/11/19 10:05:00.000000 from tcp:198.51.100.1:50002 accepted tcp:github.com:443 [in-1 >> to-exit-a] email: alice__exit-a\n")
+
+	// 3) Sensitive alert must keep HitCount=1 and stay acknowledged (no double count, no resurrection).
+	alertsAfter, err := svc.GetAlerts("2026-11-19", "alice", false, 20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(alertsAfter) != 1 || alertsAfter[0].HitCount != 1 || !alertsAfter[0].Acked || alertsAfter[0].Email != "alice" {
+		t.Fatalf("alerts after binding + normal ingest = %+v, want 1 acked alert for alice with HitCount=1", alertsAfter)
+	}
+	summary, err := svc.GetSummary("2026-11-19", 1, AuditAllSources)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if summary.UnackedAlerts != 0 || summary.HighRiskAlerts != 1 {
+		t.Fatalf("summary = high:%d unacked:%d, want high:1 unacked:0", summary.HighRiskAlerts, summary.UnackedAlerts)
+	}
+}
+
+func TestAccessAuditCaseVariantsMatchAcrossSummaryDetailAndAlerts(t *testing.T) {
+	initAuditTestDB(t)
+	seedAuditLogicalAccount(t, "alpha", map[string]string{
+		"alpha-child": "to-exit-a",
+	})
+
+	svc := &AccessAuditService{}
+	var b strings.Builder
+	for _, min := range []int{2, 12} {
+		writeBurst(&b, "2026/11/19", 15, min, 3, "198.51.100.1", "ALPHA-CHILD")
+		writeBurst(&b, "2026/11/19", 15, min, 3, "203.0.113.2", "ALPHA-CHILD")
+		writeBurst(&b, "2026/11/19", 15, min, 3, "192.0.2.3", "ALPHA-CHILD")
+	}
+	ingestAuditLines(t, svc, b.String())
+
+	summary, err := svc.GetSummary("2026-11-19", 1, AuditAllSources)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(summary.Clients) != 1 || summary.Clients[0].Email != "alpha" || summary.Clients[0].TotalHits != 18 || !summary.Clients[0].SharingAlert {
+		t.Fatalf("summary = %+v, want alpha with 18 hits and SharingAlert=true", summary.Clients)
+	}
+
+	detail, err := svc.GetClientDetail("alpha", "2026-11-19", 1, true, AuditAllSources)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if detail.TotalHits != 18 || len(detail.Alerts) != 1 || detail.Alerts[0].Email != "alpha" {
+		t.Fatalf("detail = hits:%d alerts:%+v, want 18 hits and 1 sharing alert", detail.TotalHits, detail.Alerts)
+	}
+	// Original raw email casing evidence must be preserved unchanged in detail rows.
+	if len(detail.Domains) != 1 || len(detail.Domains[0].Subdomains) != 1 || !slices.Equal(detail.Domains[0].Subdomains[0].Emails, []string{"ALPHA-CHILD"}) {
+		t.Fatalf("detail subdomain emails = %+v, want original [ALPHA-CHILD]", detail.Domains)
 	}
 }

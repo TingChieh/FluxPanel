@@ -2,6 +2,7 @@ package service
 
 import (
 	"errors"
+	"fmt"
 	"sort"
 	"strings"
 	"time"
@@ -97,6 +98,63 @@ type ClientAccountPortable struct {
 	Group           string `json:"group,omitempty" example:"vip"`
 	SubID           string `json:"subId,omitempty" example:"acc-sub-001"`
 	Comment         string `json:"comment,omitempty" example:"Primary account"`
+}
+
+// ErrLandingTagReassignmentWithHistory rejects moving an email with existing traffic
+// history onto a different concrete landing tag to prevent retroactive attribution.
+var ErrLandingTagReassignmentWithHistory = errors.New("cannot reassign landingTag for client with existing traffic history")
+
+func clientHasTrafficHistory(db *gorm.DB, email string) (bool, error) {
+	email = strings.TrimSpace(email)
+	if email == "" {
+		return false, nil
+	}
+	for k, d := range SnapshotPendingTraffic() {
+		if strings.EqualFold(k.Email, email) && (d.Up > 0 || d.Down > 0) {
+			return true, nil
+		}
+	}
+	var count int64
+	if err := db.Model(&model.TrafficHourly{}).
+		Where("LOWER(email) = LOWER(?) AND (up > 0 OR down > 0)", email).
+		Limit(1).Count(&count).Error; err != nil {
+		return false, err
+	}
+	if count > 0 {
+		return true, nil
+	}
+	if err := db.Model(&model.TrafficDaily{}).
+		Where("LOWER(email) = LOWER(?) AND (up > 0 OR down > 0)", email).
+		Limit(1).Count(&count).Error; err != nil {
+		return false, err
+	}
+	if count > 0 {
+		return true, nil
+	}
+	if err := db.Model(&xray.ClientTraffic{}).
+		Where("LOWER(email) = LOWER(?) AND (up > 0 OR down > 0)", email).
+		Limit(1).Count(&count).Error; err != nil {
+		return false, err
+	}
+	return count > 0, nil
+}
+
+func validateLandingTagTransition(db *gorm.DB, email, prevTag, nextTag string) error {
+	nextTag = strings.TrimSpace(nextTag)
+	if isLegacyLandingTag(nextTag) {
+		return nil
+	}
+	if strings.EqualFold(strings.TrimSpace(prevTag), nextTag) {
+		return nil
+	}
+	hasHist, err := clientHasTrafficHistory(db, email)
+	if err != nil {
+		return err
+	}
+	if hasHist {
+		return fmt.Errorf("%w: %s (create/split a dedicated child email instead)", ErrLandingTagReassignmentWithHistory, email)
+	}
+	return nil
 }
 
 // AccountService manages logical user accounts and their shared lifecycle rules.
@@ -527,6 +585,23 @@ func (s *AccountService) BindClients(inboundSvc *InboundService, clientSvc *Clie
 	}
 
 	defaultLanding := strings.TrimSpace(req.LandingTag)
+	for _, r := range records {
+		nextLanding := ""
+		hasExplicit := false
+		if specific, ok := req.LandingByEmail[r.Email]; ok {
+			nextLanding = strings.TrimSpace(specific)
+			hasExplicit = true
+		} else if defaultLanding != "" {
+			nextLanding = defaultLanding
+			hasExplicit = true
+		}
+		if hasExplicit {
+			if err := validateLandingTagTransition(db, r.Email, r.LandingTag, nextLanding); err != nil {
+				return 0, false, err
+			}
+		}
+	}
+
 	now := time.Now().UnixMilli()
 	affected := 0
 	var enabledToDisable []string

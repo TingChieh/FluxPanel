@@ -1,7 +1,9 @@
 package service
 
 import (
+	"errors"
 	"fmt"
+	"math"
 	"reflect"
 	"strings"
 	"sync/atomic"
@@ -542,5 +544,70 @@ func TestTrafficAccountDetail_SeriesLandingsNodesChildrenQuotaGlobalMaxAndZeroNP
 	}
 	if len(emptyDetail.Landings) != 3 || emptyDetail.Landings[0].Assigned {
 		t.Fatalf("empty account landings = %+v, want 3 unassigned landings", emptyDetail.Landings)
+	}
+}
+
+func TestTrafficLandings_RejectsReassigningLegacyChildWithHistoryToConcreteLanding(t *testing.T) {
+	db := initTrafficLedgerTestDB(t)
+	ResetLiveSpeedsForTest()
+	t.Cleanup(ResetLiveSpeedsForTest)
+	setPanelTimeLocationForTest(t, "UTC")
+
+	now := time.Date(2026, 11, 20, 12, 0, 0, 0, time.UTC)
+	acc := model.ClientAccount{Name: "alice", Enable: true}
+	if err := db.Create(&acc).Error; err != nil {
+		t.Fatalf("seed account: %v", err)
+	}
+	if err := db.Create(&model.ClientRecord{
+		Email: "alice", UUID: "u0", SubID: "s0", Enable: true, AccountID: &acc.Id, LandingTag: "legacy",
+	}).Error; err != nil {
+		t.Fatalf("seed legacy client: %v", err)
+	}
+	if err := db.Create(&model.TrafficHourly{
+		HourBucket: now.Truncate(time.Hour).Unix(), NodeId: 0, Email: "alice", Up: 40, Down: 60,
+	}).Error; err != nil {
+		t.Fatalf("seed hourly: %v", err)
+	}
+
+	accSvc := &AccountService{}
+	_, _, err := accSvc.BindClients(nil, nil, acc.Id, ClientAccountBindRequest{
+		Emails:     []string{"alice"},
+		LandingTag: "to-exit-a",
+	})
+	if !errors.Is(err, ErrLandingTagReassignmentWithHistory) {
+		t.Fatalf("BindClients(legacy with history -> to-exit-a) err = %v, want ErrLandingTagReassignmentWithHistory", err)
+	}
+
+	svc := TrafficAnalyticsService{nowFn: func() time.Time { return now }}
+	res, err := svc.GetLandingsPage("day", "2026-11-20", "", "traffic", false, 1, 25)
+	if err != nil {
+		t.Fatalf("GetLandingsPage: %v", err)
+	}
+	if !res.HasUnattributedHistory || res.Items[0].LegacyTotal != 100 || len(res.Landings) != 0 {
+		t.Fatalf("historical traffic was reclassified: %+v", res)
+	}
+}
+
+func TestTrafficLandings_HugePageNumberDoesNotOverflowOrPanic(t *testing.T) {
+	db := initTrafficLedgerTestDB(t)
+	ResetLiveSpeedsForTest()
+	t.Cleanup(ResetLiveSpeedsForTest)
+	setPanelTimeLocationForTest(t, "UTC")
+
+	now := time.Date(2026, 11, 20, 12, 0, 0, 0, time.UTC)
+	acc := model.ClientAccount{Name: "alice", Enable: true}
+	if err := db.Create(&acc).Error; err != nil {
+		t.Fatalf("seed account: %v", err)
+	}
+
+	svc := TrafficAnalyticsService{nowFn: func() time.Time { return now }}
+	for _, page := range []int{math.MaxInt/25 + 2, math.MaxInt} {
+		res, err := svc.GetLandingsPage("day", "2026-11-20", "", "traffic", false, page, 25)
+		if err != nil {
+			t.Fatalf("GetLandingsPage(page=%d): %v", page, err)
+		}
+		if res.Total != 1 || len(res.Items) != 0 {
+			t.Fatalf("page=%d result = total:%d items:%d, want total:1 items:0", page, res.Total, len(res.Items))
+		}
 	}
 }

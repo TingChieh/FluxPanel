@@ -164,6 +164,27 @@ func landingLabel(tag string) string {
 	return t
 }
 
+func paginateSliceBounds(totalCount, page, pageSize int) (start, end int) {
+	if totalCount <= 0 || pageSize <= 0 {
+		return 0, 0
+	}
+	if page <= 1 {
+		return 0, min(pageSize, totalCount)
+	}
+	if page-1 > totalCount/pageSize {
+		return totalCount, totalCount
+	}
+	start = (page - 1) * pageSize
+	if start >= totalCount {
+		return totalCount, totalCount
+	}
+	end = start + pageSize
+	if end < start || end > totalCount {
+		end = totalCount
+	}
+	return start, end
+}
+
 func sortLandingTags(tags []string) {
 	slices.SortFunc(tags, func(a, b string) int {
 		if c := cmp.Compare(strings.ToLower(a), strings.ToLower(b)); c != 0 {
@@ -568,11 +589,7 @@ func (s *TrafficAnalyticsService) GetLandingsPage(period, anchor, search, sortBy
 	})
 
 	totalCount := len(filtered)
-	start := (page - 1) * pageSize
-	if start > totalCount {
-		start = totalCount
-	}
-	end := min(start+pageSize, totalCount)
+	start, end := paginateSliceBounds(totalCount, page, pageSize)
 
 	pageItems := make([]TrafficAccountLandingItem, 0, end-start)
 	for _, row := range filtered[start:end] {

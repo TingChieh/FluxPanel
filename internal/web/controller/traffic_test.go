@@ -256,6 +256,15 @@ func TestTrafficController_LandingsAndAccountDetailEndpoints(t *testing.T) {
 		t.Fatalf("unexpected /account/1 payload: %+v", detailEnv.Obj)
 	}
 
+	// Huge page parameters (including negative-wrap (page-1)*pageSize) must return 200 with empty items.
+	for _, p := range []string{"368934881474191034", "9223372036854775807"} {
+		hugeRec := httptest.NewRecorder()
+		engine.ServeHTTP(hugeRec, httptest.NewRequest(http.MethodGet, "/panel/api/traffic/landings?period=day&anchor="+today+"&page="+p+"&pageSize=25", nil))
+		if hugeRec.Code != http.StatusOK {
+			t.Fatalf("GET /landings page=%s status = %d, want 200; body=%s", p, hugeRec.Code, hugeRec.Body.String())
+		}
+	}
+
 	// Invalid params -> 400; missing account -> 404.
 	for _, tc := range []struct {
 		path string

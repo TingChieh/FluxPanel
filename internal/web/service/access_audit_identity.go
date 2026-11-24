@@ -10,6 +10,10 @@ import (
 	"gorm.io/gorm"
 )
 
+// auditAccountPrefix marks persisted alert and TrustedClients entries scoped to a
+// logical ClientAccount so they cannot collide with another account's raw child email.
+const auditAccountPrefix = "account:"
+
 // resolveCanonicalAuditIdentity maps a raw client email to its logical account
 // name when bound to client_accounts, or returns the original email unchanged.
 func resolveCanonicalAuditIdentity(email string) string {
@@ -43,6 +47,17 @@ func resolveCanonicalAuditIdentityTx(tx *gorm.DB, email string) string {
 		return row.Name
 	}
 	return email
+}
+
+func parseAuditAccountPrefix(v string) (name string, ok bool) {
+	v = strings.TrimSpace(v)
+	if len(v) > len(auditAccountPrefix) && strings.EqualFold(v[:len(auditAccountPrefix)], auditAccountPrefix) {
+		name = strings.TrimSpace(v[len(auditAccountPrefix):])
+		if name != "" {
+			return name, true
+		}
+	}
+	return "", false
 }
 
 // auditIdentityMap caches raw-email <-> logical-account resolution for batch queries.
@@ -111,6 +126,17 @@ func loadAuditIdentityMap(tx *gorm.DB) (*auditIdentityMap, error) {
 	return m, nil
 }
 
+func (m *auditIdentityMap) hasAccount(canon string) bool {
+	if m == nil || canon == "" {
+		return false
+	}
+	if _, ok := m.accountNames[canon]; ok {
+		return true
+	}
+	_, ok := m.canonByLower[strings.ToLower(canon)]
+	return ok
+}
+
 // resolve maps a raw audit email (from dailies/IPs) to its owning account name or itself.
 func (m *auditIdentityMap) resolve(email string) string {
 	email = strings.TrimSpace(email)
@@ -130,11 +156,17 @@ func (m *auditIdentityMap) resolve(email string) string {
 	return email
 }
 
-// resolveCanonicalOrRaw keeps canonical account names stable before falling back to raw emails.
-func (m *auditIdentityMap) resolveCanonicalOrRaw(identity string) string {
+// resolveQueryIdentity resolves a user-supplied query (canonical account name or raw email).
+func (m *auditIdentityMap) resolveQueryIdentity(identity string) string {
 	identity = strings.TrimSpace(identity)
 	if m == nil || identity == "" {
 		return identity
+	}
+	if accName, ok := parseAuditAccountPrefix(identity); ok {
+		if canon, exists := m.canonByLower[strings.ToLower(accName)]; exists {
+			return canon
+		}
+		return accName
 	}
 	if _, ok := m.accountNames[identity]; ok {
 		return identity
@@ -143,6 +175,30 @@ func (m *auditIdentityMap) resolveCanonicalOrRaw(identity string) string {
 		return canon
 	}
 	return m.resolve(identity)
+}
+
+// resolvePersistedAlertEmail maps a persisted access_audit_alerts.email back to its
+// canonical identity; explicit "account:" rows stay account-scoped and raw rows follow child binding.
+func (m *auditIdentityMap) resolvePersistedAlertEmail(stored string) string {
+	stored = strings.TrimSpace(stored)
+	if m == nil || stored == "" {
+		return stored
+	}
+	if accName, ok := parseAuditAccountPrefix(stored); ok {
+		if canon, exists := m.canonByLower[strings.ToLower(accName)]; exists {
+			return canon
+		}
+		return accName
+	}
+	return m.resolve(stored)
+}
+
+// alertStorageEmail returns the persisted access_audit_alerts.email key for canon.
+func (m *auditIdentityMap) alertStorageEmail(canon string) string {
+	if m.hasAccount(canon) {
+		return auditAccountPrefix + canon
+	}
+	return canon
 }
 
 func (m *auditIdentityMap) isBoundToOtherAccount(rawEmail, canon string) bool {
@@ -194,14 +250,15 @@ func (m *auditIdentityMap) queryEmailsForCanonical(canon string) []string {
 	return out
 }
 
-// alertEmailsForCanonical returns alert table emails belonging to an already-canonical identity.
-func (m *auditIdentityMap) alertEmailsForCanonical(canon string) []string {
+// alertStorageEmailsForCanonical returns all persisted alert email keys belonging to canon.
+func (m *auditIdentityMap) alertStorageEmailsForCanonical(canon string) []string {
 	canon = strings.TrimSpace(canon)
 	if canon == "" {
 		return nil
 	}
-	seen := make(map[string]struct{})
-	out := make([]string, 0, len(m.members(canon))+1)
+	raw := m.queryEmailsForCanonical(canon)
+	seen := make(map[string]struct{}, len(raw)+1)
+	out := make([]string, 0, len(raw)+1)
 	add := func(v string) {
 		if v == "" {
 			return
@@ -212,50 +269,97 @@ func (m *auditIdentityMap) alertEmailsForCanonical(canon string) []string {
 		seen[v] = struct{}{}
 		out = append(out, v)
 	}
-	add(canon)
-	for _, member := range m.members(canon) {
-		// Skip a member whose email collides with another account's canonical name.
-		if m.resolveCanonicalOrRaw(member) == canon {
-			add(member)
-		}
+	if m.hasAccount(canon) {
+		add(auditAccountPrefix + canon)
+	}
+	for _, e := range raw {
+		add(e)
 	}
 	sort.Strings(out)
 	return out
 }
 
-func (m *auditIdentityMap) isTrustedCanonical(cfg AuditConfig, canon string, rawEmails ...string) bool {
-	if isTrustedClient(cfg, canon) {
-		return true
+func (m *auditIdentityMap) resolveTrustedEntry(entry string) (canon string, ok bool) {
+	entry = strings.TrimSpace(entry)
+	if entry == "" {
+		return "", false
 	}
-	for _, raw := range rawEmails {
-		if raw != "" && isTrustedClient(cfg, raw) {
-			return true
+	if accName, isAcc := parseAuditAccountPrefix(entry); isAcc {
+		if m != nil {
+			if c, exists := m.canonByLower[strings.ToLower(accName)]; exists {
+				return c, true
+			}
 		}
+		return "", false
 	}
-	for _, member := range m.members(canon) {
-		if isTrustedClient(cfg, member) {
+	if m == nil {
+		return entry, true
+	}
+	// Bare entries follow raw-email ownership first so one entry never trusts two accounts.
+	return m.resolve(entry), true
+}
+
+func (m *auditIdentityMap) isTrustedCanonical(cfg AuditConfig, canon string) bool {
+	canon = strings.TrimSpace(canon)
+	if canon == "" {
+		return false
+	}
+	for _, entry := range cfg.TrustedClients {
+		target, ok := m.resolveTrustedEntry(entry)
+		if ok && strings.EqualFold(target, canon) {
 			return true
 		}
 	}
 	return false
 }
 
-// dedupeCanonicalAuditAlerts normalizes alert emails to canonical identities and merges duplicates.
+// dedupeCanonicalAuditAlerts normalizes persisted alert emails to display names without double-counting.
 func dedupeCanonicalAuditAlerts(alerts []model.AccessAuditAlert, idMap *auditIdentityMap) []model.AccessAuditAlert {
 	if len(alerts) == 0 {
 		return alerts
 	}
+	type taggedAlert struct {
+		alert     model.AccessAuditAlert
+		canonical bool
+	}
+	tagged := make([]taggedAlert, len(alerts))
 	normalized := make([]model.AccessAuditAlert, len(alerts))
 	for i, a := range alerts {
-		a.Email = idMap.resolveCanonicalOrRaw(a.Email)
+		_, isCanon := parseAuditAccountPrefix(a.Email)
+		a.Email = idMap.resolvePersistedAlertEmail(a.Email)
+		tagged[i] = taggedAlert{alert: a, canonical: isCanon}
 		normalized[i] = a
 	}
-	normalized = dedupeLegacySharingAlerts(normalized)
-	byKey := make(map[auditAlertKey]int, len(normalized))
-	out := make([]model.AccessAuditAlert, 0, len(normalized))
+
+	// Track whether each day/client has a current concurrent-subnets alert to hide legacy duplicates.
+	hasCurrentConcurrent := make(map[auditPair]struct{})
 	for _, a := range normalized {
+		if a.AlertType == AuditAlertAccountSharing && a.RuleName == auditRuleConcurrentSubnets && a.Target == auditTargetConcurrentSubnets {
+			hasCurrentConcurrent[auditPair{date: a.Date, email: a.Email}] = struct{}{}
+		}
+	}
+
+	byKey := make(map[auditAlertKey]int, len(tagged))
+	isCanonOut := make([]bool, 0, len(tagged))
+	out := make([]model.AccessAuditAlert, 0, len(tagged))
+	for _, item := range tagged {
+		a := item.alert
+		if a.AlertType == AuditAlertAccountSharing && a.RuleName == auditRuleConcurrentSubnets && a.Target == auditTargetLegacyConcurrentSubnets {
+			if _, dup := hasCurrentConcurrent[auditPair{date: a.Date, email: a.Email}]; dup {
+				continue
+			}
+		}
 		k := keyOfAlert(a)
 		if idx, dup := byKey[k]; dup {
+			// An authoritative "account:" row already sums all children; ignore coexisting raw rows.
+			if isCanonOut[idx] && !item.canonical {
+				continue
+			}
+			if !isCanonOut[idx] && item.canonical {
+				out[idx] = a
+				isCanonOut[idx] = true
+				continue
+			}
 			cur := &out[idx]
 			if a.Severity > cur.Severity {
 				cur.Severity = a.Severity
@@ -271,6 +375,24 @@ func dedupeCanonicalAuditAlerts(alerts []model.AccessAuditAlert, idMap *auditIde
 		}
 		byKey[k] = len(out)
 		out = append(out, a)
+		isCanonOut = append(isCanonOut, item.canonical)
+	}
+	return out
+}
+
+func lowerStrings(items []string) []string {
+	seen := make(map[string]struct{}, len(items))
+	out := make([]string, 0, len(items))
+	for _, s := range items {
+		low := strings.ToLower(strings.TrimSpace(s))
+		if low == "" {
+			continue
+		}
+		if _, dup := seen[low]; dup {
+			continue
+		}
+		seen[low] = struct{}{}
+		out = append(out, low)
 	}
 	return out
 }

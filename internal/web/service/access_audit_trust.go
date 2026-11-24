@@ -101,15 +101,6 @@ func isTrustedTarget(cfg AuditConfig, domain string, port int) bool {
 	return false
 }
 
-func isTrustedClient(cfg AuditConfig, email string) bool {
-	for _, c := range cfg.TrustedClients {
-		if strings.EqualFold(c, email) {
-			return true
-		}
-	}
-	return false
-}
-
 // cleanClientList trims and de-duplicates client emails case-insensitively but
 // keeps the spelling the admin typed.
 func cleanClientList(items []string) []string {
@@ -163,7 +154,8 @@ func (s *AccessAuditService) TrustAlert(id uint, scope string) error {
 		if err != nil {
 			return err
 		}
-		cfg.TrustedClients = append(cfg.TrustedClients, idMap.resolveCanonicalOrRaw(alert.Email))
+		canon := idMap.resolvePersistedAlertEmail(alert.Email)
+		cfg.TrustedClients = append(cfg.TrustedClients, idMap.alertStorageEmail(canon))
 	case AuditTrustTarget, AuditTrustHost:
 		if sharing {
 			return ErrAuditTrustScope

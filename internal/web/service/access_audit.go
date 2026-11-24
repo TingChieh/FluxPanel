@@ -1027,14 +1027,14 @@ func newTargetAlert(date, email, domain string, port int, category string, riskL
 // evaluateAccountSharing upserts the day's sharing alerts and returns them; Target stays
 // fixed per rule so a rising network count updates one row instead of adding another.
 func evaluateAccountSharing(tx *gorm.DB, dateStr, canon string, cfg AuditConfig, idMap *auditIdentityMap) ([]model.AccessAuditAlert, error) {
-	memberEmails := idMap.queryEmailsForCanonical(canon)
-	if len(memberEmails) == 0 || idMap.isTrustedCanonical(cfg, canon, memberEmails...) {
+	memberEmails := lowerStrings(idMap.queryEmailsForCanonical(canon))
+	if len(memberEmails) == 0 || idMap.isTrustedCanonical(cfg, canon) {
 		return nil, nil
 	}
 	var ipRows []model.AccessAuditClientIP
 	for _, batch := range chunkStrings(memberEmails, sqlInChunk) {
 		var page []model.AccessAuditClientIP
-		if err := tx.Where("date = ? AND email IN ?", dateStr, batch).Find(&page).Error; err != nil {
+		if err := tx.Where("date = ? AND LOWER(email) IN ?", dateStr, batch).Find(&page).Error; err != nil {
 			return nil, err
 		}
 		ipRows = append(ipRows, page...)
@@ -1057,15 +1057,16 @@ func evaluateAccountSharing(tx *gorm.DB, dateStr, canon string, cfg AuditConfig,
 		latestSeen = time.Now().Unix()
 	}
 
+	storageEmail := idMap.alertStorageEmail(canon)
 	var emitted []model.AccessAuditAlert
 	if metrics.peakConcurrent >= cfg.MaxConcurrentSubnets && metrics.exceedingSlots >= cfg.MinConcurrentWindows {
-		if err := upgradeLegacyConcurrentAlert(tx, dateStr, canon); err != nil {
+		if err := upgradeLegacyConcurrentAlert(tx, dateStr, storageEmail); err != nil {
 			return nil, err
 		}
 		emitted = append(emitted, model.AccessAuditAlert{
 			CreatedAt: latestSeen,
 			Date:      dateStr,
-			Email:     canon,
+			Email:     storageEmail,
 			AlertType: AuditAlertAccountSharing,
 			Severity:  AuditRiskHigh,
 			RuleName:  auditRuleConcurrentSubnets,
@@ -1080,7 +1081,7 @@ func evaluateAccountSharing(tx *gorm.DB, dateStr, canon string, cfg AuditConfig,
 		emitted = append(emitted, model.AccessAuditAlert{
 			CreatedAt: latestSeen,
 			Date:      dateStr,
-			Email:     canon,
+			Email:     storageEmail,
 			AlertType: AuditAlertAccountSharing,
 			Severity:  AuditRiskWarn,
 			RuleName:  auditRuleDailySubnets,
@@ -1091,8 +1092,11 @@ func evaluateAccountSharing(tx *gorm.DB, dateStr, canon string, cfg AuditConfig,
 				metrics.dailyQualified, cfg.MinSharingHits, metrics.dailySummary),
 		})
 	}
-	for _, alert := range emitted {
-		if err := upsertAuditAlert(tx, alert, true); err != nil {
+	for i := range emitted {
+		if err := consolidateLegacyAccountAlerts(tx, idMap, canon, &emitted[i], true); err != nil {
+			return nil, err
+		}
+		if err := upsertAuditAlert(tx, emitted[i], true); err != nil {
 			return nil, err
 		}
 	}
@@ -1208,7 +1212,7 @@ func (s *AccessAuditService) GetSummary(dateStr string, days int, nodeID int) (A
 			inSource[idMap.resolve(r.Email)] = struct{}{}
 		}
 		alertRows = filterAuditRows(alertRows, func(a model.AccessAuditAlert) bool {
-			_, ok := inSource[idMap.resolveCanonicalOrRaw(a.Email)]
+			_, ok := inSource[idMap.resolvePersistedAlertEmail(a.Email)]
 			return ok
 		})
 	}
@@ -1383,9 +1387,9 @@ func (s *AccessAuditService) GetClientDetail(email, dateStr string, days int, hi
 	if err != nil {
 		return resp, err
 	}
-	canon := idMap.resolveCanonicalOrRaw(email)
-	memberEmails := idMap.queryEmailsForCanonical(canon)
-	alertEmails := idMap.alertEmailsForCanonical(canon)
+	canon := idMap.resolveQueryIdentity(email)
+	memberEmails := lowerStrings(idMap.queryEmailsForCanonical(canon))
+	alertEmails := lowerStrings(idMap.alertStorageEmailsForCanonical(canon))
 	resp.Email = canon
 	if members := idMap.members(canon); len(members) > 0 {
 		resp.MemberEmails = members
@@ -1394,7 +1398,7 @@ func (s *AccessAuditService) GetClientDetail(email, dateStr string, days int, hi
 	var dailyRows []model.AccessAuditDaily
 	for _, batch := range chunkStrings(memberEmails, sqlInChunk) {
 		var page []model.AccessAuditDaily
-		if err := db.Where("email IN ? AND date >= ? AND date <= ?", batch, startDate, endDate).Find(&page).Error; err != nil {
+		if err := db.Where("LOWER(email) IN ? AND date >= ? AND date <= ?", batch, startDate, endDate).Find(&page).Error; err != nil {
 			return resp, err
 		}
 		dailyRows = append(dailyRows, page...)
@@ -1542,7 +1546,7 @@ func (s *AccessAuditService) GetClientDetail(email, dateStr string, days int, hi
 	var ipRows []model.AccessAuditClientIP
 	for _, batch := range chunkStrings(memberEmails, sqlInChunk) {
 		var page []model.AccessAuditClientIP
-		if err := db.Where("email IN ? AND date >= ? AND date <= ?", batch, startDate, endDate).Find(&page).Error; err != nil {
+		if err := db.Where("LOWER(email) IN ? AND date >= ? AND date <= ?", batch, startDate, endDate).Find(&page).Error; err != nil {
 			return resp, err
 		}
 		ipRows = append(ipRows, page...)
@@ -1607,7 +1611,7 @@ func (s *AccessAuditService) GetClientDetail(email, dateStr string, days int, hi
 	var alertRows []model.AccessAuditAlert
 	for _, batch := range chunkStrings(alertEmails, sqlInChunk) {
 		var page []model.AccessAuditAlert
-		if err := db.Where("email IN ? AND date >= ? AND date <= ?", batch, startDate, endDate).
+		if err := db.Where("LOWER(email) IN ? AND date >= ? AND date <= ?", batch, startDate, endDate).
 			Order("acked ASC, severity DESC, created_at DESC").
 			Limit(200).
 			Find(&page).Error; err != nil {
@@ -1650,12 +1654,12 @@ func (s *AccessAuditService) GetAlerts(dateStr, email string, onlyUnacked bool, 
 		q = q.Where("date = ?", dateStr)
 	}
 	if email != "" {
-		canon := idMap.resolveCanonicalOrRaw(email)
-		alertEmails := idMap.alertEmailsForCanonical(canon)
+		canon := idMap.resolveQueryIdentity(email)
+		alertEmails := lowerStrings(idMap.alertStorageEmailsForCanonical(canon))
 		if len(alertEmails) > 0 {
-			q = q.Where("email IN ?", alertEmails)
+			q = q.Where("LOWER(email) IN ?", alertEmails)
 		} else {
-			q = q.Where("email = ?", canon)
+			q = q.Where("LOWER(email) = ?", strings.ToLower(canon))
 		}
 	}
 	if onlyUnacked {
@@ -1685,8 +1689,8 @@ func (s *AccessAuditService) AckAlert(id uint) error {
 	if err != nil {
 		return err
 	}
-	canon := idMap.resolveCanonicalOrRaw(target.Email)
-	alertEmails := idMap.alertEmailsForCanonical(canon)
+	canon := idMap.resolvePersistedAlertEmail(target.Email)
+	alertEmails := lowerStrings(idMap.alertStorageEmailsForCanonical(canon))
 	targets := []string{target.Target}
 	if target.AlertType == AuditAlertAccountSharing && target.RuleName == auditRuleConcurrentSubnets {
 		targets = []string{auditTargetConcurrentSubnets, auditTargetLegacyConcurrentSubnets}
@@ -1697,7 +1701,7 @@ func (s *AccessAuditService) AckAlert(id uint) error {
 		}
 		for _, batch := range chunkStrings(alertEmails, sqlInChunk) {
 			if err := tx.Model(&model.AccessAuditAlert{}).
-				Where("date = ? AND email IN ? AND alert_type = ? AND rule_name = ? AND target IN ?",
+				Where("date = ? AND LOWER(email) IN ? AND alert_type = ? AND rule_name = ? AND target IN ?",
 					target.Date, batch, target.AlertType, target.RuleName, targets).
 				Update("acked", true).Error; err != nil {
 				return err

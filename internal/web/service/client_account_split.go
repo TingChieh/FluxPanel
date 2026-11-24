@@ -259,6 +259,11 @@ func (s *AccountService) SplitInboundClient(
 	if landingTag == "" {
 		landingTag = inferLandingTagForInboundTag(ib.Tag)
 	}
+	if targetExists && landingTag != "" {
+		if err := validateLandingTagTransition(db, existingTarget.Email, existingTarget.LandingTag, landingTag); err != nil {
+			return nil, err
+		}
+	}
 
 	now := time.Now().UnixMilli()
 	targetMap := maps.Clone(sourceMap)

@@ -262,6 +262,51 @@ func describeAuditSources(sources map[int]struct{}, names map[int]string) string
 	return strings.Join(labels, ", ")
 }
 
+// consolidateLegacyAccountAlerts migrates pre-binding raw-email alert rows into the
+// canonical "account:" row while preserving ack state and avoiding double-counted hits.
+func consolidateLegacyAccountAlerts(tx *gorm.DB, idMap *auditIdentityMap, canon string, alert *model.AccessAuditAlert, reopenOnGrowth bool) error {
+	if !idMap.hasAccount(canon) {
+		return nil
+	}
+	legacyEmails := lowerStrings(idMap.queryEmailsForCanonical(canon))
+	if len(legacyEmails) == 0 {
+		return nil
+	}
+	targets := []string{alert.Target}
+	if alert.AlertType == AuditAlertAccountSharing && alert.RuleName == auditRuleConcurrentSubnets {
+		targets = []string{auditTargetConcurrentSubnets, auditTargetLegacyConcurrentSubnets}
+	}
+	var legacyRows []model.AccessAuditAlert
+	for _, batch := range chunkStrings(legacyEmails, sqlInChunk) {
+		var page []model.AccessAuditAlert
+		if err := tx.Where("date = ? AND LOWER(email) IN ? AND alert_type = ? AND rule_name = ? AND target IN ?",
+			alert.Date, batch, alert.AlertType, alert.RuleName, targets).
+			Find(&page).Error; err != nil {
+			return err
+		}
+		legacyRows = append(legacyRows, page...)
+	}
+	if len(legacyRows) == 0 {
+		return nil
+	}
+	allAcked := true
+	var maxLegacyHits int64
+	ids := make([]uint, 0, len(legacyRows))
+	for _, lr := range legacyRows {
+		ids = append(ids, lr.Id)
+		if !lr.Acked {
+			allAcked = false
+		}
+		if lr.HitCount > maxLegacyHits {
+			maxLegacyHits = lr.HitCount
+		}
+	}
+	if allAcked && (!reopenOnGrowth || alert.HitCount <= maxLegacyHits) {
+		alert.Acked = true
+	}
+	return tx.Where("id IN ?", ids).Delete(&model.AccessAuditAlert{}).Error
+}
+
 // refreshAuditAlerts derives each logical client/day's alerts from the aggregate tables
 // across every source and drops its unacknowledged alerts that no longer hold.
 func refreshAuditAlerts(tx *gorm.DB, pairs map[auditPair]struct{}, cfg AuditConfig, srcHints map[dailyAggKey]string) (map[auditAlertKey]struct{}, error) {
@@ -290,15 +335,16 @@ func refreshAuditAlerts(tx *gorm.DB, pairs map[auditPair]struct{}, cfg AuditConf
 		return nil, err
 	}
 	for p := range canonPairs {
-		memberEmails := idMap.queryEmailsForCanonical(p.email)
+		memberEmails := lowerStrings(idMap.queryEmailsForCanonical(p.email))
 		if len(memberEmails) == 0 {
 			continue
 		}
-		alertEmails := idMap.alertEmailsForCanonical(p.email)
+		storageEmail := idMap.alertStorageEmail(p.email)
+		alertEmails := lowerStrings(idMap.alertStorageEmailsForCanonical(p.email))
 		var rows []model.AccessAuditDaily
 		for _, batch := range chunkStrings(memberEmails, sqlInChunk) {
 			var page []model.AccessAuditDaily
-			if err := tx.Where("date = ? AND email IN ? AND risk_level > ? AND rule_hit <> ''", p.date, batch, AuditRiskNone).
+			if err := tx.Where("date = ? AND LOWER(email) IN ? AND risk_level > ? AND rule_hit <> ''", p.date, batch, AuditRiskNone).
 				Find(&page).Error; err != nil {
 				return nil, err
 			}
@@ -326,9 +372,12 @@ func refreshAuditAlerts(tx *gorm.DB, pairs map[auditPair]struct{}, cfg AuditConf
 			g.sources[r.NodeId] = struct{}{}
 		}
 		for k, g := range groups {
-			alert := newTargetAlert(k.date, k.email, k.domain, k.port, g.sample.Category, g.sample.RiskLevel,
+			alert := newTargetAlert(k.date, storageEmail, k.domain, k.port, g.sample.Category, g.sample.RiskLevel,
 				g.sample.RuleHit, g.hits, g.last, canonHints[k])
 			alert.Detail += " via " + describeAuditSources(g.sources, names)
+			if err := consolidateLegacyAccountAlerts(tx, idMap, p.email, &alert, false); err != nil {
+				return nil, err
+			}
 			if err := upsertAuditAlert(tx, alert, false); err != nil {
 				return nil, err
 			}
@@ -346,7 +395,7 @@ func refreshAuditAlerts(tx *gorm.DB, pairs map[auditPair]struct{}, cfg AuditConf
 		var unacked []model.AccessAuditAlert
 		for _, batch := range chunkStrings(alertEmails, sqlInChunk) {
 			var page []model.AccessAuditAlert
-			if err := tx.Where("date = ? AND email IN ? AND acked = ?", p.date, batch, false).Find(&page).Error; err != nil {
+			if err := tx.Where("date = ? AND LOWER(email) IN ? AND acked = ?", p.date, batch, false).Find(&page).Error; err != nil {
 				return nil, err
 			}
 			unacked = append(unacked, page...)
