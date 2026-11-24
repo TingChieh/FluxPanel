@@ -248,8 +248,8 @@ func TestNodeBulkDeleteDoesNotPushBeforeFailedCommit(t *testing.T) {
 	t.Cleanup(func() { _ = db.Callback().Update().Remove(callbackName) })
 
 	result, _, err := (&ClientService{}).BulkDelete(&InboundService{}, []string{client.Email}, true)
-	if err != nil {
-		t.Fatalf("BulkDelete: %v", err)
+	if !errors.Is(err, ErrBulkDeleteIncomplete) {
+		t.Fatalf("BulkDelete err = %v, want ErrBulkDeleteIncomplete", err)
 	}
 	if result.Deleted != 0 || len(result.Skipped) != 1 {
 		t.Fatalf("BulkDelete result = %+v, want one skipped client after injected failure", result)
@@ -371,8 +371,8 @@ func TestNodeBulkDeleteMalformedSettingsWithdrawsTombstone(t *testing.T) {
 	}
 
 	result, _, err := (&ClientService{}).BulkDelete(&InboundService{}, []string{client.Email}, true)
-	if err != nil {
-		t.Fatalf("BulkDelete: %v", err)
+	if !errors.Is(err, ErrBulkDeleteIncomplete) {
+		t.Fatalf("BulkDelete err = %v, want ErrBulkDeleteIncomplete", err)
 	}
 	if result.Deleted != 0 || len(result.Skipped) != 1 {
 		t.Fatalf("BulkDelete result = %+v, want one skipped client", result)

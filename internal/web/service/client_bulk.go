@@ -3,7 +3,9 @@ package service
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"sort"
 	"strings"
 	"time"
 
@@ -832,6 +834,34 @@ func (s *ClientService) bulkAdjustInboundClients(
 	return res
 }
 
+// ErrBulkDeleteIncomplete indicates that BulkDelete skipped one or more eligible
+// existing client records because inbound cleanup failed or inbound settings were invalid.
+var ErrBulkDeleteIncomplete = errors.New("bulk delete left eligible client(s) undeleted")
+
+// BulkDeletePartialError reports the eligible clients that could not be removed.
+type BulkDeletePartialError struct {
+	Failed []BulkDeleteReport
+}
+
+func (e *BulkDeletePartialError) Error() string {
+	if len(e.Failed) == 0 {
+		return ErrBulkDeleteIncomplete.Error()
+	}
+	parts := make([]string, 0, len(e.Failed))
+	for _, r := range e.Failed {
+		parts = append(parts, fmt.Sprintf("%s: %s", r.Email, r.Reason))
+	}
+	return fmt.Sprintf("%s (%d): %s", ErrBulkDeleteIncomplete, len(e.Failed), strings.Join(parts, "; "))
+}
+
+func (e *BulkDeletePartialError) Unwrap() error {
+	return ErrBulkDeleteIncomplete
+}
+
+// testHookBulkDeleteBeforeInboundFanout is a test-only seam invoked in BulkDelete
+// after looking up inbound attachments and before fanning out inbound deletes.
+var testHookBulkDeleteBeforeInboundFanout func()
+
 // BulkDeleteResult mirrors BulkAdjustResult: total deleted plus per-email
 // skip reasons when an email could not be processed.
 type BulkDeleteResult struct {
@@ -908,6 +938,9 @@ func (s *ClientService) BulkDelete(inboundSvc *InboundService, emails []string, 
 
 	needRestart := false
 	delIds := sortedInboundIds(emailsByInbound)
+	if testHookBulkDeleteBeforeInboundFanout != nil {
+		testHookBulkDeleteBeforeInboundFanout()
+	}
 	delResults, delPanics := fanoutInboundResults(delIds, inboundFanoutConcurrency, func(i int) bulkInboundDeleteResult {
 		return s.bulkDelInboundClients(inboundSvc, delIds[i], emailsByInbound[delIds[i]], recordsByEmail, keepTraffic)
 	})
@@ -982,8 +1015,24 @@ func (s *ClientService) BulkDelete(inboundSvc *InboundService, emails []string, 
 	}
 
 	result.Deleted = len(successEmails)
-	for email, reason := range skippedReasons {
-		result.Skipped = append(result.Skipped, BulkDeleteReport{Email: email, Reason: reason})
+	skippedEmails := make([]string, 0, len(skippedReasons))
+	for email := range skippedReasons {
+		skippedEmails = append(skippedEmails, email)
+	}
+	sort.Strings(skippedEmails)
+	for _, email := range skippedEmails {
+		result.Skipped = append(result.Skipped, BulkDeleteReport{Email: email, Reason: skippedReasons[email]})
+	}
+	if len(failedEmails) > 0 {
+		sort.Strings(failedEmails)
+		failedReports := make([]BulkDeleteReport, 0, len(failedEmails))
+		for _, email := range failedEmails {
+			failedReports = append(failedReports, BulkDeleteReport{
+				Email:  email,
+				Reason: skippedReasons[email],
+			})
+		}
+		return result, needRestart, &BulkDeletePartialError{Failed: failedReports}
 	}
 	return result, needRestart, nil
 }
@@ -1012,6 +1061,11 @@ func (s *ClientService) bulkDelInboundClients(
 
 	oldInbound, err := inboundSvc.GetInbound(inboundId)
 	if err != nil {
+		// An inbound concurrently deleted before cleanup is already gone; detaching
+		// its stale client_inbounds rows and deleting the ClientRecord is safe.
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return res
+		}
 		logger.Error("Load Old Data Error")
 		for _, e := range emails {
 			res.perEmailSkipped[e] = err.Error()
@@ -1039,7 +1093,17 @@ func (s *ClientService) bulkDelInboundClients(
 		wantedEmails[email] = struct{}{}
 	}
 
-	interfaceClients, _ := settings["clients"].([]any)
+	var interfaceClients []any
+	if rawClients, hasClients := settings["clients"]; hasClients && rawClients != nil {
+		var ok bool
+		interfaceClients, ok = rawClients.([]any)
+		if !ok {
+			for email := range wantedEmails {
+				res.perEmailSkipped[email] = "invalid clients format in inbound settings"
+			}
+			return res
+		}
+	}
 	newClients := make([]any, 0, len(interfaceClients))
 	foundEmails := map[string]bool{}
 	enableByEmail := map[string]bool{}
@@ -1268,16 +1332,18 @@ func (s *ClientService) BulkCreate(inboundSvc *InboundService, payloads []Client
 			return BulkCreateResult{}, false, err
 		}
 	}
-	result, _, needRestart, err := s.bulkCreate(inboundSvc, payloads)
+	result, _, _, needRestart, err := s.bulkCreate(inboundSvc, payloads)
 	return result, needRestart, err
 }
 
-// bulkCreate also returns the payload indexes that inserted a new client record;
-// a Created payload whose email already existed only reused that client.
-func (s *ClientService) bulkCreate(inboundSvc *InboundService, payloads []ClientCreatePayload) (BulkCreateResult, []int, bool, error) {
+// bulkCreate also returns the payload indexes that inserted a new client record
+// and any newly inserted indexes that partially committed on one inbound before
+// another inbound failed; a Created payload whose email already existed only
+// reused that client.
+func (s *ClientService) bulkCreate(inboundSvc *InboundService, payloads []ClientCreatePayload) (BulkCreateResult, []int, []int, bool, error) {
 	result := BulkCreateResult{}
 	if len(payloads) == 0 {
-		return result, nil, false, nil
+		return result, nil, nil, false, nil
 	}
 
 	skip := func(email, reason string) {
@@ -1360,7 +1426,7 @@ func (s *ClientService) bulkCreate(inboundSvc *InboundService, payloads []Client
 	}
 
 	if len(prep) == 0 {
-		return result, nil, false, nil
+		return result, nil, nil, false, nil
 	}
 
 	db := database.GetDB()
@@ -1370,7 +1436,7 @@ func (s *ClientService) bulkCreate(inboundSvc *InboundService, payloads []Client
 		end := min(start+lookupChunk, len(emails))
 		var rows []model.ClientRecord
 		if e := db.Where("email IN ?", emails[start:end]).Find(&rows).Error; e != nil {
-			return result, nil, false, e
+			return result, nil, nil, false, e
 		}
 		for i := range rows {
 			existingByEmail[strings.ToLower(rows[i].Email)] = rows[i]
@@ -1381,7 +1447,7 @@ func (s *ClientService) bulkCreate(inboundSvc *InboundService, payloads []Client
 		end := min(start+lookupChunk, len(subIDs))
 		var rows []model.ClientRecord
 		if e := db.Where("sub_id IN ?", subIDs[start:end]).Find(&rows).Error; e != nil {
-			return result, nil, false, e
+			return result, nil, nil, false, e
 		}
 		for i := range rows {
 			existingSubOwner[rows[i].SubID] = strings.ToLower(rows[i].Email)
@@ -1469,6 +1535,7 @@ func (s *ClientService) bulkCreate(inboundSvc *InboundService, payloads []Client
 	}
 
 	needRestart := false
+	touched := make([]bool, len(prep))
 	createResults, createPanics := fanoutInboundResults(inboundOrder, addFanoutLimit(createAnyTunnel), func(i int) inboundApplyOutcome {
 		ibId := inboundOrder[i]
 		payload, e := json.Marshal(map[string][]model.Client{"clients": byInbound[ibId]})
@@ -1487,6 +1554,9 @@ func (s *ClientService) bulkCreate(inboundSvc *InboundService, payloads []Client
 		}
 		if e != nil {
 			for _, idx := range idxByInbound[inboundOrder[i]] {
+				if createPanics[i] != nil {
+					touched[idx] = true
+				}
 				failed[idx] = true
 				if reason[idx] == "" {
 					reason[idx] = e.Error()
@@ -1494,15 +1564,22 @@ func (s *ClientService) bulkCreate(inboundSvc *InboundService, payloads []Client
 			}
 			continue
 		}
+		for _, idx := range idxByInbound[inboundOrder[i]] {
+			touched[idx] = true
+		}
 		if out.needRestart {
 			needRestart = true
 		}
 	}
 
 	inserted := make([]int, 0, len(prep))
+	partialInserted := make([]int, 0)
 	for idx := range prep {
 		if failed[idx] {
 			skip(prep[idx].client.Email, reason[idx])
+			if !prep[idx].reused && touched[idx] {
+				partialInserted = append(partialInserted, prep[idx].payloadIdx)
+			}
 			continue
 		}
 		result.Created++
@@ -1510,7 +1587,7 @@ func (s *ClientService) bulkCreate(inboundSvc *InboundService, payloads []Client
 			inserted = append(inserted, prep[idx].payloadIdx)
 		}
 	}
-	return result, inserted, needRestart, nil
+	return result, inserted, partialInserted, needRestart, nil
 }
 
 func (s *ClientService) DelDepleted(inboundSvc *InboundService) (int, bool, error) {

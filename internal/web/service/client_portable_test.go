@@ -3,6 +3,7 @@ package service
 import (
 	"encoding/json"
 	"errors"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -10,6 +11,8 @@ import (
 	"github.com/TingChieh/FluxPanel/internal/database"
 	"github.com/TingChieh/FluxPanel/internal/database/model"
 	"github.com/TingChieh/FluxPanel/internal/xray"
+
+	"gorm.io/gorm"
 )
 
 // TestExportImportPreservesDisabledEnable covers #6478: ExportAll keeps the
@@ -926,4 +929,341 @@ func TestOtherClientEntryPointsHistoryGuard(t *testing.T) {
 			t.Fatalf("clean rename failed: %v", err)
 		}
 	})
+}
+
+func TestBulkDeleteSurfacesErrorsOnSkippedEligibleClients(t *testing.T) {
+	t.Run("malformed JSON and non-array clients format return ErrBulkDeleteIncomplete", func(t *testing.T) {
+		for _, tc := range []struct {
+			name    string
+			badJSON string
+			wantSub string
+		}{
+			{name: "malformed JSON", badJSON: `{"clients":[`, wantSub: "unexpected end"},
+			{name: "non-array clients", badJSON: `{"clients":"not-an-array"}`, wantSub: "invalid clients format"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				setupBulkDB(t)
+				svc := &ClientService{}
+				inboundSvc := &InboundService{}
+				ib := mkInbound(t, 26110, model.VLESS, `{"clients":[]}`)
+				const email = "bad-settings-del@example"
+				if _, err := svc.Create(inboundSvc, &ClientCreatePayload{
+					Client:     model.Client{Email: email, SubID: "sub-bad-del", Enable: true},
+					InboundIds: []int{ib.Id},
+				}); err != nil {
+					t.Fatal(err)
+				}
+				if err := database.GetDB().Model(&model.Inbound{}).Where("id = ?", ib.Id).
+					Update("settings", tc.badJSON).Error; err != nil {
+					t.Fatal(err)
+				}
+
+				res, _, err := svc.BulkDelete(inboundSvc, []string{email}, true)
+				if !errors.Is(err, ErrBulkDeleteIncomplete) {
+					t.Fatalf("BulkDelete err = %v, want ErrBulkDeleteIncomplete", err)
+				}
+				if !strings.Contains(err.Error(), email) || !strings.Contains(err.Error(), tc.wantSub) {
+					t.Fatalf("err %q missing expected details (%s / %s)", err.Error(), email, tc.wantSub)
+				}
+				if res.Deleted != 0 || len(res.Skipped) != 1 || res.Skipped[0].Email != email {
+					t.Fatalf("BulkDelete result = %+v, want deleted=0 skipped=[%s]", res, email)
+				}
+				if _, getErr := svc.GetRecordByEmail(nil, email); getErr != nil {
+					t.Fatalf("client record disappeared unexpectedly: %v", getErr)
+				}
+				if isClientEmailTombstoned(email) {
+					t.Fatal("failed BulkDelete left tombstone behind")
+				}
+			})
+		}
+	})
+
+	t.Run("non-NotFound inbound load error fails closed while missing client and deleted inbound succeed safely", func(t *testing.T) {
+		setupBulkDB(t)
+		svc := &ClientService{}
+		inboundSvc := &InboundService{}
+		ib := mkInbound(t, 26111, model.VLESS, `{"clients":[]}`)
+		const email = "load-err-del@example"
+		if _, err := svc.Create(inboundSvc, &ClientCreatePayload{
+			Client:     model.Client{Email: email, SubID: "sub-load-err", Enable: true},
+			InboundIds: []int{ib.Id},
+		}); err != nil {
+			t.Fatal(err)
+		}
+
+		// Missing email alone is a safe no-op skip.
+		missingRes, _, missingErr := svc.BulkDelete(inboundSvc, []string{"absent@example"}, true)
+		if missingErr != nil || missingRes.Deleted != 0 || len(missingRes.Skipped) != 1 {
+			t.Fatalf("missing client BulkDelete = (%+v, %v), want nil error + skipped=1", missingRes, missingErr)
+		}
+
+		// Inject DB query error when GetInbound loads the inbound row.
+		db := database.GetDB()
+		const cbName = "test:fail-inbound-query"
+		if err := db.Callback().Query().After("gorm:query").Register(cbName, func(tx *gorm.DB) {
+			if tx.Statement != nil && tx.Statement.Table == "inbounds" {
+				tx.AddError(errors.New("injected inbound load failure"))
+			}
+		}); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = db.Callback().Query().Remove(cbName) })
+
+		res, _, err := svc.BulkDelete(inboundSvc, []string{email}, true)
+		if !errors.Is(err, ErrBulkDeleteIncomplete) {
+			t.Fatalf("BulkDelete on inbound load failure err = %v, want ErrBulkDeleteIncomplete", err)
+		}
+		if res.Deleted != 0 || len(res.Skipped) != 1 {
+			t.Fatalf("BulkDelete result = %+v, want deleted=0 skipped=1", res)
+		}
+		_ = db.Callback().Query().Remove(cbName)
+
+		// Delete the inbound row directly to simulate a concurrent delete leaving a stale link.
+		if err := db.Delete(&model.Inbound{}, ib.Id).Error; err != nil {
+			t.Fatal(err)
+		}
+		cleanRes, _, cleanErr := svc.BulkDelete(inboundSvc, []string{email}, true)
+		if cleanErr != nil || cleanRes.Deleted != 1 || len(cleanRes.Skipped) != 0 {
+			t.Fatalf("BulkDelete with deleted inbound = (%+v, %v), want deleted=1 nil err", cleanRes, cleanErr)
+		}
+		t.Cleanup(func() { withdrawClientTombstones(email) })
+	})
+}
+
+func TestImportClientsCompensationFailureSurfacesErrorAndRemainsRecoverable(t *testing.T) {
+	hour := time.Date(2026, 11, 20, 13, 0, 0, 0, time.UTC)
+
+	t.Run("compensation DB failure surfaces both rejection and rollback errors", func(t *testing.T) {
+		setupBulkDB(t)
+		ResetTrafficLedgerForTest()
+		t.Cleanup(ResetTrafficLedgerForTest)
+
+		svc := &ClientService{}
+		inboundSvc := &InboundService{}
+		ib := mkInbound(t, 26112, model.VLESS, `{"clients":[]}`)
+		const email = "comp-fail@example"
+
+		db := database.GetDB()
+		const cbName = "test:fail-rollback-inbound-update"
+		t.Cleanup(func() { _ = db.Callback().Update().Remove(cbName) })
+
+		testHookImportBeforeFinalTx = func() {
+			RecordTrafficDelta(hour, 0, email, 75, 125)
+			if err := db.Callback().Update().After("gorm:update").Register(cbName, func(tx *gorm.DB) {
+				if tx.Statement != nil && tx.Statement.Table == "inbounds" {
+					tx.AddError(errors.New("injected rollback delete failure"))
+				}
+			}); err != nil {
+				t.Errorf("register rollback failure callback: %v", err)
+			}
+		}
+		t.Cleanup(func() { testHookImportBeforeFinalTx = nil })
+
+		res, needRestart, err := svc.ImportClients(inboundSvc, []ClientCreatePayload{{
+			Client:     model.Client{Email: email, SubID: "sub-comp-fail", Enable: true, ID: "88888888-8888-8888-8888-888888888888"},
+			InboundIds: []int{ib.Id},
+			Traffic:    &ClientPortableTraffic{Up: 10, Down: 20},
+			Account:    &ClientAccountPortable{Name: "comp-acct", Enable: true},
+			LandingTag: "to-exit-a",
+		}})
+		if !errors.Is(err, ErrLandingTagReassignmentWithHistory) ||
+			!errors.Is(err, ErrImportRollbackFailed) ||
+			!errors.Is(err, ErrBulkDeleteIncomplete) {
+			t.Fatalf("ImportClients err = %v, want ErrLandingTagReassignmentWithHistory + ErrImportRollbackFailed + ErrBulkDeleteIncomplete", err)
+		}
+		if !strings.Contains(err.Error(), email) {
+			t.Fatalf("rollback error %q does not identify remaining email %q", err.Error(), email)
+		}
+		if !needRestart || res.Created != 1 {
+			t.Fatalf("ImportClients = (%+v, needRestart=%v), want Created=1 needRestart=true", res, needRestart)
+		}
+
+		// Fault removed -> operator/caller retry via BulkDelete cleanly recovers the state.
+		_ = db.Callback().Update().Remove(cbName)
+		delRes, _, delErr := svc.BulkDelete(inboundSvc, []string{email}, true)
+		if delErr != nil || delRes.Deleted != 1 {
+			t.Fatalf("recovery BulkDelete = (%+v, %v), want deleted=1 nil err", delRes, delErr)
+		}
+		t.Cleanup(func() { withdrawClientTombstones(email) })
+	})
+
+	t.Run("invalid inbound settings during rollback cannot silently leave attached client behind", func(t *testing.T) {
+		setupBulkDB(t)
+		ResetTrafficLedgerForTest()
+		t.Cleanup(ResetTrafficLedgerForTest)
+
+		svc := &ClientService{}
+		inboundSvc := &InboundService{}
+		ib := mkInbound(t, 26113, model.VLESS, `{"clients":[]}`)
+		const email = "comp-bad-settings@example"
+
+		testHookImportBeforeFinalTx = func() {
+			RecordTrafficDelta(hour, 0, email, 50, 60)
+			if err := database.GetDB().Model(&model.Inbound{}).Where("id = ?", ib.Id).
+				Update("settings", `{"clients":"corrupted"}`).Error; err != nil {
+				t.Errorf("corrupt inbound settings: %v", err)
+			}
+		}
+		t.Cleanup(func() { testHookImportBeforeFinalTx = nil })
+
+		res, needRestart, err := svc.ImportClients(inboundSvc, []ClientCreatePayload{{
+			Client:     model.Client{Email: email, SubID: "sub-comp-bad", Enable: true, ID: "99999999-9999-9999-9999-999999999999"},
+			InboundIds: []int{ib.Id},
+			LandingTag: "to-exit-a",
+		}})
+		if !errors.Is(err, ErrLandingTagReassignmentWithHistory) ||
+			!errors.Is(err, ErrImportRollbackFailed) ||
+			!errors.Is(err, ErrBulkDeleteIncomplete) {
+			t.Fatalf("ImportClients err = %v, want wrapped history + rollback + bulkdelete errors", err)
+		}
+		if !needRestart || res.Created != 1 {
+			t.Fatalf("ImportClients = (%+v, needRestart=%v), want Created=1 needRestart=true", res, needRestart)
+		}
+	})
+}
+
+func TestImportClientsConcurrentInboundDeleteDuringRejection(t *testing.T) {
+	hour := time.Date(2026, 11, 20, 14, 0, 0, 0, time.UTC)
+
+	t.Run("inbound deleted between attach and final history check leaves zero partial state", func(t *testing.T) {
+		setupBulkDB(t)
+		ResetTrafficLedgerForTest()
+		t.Cleanup(ResetTrafficLedgerForTest)
+
+		svc := &ClientService{}
+		inboundSvc := &InboundService{}
+		ib := mkInbound(t, 26114, model.VLESS, `{"clients":[]}`)
+		const email = "conc-del-before-tx@example"
+
+		testHookImportBeforeFinalTx = func() {
+			if _, err := inboundSvc.DelInbound(ib.Id); err != nil {
+				t.Errorf("DelInbound: %v", err)
+			}
+			RecordTrafficDelta(hour, 0, email, 40, 80)
+		}
+		t.Cleanup(func() { testHookImportBeforeFinalTx = nil })
+
+		res, _, err := svc.ImportClients(inboundSvc, []ClientCreatePayload{{
+			Client:     model.Client{Email: email, SubID: "sub-cdbt", Enable: true, ID: "12121212-1212-1212-1212-121212121212"},
+			InboundIds: []int{ib.Id},
+			Traffic:    &ClientPortableTraffic{Up: 1, Down: 2},
+			Account:    &ClientAccountPortable{Name: "cdbt-acct", Enable: true},
+			LandingTag: "to-exit-a",
+		}})
+		if !errors.Is(err, ErrLandingTagReassignmentWithHistory) {
+			t.Fatalf("ImportClients err = %v, want ErrLandingTagReassignmentWithHistory", err)
+		}
+		if errors.Is(err, ErrImportRollbackFailed) {
+			t.Fatalf("concurrent DelInbound caused rollback error: %v", err)
+		}
+		if res.Created != 0 {
+			t.Fatalf("ImportClients Created = %d, want 0", res.Created)
+		}
+		assertNoPartialImportState(t, inboundSvc, 0, []string{email}, []string{"cdbt-acct"})
+		var links int64
+		if err := database.GetDB().Model(&model.ClientInbound{}).Where("inbound_id = ?", ib.Id).Count(&links).Error; err != nil {
+			t.Fatal(err)
+		}
+		if links != 0 {
+			t.Fatalf("stale ClientInbound rows left after deleted inbound rollback: %d", links)
+		}
+	})
+
+	t.Run("inbound deleted mid-BulkDelete compensation still cleans record and stale links cleanly", func(t *testing.T) {
+		setupBulkDB(t)
+		ResetTrafficLedgerForTest()
+		t.Cleanup(ResetTrafficLedgerForTest)
+
+		svc := &ClientService{}
+		inboundSvc := &InboundService{}
+		ib := mkInbound(t, 26115, model.VLESS, `{"clients":[]}`)
+		const email = "conc-del-mid-rb@example"
+
+		testHookImportBeforeFinalTx = func() {
+			RecordTrafficDelta(hour, 0, email, 45, 85)
+		}
+		testHookBulkDeleteBeforeInboundFanout = func() {
+			if err := database.GetDB().Delete(&model.Inbound{}, ib.Id).Error; err != nil {
+				t.Errorf("delete inbound mid-BulkDelete: %v", err)
+			}
+		}
+		t.Cleanup(func() {
+			testHookImportBeforeFinalTx = nil
+			testHookBulkDeleteBeforeInboundFanout = nil
+		})
+
+		res, _, err := svc.ImportClients(inboundSvc, []ClientCreatePayload{{
+			Client:     model.Client{Email: email, SubID: "sub-cdmr", Enable: true, ID: "13131313-1313-1313-1313-131313131313"},
+			InboundIds: []int{ib.Id},
+			LandingTag: "to-exit-a",
+		}})
+		if !errors.Is(err, ErrLandingTagReassignmentWithHistory) {
+			t.Fatalf("ImportClients err = %v, want ErrLandingTagReassignmentWithHistory", err)
+		}
+		if errors.Is(err, ErrImportRollbackFailed) {
+			t.Fatalf("mid-BulkDelete inbound removal caused rollback error: %v", err)
+		}
+		if res.Created != 0 {
+			t.Fatalf("ImportClients Created = %d, want 0", res.Created)
+		}
+		assertNoPartialImportState(t, inboundSvc, 0, []string{email}, nil)
+		var links int64
+		if err := database.GetDB().Model(&model.ClientInbound{}).Where("inbound_id = ?", ib.Id).Count(&links).Error; err != nil {
+			t.Fatal(err)
+		}
+		if links != 0 {
+			t.Fatalf("stale ClientInbound rows left after mid-BulkDelete deleted inbound rollback: %d", links)
+		}
+	})
+}
+
+func TestImportClientsRejectAfterMultiInboundAttachLeavesNoHalfImport(t *testing.T) {
+	hour := time.Date(2026, 11, 20, 15, 0, 0, 0, time.UTC)
+	setupBulkDB(t)
+	ResetTrafficLedgerForTest()
+	t.Cleanup(ResetTrafficLedgerForTest)
+
+	svc := &ClientService{}
+	inboundSvc := &InboundService{}
+	ib1 := mkInbound(t, 26116, model.VLESS, `{"clients":[]}`)
+	ib2 := mkInbound(t, 26117, model.VLESS, `{"clients":[]}`)
+
+	const attachedEmail = "multi-attach-reject@example"
+	const orphanEmail = "multi-orphan-reject@example"
+
+	testHookImportBeforeFinalTx = func() {
+		RecordTrafficDelta(hour, 0, attachedEmail, 120, 240)
+	}
+	t.Cleanup(func() { testHookImportBeforeFinalTx = nil })
+
+	res, _, err := svc.ImportClients(inboundSvc, []ClientCreatePayload{
+		{
+			Client:     model.Client{Email: attachedEmail, SubID: "sub-multi-a", Enable: true, ID: "14141414-1414-1414-1414-141414141414"},
+			InboundIds: []int{ib1.Id, ib2.Id},
+			Traffic:    &ClientPortableTraffic{Up: 9, Down: 10},
+			Account:    &ClientAccountPortable{Name: "multi-acct", Enable: true},
+			LandingTag: "to-exit-a",
+		},
+		{
+			Client:     model.Client{Email: orphanEmail, SubID: "sub-multi-o", Enable: true, ID: "15151515-1515-1515-1515-151515151515"},
+			Traffic:    &ClientPortableTraffic{Up: 11, Down: 12},
+			Account:    &ClientAccountPortable{Name: "multi-acct", Enable: true},
+			LandingTag: "to-exit-b",
+		},
+	})
+	if !errors.Is(err, ErrLandingTagReassignmentWithHistory) {
+		t.Fatalf("ImportClients err = %v, want ErrLandingTagReassignmentWithHistory", err)
+	}
+	if res.Created != 0 {
+		t.Fatalf("ImportClients Created = %d, want 0", res.Created)
+	}
+	assertNoPartialImportState(t, inboundSvc, ib1.Id, []string{attachedEmail, orphanEmail}, []string{"multi-acct"})
+	assertNoPartialImportState(t, inboundSvc, ib2.Id, []string{attachedEmail, orphanEmail}, []string{"multi-acct"})
+	if isClientEmailTombstoned(attachedEmail) {
+		t.Fatal("rollback left attachedEmail tombstone active")
+	}
+	hasHist, hErr := clientHasTrafficHistory(database.GetDB(), attachedEmail)
+	if hErr != nil || !hasHist {
+		t.Fatalf("concurrent traffic history lost after multi-inbound rollback: hasHist=%v err=%v", hasHist, hErr)
+	}
 }

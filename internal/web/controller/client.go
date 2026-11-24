@@ -451,7 +451,8 @@ func (a *ClientController) bulkDelete(c *gin.Context) {
 		return
 	}
 	result, needRestart, err := a.clientService.BulkDelete(&a.inboundService, req.Emails, req.KeepTraffic)
-	if err != nil {
+	var partialErr *service.BulkDeletePartialError
+	if err != nil && !errors.As(err, &partialErr) {
 		jsonMsg(c, I18nWeb(c, "somethingWentWrong"), err)
 		return
 	}

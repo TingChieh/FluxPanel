@@ -258,8 +258,10 @@ func (s *ClientService) Create(inboundSvc *InboundService, payload *ClientCreate
 			client.Secret = existing.Secret
 		}
 	} else if portableAccountName(payload.Account) != "" || strings.TrimSpace(payload.LandingTag) != "" {
-		if err := validateClientAttributionRestore(database.GetDB(), client.Email, nil, portableAccountName(payload.Account), payload.LandingTag); err != nil {
-			return false, err
+		if txErr := runSerializedTx(func(tx *gorm.DB) error {
+			return validateClientAttributionRestore(tx, client.Email, nil, portableAccountName(payload.Account), payload.LandingTag)
+		}); txErr != nil {
+			return false, txErr
 		}
 	}
 

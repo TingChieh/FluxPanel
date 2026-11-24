@@ -2,6 +2,8 @@ package service
 
 import (
 	"errors"
+	"fmt"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -19,6 +21,39 @@ import (
 // lock or serialized DB transaction) so concurrent imports cannot interleave partial
 // attached creates with history checks.
 var portableImportMu sync.Mutex
+
+// ErrImportRollbackFailed indicates that rolling back attached clients after a rejected
+// portable import did not cleanly remove all newly created records.
+var ErrImportRollbackFailed = errors.New("import rollback incomplete")
+
+// ImportRollbackError reports which attached emails remain present after a failed
+// rollback attempt and wraps both ErrImportRollbackFailed and the underlying cause.
+type ImportRollbackError struct {
+	RemainingEmails []string
+	Cause           error
+}
+
+func (e *ImportRollbackError) Error() string {
+	if len(e.RemainingEmails) == 0 {
+		if e.Cause != nil {
+			return fmt.Sprintf("%s: %v", ErrImportRollbackFailed, e.Cause)
+		}
+		return ErrImportRollbackFailed.Error()
+	}
+	if e.Cause != nil {
+		return fmt.Sprintf("%s: remaining attached client(s) [%s] require cleanup/retry: %v",
+			ErrImportRollbackFailed, strings.Join(e.RemainingEmails, ", "), e.Cause)
+	}
+	return fmt.Sprintf("%s: remaining attached client(s) [%s] require cleanup/retry",
+		ErrImportRollbackFailed, strings.Join(e.RemainingEmails, ", "))
+}
+
+func (e *ImportRollbackError) Unwrap() []error {
+	if e.Cause == nil {
+		return []error{ErrImportRollbackFailed}
+	}
+	return []error{ErrImportRollbackFailed, e.Cause}
+}
 
 // testHookImportBeforeFinalTx is a test-only seam invoked between attached client
 // creation and the final atomic import transaction.
@@ -189,21 +224,38 @@ func (s *ClientService) ImportClients(inboundSvc *InboundService, items []Client
 
 	needRestart := false
 	attachedInsertedIdx := make([]int, 0, len(attached))
-	attachedInsertedEmails := make([]string, 0, len(attached))
+	rollbackEmails := make([]string, 0, len(attached))
+	rollbackSeen := make(map[string]struct{}, len(attached))
+	addRollbackEmail := func(email string) {
+		e := strings.TrimSpace(email)
+		if e == "" {
+			return
+		}
+		if _, exists := rollbackSeen[e]; exists {
+			return
+		}
+		rollbackSeen[e] = struct{}{}
+		rollbackEmails = append(rollbackEmails, e)
+	}
 	if len(attached) > 0 {
-		sub, subInserted, nr, err := s.bulkCreate(inboundSvc, attached)
+		sub, subInserted, subPartialInserted, nr, err := s.bulkCreate(inboundSvc, attached)
 		needRestart = needRestart || nr
 		for _, j := range subInserted {
 			origIdx := attachedSrc[j]
 			attachedInsertedIdx = append(attachedInsertedIdx, origIdx)
-			if e := strings.TrimSpace(items[origIdx].Client.Email); e != "" {
-				attachedInsertedEmails = append(attachedInsertedEmails, e)
-			}
+			addRollbackEmail(items[origIdx].Client.Email)
+		}
+		for _, j := range subPartialInserted {
+			origIdx := attachedSrc[j]
+			addRollbackEmail(items[origIdx].Client.Email)
 		}
 		if err != nil {
-			if len(attachedInsertedEmails) > 0 {
-				rbRestart, _ := rollbackImportedAttachedClients(s, inboundSvc, attachedInsertedEmails, preExistingTrafficEmails)
+			if len(rollbackEmails) > 0 {
+				rbRestart, remaining, rbErr := rollbackImportedAttachedClients(s, inboundSvc, rollbackEmails, preExistingTrafficEmails)
 				needRestart = needRestart || rbRestart
+				if rbErr != nil {
+					return BulkCreateResult{Created: len(remaining)}, true, fmt.Errorf("%w; %w", err, rbErr)
+				}
 			}
 			return BulkCreateResult{}, needRestart, err
 		}
@@ -323,9 +375,12 @@ func (s *ClientService) ImportClients(inboundSvc *InboundService, items []Client
 
 		return applyPortableAccountsTx(tx, items, allInserted)
 	}); txErr != nil {
-		if len(attachedInsertedEmails) > 0 {
-			rbRestart, _ := rollbackImportedAttachedClients(s, inboundSvc, attachedInsertedEmails, preExistingTrafficEmails)
+		if len(rollbackEmails) > 0 {
+			rbRestart, remaining, rbErr := rollbackImportedAttachedClients(s, inboundSvc, rollbackEmails, preExistingTrafficEmails)
 			needRestart = needRestart || rbRestart
+			if rbErr != nil {
+				return BulkCreateResult{Created: len(remaining)}, true, fmt.Errorf("%w; %w", txErr, rbErr)
+			}
 		}
 		return BulkCreateResult{}, needRestart, txErr
 	}
@@ -412,31 +467,80 @@ func preflightPortableImportTx(tx *gorm.DB, items, attached, orphans []ClientCre
 	return preExistingTraffic, nil
 }
 
-func rollbackImportedAttachedClients(s *ClientService, inboundSvc *InboundService, emails []string, preExistingTraffic map[string]struct{}) (bool, error) {
-	if len(emails) == 0 {
-		return false, nil
+func rollbackImportedAttachedClients(s *ClientService, inboundSvc *InboundService, emails []string, preExistingTraffic map[string]struct{}) (bool, []string, error) {
+	cleanEmails := trimmedUniqueEmails(emails)
+	if len(cleanEmails) == 0 {
+		return false, nil, nil
 	}
-	_, needRestart, err := s.BulkDelete(inboundSvc, emails, true)
-	cleanZeroTraffic := make([]string, 0, len(emails))
-	for _, e := range emails {
-		if _, existed := preExistingTraffic[e]; !existed {
-			cleanZeroTraffic = append(cleanZeroTraffic, e)
+	res, needRestart, delErr := s.BulkDelete(inboundSvc, cleanEmails, true)
+
+	var remaining []string
+	var removedEmails []string
+	txErr := runSerializedTx(func(tx *gorm.DB) error {
+		remainingSet := make(map[string]struct{}, len(cleanEmails))
+		for _, batch := range chunkStrings(cleanEmails, sqlInChunk) {
+			var found []string
+			if e := tx.Model(&model.ClientRecord{}).Where("email IN ?", batch).Pluck("email", &found).Error; e != nil {
+				return e
+			}
+			for _, f := range found {
+				remainingSet[f] = struct{}{}
+			}
 		}
+		remaining = remaining[:0]
+		removedEmails = removedEmails[:0]
+		for _, email := range cleanEmails {
+			if _, stillPresent := remainingSet[email]; stillPresent {
+				remaining = append(remaining, email)
+			} else {
+				removedEmails = append(removedEmails, email)
+			}
+		}
+		cleanZeroTraffic := make([]string, 0, len(removedEmails))
+		for _, email := range removedEmails {
+			if _, existed := preExistingTraffic[email]; !existed {
+				cleanZeroTraffic = append(cleanZeroTraffic, email)
+			}
+		}
+		for _, batch := range chunkStrings(cleanZeroTraffic, sqlInChunk) {
+			if e := tx.Where("email IN ? AND up = 0 AND down = 0", batch).Delete(&xray.ClientTraffic{}).Error; e != nil {
+				return e
+			}
+		}
+		return nil
+	})
+	if txErr != nil {
+		// Query/cleanup failed so we cannot prove any email was safely removed.
+		remaining = append([]string(nil), cleanEmails...)
+		removedEmails = nil
 	}
-	if len(cleanZeroTraffic) > 0 {
-		if txErr := runSerializedTx(func(tx *gorm.DB) error {
-			for _, batch := range chunkStrings(cleanZeroTraffic, sqlInChunk) {
-				if e := tx.Where("email IN ? AND up = 0 AND down = 0", batch).Delete(&xray.ClientTraffic{}).Error; e != nil {
-					return e
+	if len(removedEmails) > 0 {
+		withdrawClientTombstones(removedEmails...)
+	}
+	if delErr != nil || txErr != nil || len(remaining) > 0 {
+		sort.Strings(remaining)
+		cause := errors.Join(delErr, txErr)
+		if cause == nil && len(remaining) > 0 {
+			skipReasons := make(map[string]string, len(res.Skipped))
+			for _, rep := range res.Skipped {
+				skipReasons[rep.Email] = rep.Reason
+			}
+			details := make([]string, 0, len(remaining))
+			for _, email := range remaining {
+				if r := skipReasons[email]; r != "" {
+					details = append(details, fmt.Sprintf("%s: %s", email, r))
+				} else {
+					details = append(details, email)
 				}
 			}
-			return nil
-		}); txErr != nil && err == nil {
-			err = txErr
+			cause = fmt.Errorf("attached client record(s) still present after rollback: %s", strings.Join(details, "; "))
+		}
+		return needRestart || len(remaining) > 0, remaining, &ImportRollbackError{
+			RemainingEmails: remaining,
+			Cause:           cause,
 		}
 	}
-	withdrawClientTombstones(emails...)
-	return needRestart, err
+	return needRestart, nil, nil
 }
 
 func applyPortableAccountsTx(tx *gorm.DB, items []ClientCreatePayload, inserted []int) error {

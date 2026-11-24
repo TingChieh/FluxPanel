@@ -3,12 +3,15 @@ package controller
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
 
 	"github.com/gin-gonic/gin"
+	"gorm.io/gorm"
 
 	"github.com/TingChieh/FluxPanel/internal/database"
 	"github.com/TingChieh/FluxPanel/internal/database/dbtest"
@@ -183,5 +186,76 @@ func TestDetachHandlerFlagsRestartOnPartialApply(t *testing.T) {
 	assertPartialApply(t, w)
 	if !a.xrayService.IsNeedRestartAndSetFalse() {
 		t.Fatal("a partly-applied client detach left Xray unflagged for restart")
+	}
+}
+
+func TestBulkDeleteHandlerPreservesPartialPayloadAndImportRollbackFailure(t *testing.T) {
+	const email = "bulk-partial@example.com"
+	_, _ = seedPartlyApplyingClient(t, email, 43350)
+
+	a := &ClientController{}
+	a.xrayService.IsNeedRestartAndSetFalse()
+	c, w := postCtx(t, "", bulkDeleteRequest{Emails: []string{email}, KeepTraffic: true})
+	a.bulkDelete(c)
+
+	var resp struct {
+		Success bool                     `json:"success"`
+		Obj     service.BulkDeleteResult `json:"obj"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("decode bulkDelete response %q: %v", w.Body.String(), err)
+	}
+	if !resp.Success || resp.Obj.Deleted != 0 || len(resp.Obj.Skipped) != 1 || resp.Obj.Skipped[0].Email != email {
+		t.Fatalf("bulkDelete partial response = %+v, want success=true deleted=0 skipped=[%s]", resp, email)
+	}
+
+	// Import whose rollback fails must fail HTTP request (never silent success) and flag restart.
+	db := database.GetDB()
+	ib := &model.Inbound{
+		UserId: 1, Enable: true, Port: 43355, Tag: "in-import-rb-fail",
+		Protocol: model.VLESS, Settings: `{"clients": []}`,
+		StreamSettings: `{"network":"tcp","security":"none"}`,
+	}
+	if err := db.Create(ib).Error; err != nil {
+		t.Fatal(err)
+	}
+	const impEmail = "import-rb-fail@example.com"
+	const cbName = "ctrl-test:fail-import-rollback"
+	var failRollback atomic.Bool
+	if err := db.Callback().Create().After("gorm:create").Register(cbName, func(tx *gorm.DB) {
+		if tx.Statement != nil && tx.Statement.Table == "client_accounts" {
+			failRollback.Store(true)
+			tx.AddError(errors.New("injected account bind failure"))
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Callback().Create().Remove(cbName) })
+
+	const updateCbName = "ctrl-test:fail-import-rollback-del"
+	if err := db.Callback().Update().After("gorm:update").Register(updateCbName, func(tx *gorm.DB) {
+		if failRollback.Load() && tx.Statement != nil && tx.Statement.Table == "inbounds" {
+			tx.AddError(errors.New("injected rollback inbound update error"))
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Callback().Update().Remove(updateCbName) })
+
+	data, err := json.Marshal([]service.ClientCreatePayload{{
+		Client:     model.Client{Email: impEmail, SubID: "sub-imp-rbf", Enable: true},
+		InboundIds: []int{ib.Id},
+		Account:    &service.ClientAccountPortable{Name: "acct-rbf", Enable: true},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.xrayService.IsNeedRestartAndSetFalse()
+	ic, iw := postCtx(t, "", importClientsRequest{Data: string(data)})
+	a.importClients(ic)
+
+	assertPartialApply(t, iw)
+	if !a.xrayService.IsNeedRestartAndSetFalse() {
+		t.Fatal("failed import rollback left Xray restart unflagged")
 	}
 }
