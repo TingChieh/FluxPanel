@@ -6,6 +6,7 @@ import (
 	"math"
 	"reflect"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -585,6 +586,189 @@ func TestTrafficLandings_RejectsReassigningLegacyChildWithHistoryToConcreteLandi
 	}
 	if !res.HasUnattributedHistory || res.Items[0].LegacyTotal != 100 || len(res.Landings) != 0 {
 		t.Fatalf("historical traffic was reclassified: %+v", res)
+	}
+}
+
+func TestTrafficLandings_ProtectsConcreteLandingToLegacyAndClearUnbindTransitions(t *testing.T) {
+	db := initTrafficLedgerTestDB(t)
+	ResetLiveSpeedsForTest()
+	t.Cleanup(ResetLiveSpeedsForTest)
+	setPanelTimeLocationForTest(t, "UTC")
+
+	now := time.Date(2026, 11, 20, 12, 0, 0, 0, time.UTC)
+	h := now.Truncate(time.Hour).Unix()
+	acc := model.ClientAccount{Name: "alice", Enable: true}
+	if err := db.Create(&acc).Error; err != nil {
+		t.Fatalf("seed account: %v", err)
+	}
+	if err := db.Create(&[]model.ClientRecord{
+		{Email: "alice__exit-a", UUID: "u1", SubID: "s1", Enable: true, AccountID: &acc.Id, LandingTag: "to-exit-a"},
+		{Email: "alice__exit-zero", UUID: "u2", SubID: "s2", Enable: true, AccountID: &acc.Id, LandingTag: "to-exit-b"},
+		{Email: "alice", UUID: "u0", SubID: "s0", Enable: true, AccountID: &acc.Id, LandingTag: "legacy"},
+	}).Error; err != nil {
+		t.Fatalf("seed clients: %v", err)
+	}
+	if err := db.Create(&[]model.TrafficHourly{
+		{HourBucket: h, NodeId: 0, Email: "alice__exit-a", Up: 40, Down: 60},
+		{HourBucket: h, NodeId: 0, Email: "alice", Up: 10, Down: 20},
+	}).Error; err != nil {
+		t.Fatalf("seed hourly: %v", err)
+	}
+
+	accSvc := &AccountService{}
+
+	// 1) Concrete landing with history -> legacy / empty via BindClients must be rejected.
+	for _, targetTag := range []string{"legacy", ""} {
+		_, _, err := accSvc.BindClients(nil, nil, acc.Id, ClientAccountBindRequest{
+			Emails:         []string{"alice__exit-a"},
+			LandingByEmail: map[string]string{" alice__exit-a ": targetTag},
+		})
+		if !errors.Is(err, ErrLandingTagReassignmentWithHistory) {
+			t.Fatalf("BindClients(to-exit-a -> %q) err = %v, want ErrLandingTagReassignmentWithHistory", targetTag, err)
+		}
+	}
+	if _, _, err := accSvc.BindClients(nil, nil, acc.Id, ClientAccountBindRequest{
+		Emails:     []string{"alice__exit-a"},
+		LandingTag: "legacy",
+	}); !errors.Is(err, ErrLandingTagReassignmentWithHistory) {
+		t.Fatalf("BindClients(default LandingTag=legacy) err = %v, want ErrLandingTagReassignmentWithHistory", err)
+	}
+
+	// 2) UnbindClients with ClearLandingTag=true on concrete landing with history must be rejected.
+	if _, err := accSvc.UnbindClients(acc.Id, ClientAccountUnbindRequest{
+		Emails:          []string{"alice__exit-a"},
+		ClearLandingTag: true,
+	}); !errors.Is(err, ErrLandingTagReassignmentWithHistory) {
+		t.Fatalf("UnbindClients(ClearLandingTag=true on exit-a with history) err = %v, want ErrLandingTagReassignmentWithHistory", err)
+	}
+
+	// Verify exact attribution remained intact after rejected mutations.
+	svc := TrafficAnalyticsService{nowFn: func() time.Time { return now }}
+	res, err := svc.GetLandingsPage("day", "2026-11-20", "", "traffic", false, 1, 25)
+	if err != nil {
+		t.Fatalf("GetLandingsPage: %v", err)
+	}
+	if c := res.Items[0].ByLanding["to-exit-a"]; !c.Assigned || c.Total != 100 {
+		t.Fatalf("exit-a attribution lost: %+v", c)
+	}
+	if res.Items[0].LegacyTotal != 30 {
+		t.Fatalf("legacyTotal = %d, want 30 (exit-a must not leak into legacy)", res.Items[0].LegacyTotal)
+	}
+
+	// 3) Permitted unbind paths:
+	// (a) Unbind concrete child with ClearLandingTag=false preserves landing_tag, and re-bind restores attribution.
+	affected, err := accSvc.UnbindClients(acc.Id, ClientAccountUnbindRequest{
+		Emails:          []string{"alice__exit-a"},
+		ClearLandingTag: false,
+	})
+	if err != nil || affected != 1 {
+		t.Fatalf("UnbindClients(ClearLandingTag=false) = (%d, %v), want (1, nil)", affected, err)
+	}
+	var recAfterUnbind model.ClientRecord
+	if err := db.Where("email = ?", "alice__exit-a").First(&recAfterUnbind).Error; err != nil {
+		t.Fatal(err)
+	}
+	if recAfterUnbind.AccountID != nil || recAfterUnbind.LandingTag != "to-exit-a" {
+		t.Fatalf("after unbind(keep tag) = accountId:%v landingTag:%q, want nil / to-exit-a", recAfterUnbind.AccountID, recAfterUnbind.LandingTag)
+	}
+	if _, _, err := accSvc.BindClients(nil, nil, acc.Id, ClientAccountBindRequest{
+		Emails: []string{"alice__exit-a"},
+	}); err != nil {
+		t.Fatalf("re-bind alice__exit-a preserving tag failed: %v", err)
+	}
+	resAfterRebind, err := svc.GetLandingsPage("day", "2026-11-20", "", "traffic", false, 1, 25)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c := resAfterRebind.Items[0].ByLanding["to-exit-a"]; !c.Assigned || c.Total != 100 {
+		t.Fatalf("re-bound exit-a = %+v, want assigned=true total=100", c)
+	}
+
+	// (b) Unbind zero-traffic concrete child with ClearLandingTag=true is allowed.
+	if affected, err := accSvc.UnbindClients(acc.Id, ClientAccountUnbindRequest{
+		Emails:          []string{"alice__exit-zero"},
+		ClearLandingTag: true,
+	}); err != nil || affected != 1 {
+		t.Fatalf("UnbindClients(ClearLandingTag=true on zero-traffic child) = (%d, %v), want (1, nil)", affected, err)
+	}
+	var zeroRec model.ClientRecord
+	if err := db.Where("email = ?", "alice__exit-zero").First(&zeroRec).Error; err != nil {
+		t.Fatal(err)
+	}
+	if zeroRec.AccountID != nil || zeroRec.LandingTag != "" {
+		t.Fatalf("zero-traffic child after clear unbind = accountId:%v landingTag:%q, want nil / empty", zeroRec.AccountID, zeroRec.LandingTag)
+	}
+
+	// (c) Unbind legacy child with history and ClearLandingTag=true stays in legacy bucket, so allowed.
+	if affected, err := accSvc.UnbindClients(acc.Id, ClientAccountUnbindRequest{
+		Emails:          []string{"alice"},
+		ClearLandingTag: true,
+	}); err != nil || affected != 1 {
+		t.Fatalf("UnbindClients(ClearLandingTag=true on legacy child) = (%d, %v), want (1, nil)", affected, err)
+	}
+}
+
+func TestTrafficLandings_ConcurrentFlushAndLandingReassignStayConsistent(t *testing.T) {
+	db := initTrafficLedgerTestDB(t)
+	ResetLiveSpeedsForTest()
+	t.Cleanup(ResetLiveSpeedsForTest)
+	StartTrafficWriter()
+	t.Cleanup(StopTrafficWriter)
+	setPanelTimeLocationForTest(t, "UTC")
+
+	now := time.Date(2026, 11, 20, 12, 0, 0, 0, time.UTC)
+	acc := model.ClientAccount{Name: "alice", Enable: true}
+	if err := db.Create(&acc).Error; err != nil {
+		t.Fatalf("seed account: %v", err)
+	}
+	if err := db.Create(&model.ClientRecord{
+		Email: "alice__exit-a", UUID: "u1", SubID: "s1", Enable: true, AccountID: &acc.Id, LandingTag: "to-exit-a",
+	}).Error; err != nil {
+		t.Fatalf("seed client: %v", err)
+	}
+
+	accSvc := &AccountService{}
+	for round := range 5 {
+		// Seed unflushed in-memory delta and race FlushTrafficLedger against landing reassignment attempts.
+		RecordTrafficDelta(now.Add(time.Duration(round)*time.Hour), 0, "alice__exit-a", 50, 50)
+
+		var wg sync.WaitGroup
+		var bindErrs [4]error
+		wg.Add(5)
+		go func() {
+			defer wg.Done()
+			_ = FlushTrafficLedger()
+		}()
+		for i := range 4 {
+			go func(idx int) {
+				defer wg.Done()
+				if idx%2 == 0 {
+					_, _, bindErrs[idx] = accSvc.BindClients(nil, nil, acc.Id, ClientAccountBindRequest{
+						Emails:         []string{"alice__exit-a"},
+						LandingByEmail: map[string]string{"alice__exit-a": "legacy"},
+					})
+				} else {
+					_, bindErrs[idx] = accSvc.UnbindClients(acc.Id, ClientAccountUnbindRequest{
+						Emails:          []string{"alice__exit-a"},
+						ClearLandingTag: true,
+					})
+				}
+			}(i)
+		}
+		wg.Wait()
+
+		for i, err := range bindErrs {
+			if !errors.Is(err, ErrLandingTagReassignmentWithHistory) {
+				t.Fatalf("round %d concurrent op %d err = %v, want ErrLandingTagReassignmentWithHistory", round, i, err)
+			}
+		}
+	}
+	var rec model.ClientRecord
+	if err := db.Where("email = ?", "alice__exit-a").First(&rec).Error; err != nil {
+		t.Fatal(err)
+	}
+	if rec.AccountID == nil || *rec.AccountID != acc.Id || rec.LandingTag != "to-exit-a" {
+		t.Fatalf("record mutated under concurrency: accountId=%v landingTag=%q", rec.AccountID, rec.LandingTag)
 	}
 }
 

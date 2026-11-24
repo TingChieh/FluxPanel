@@ -101,50 +101,61 @@ type ClientAccountPortable struct {
 }
 
 // ErrLandingTagReassignmentWithHistory rejects moving an email with existing traffic
-// history onto a different concrete landing tag to prevent retroactive attribution.
+// history across landing buckets (including concrete <-> legacy) to prevent retroactive attribution.
 var ErrLandingTagReassignmentWithHistory = errors.New("cannot reassign landingTag for client with existing traffic history")
+
+func landingTagBucketEqual(a, b string) bool {
+	if isLegacyLandingTag(a) && isLegacyLandingTag(b) {
+		return true
+	}
+	return strings.EqualFold(strings.TrimSpace(a), strings.TrimSpace(b))
+}
 
 func clientHasTrafficHistory(db *gorm.DB, email string) (bool, error) {
 	email = strings.TrimSpace(email)
 	if email == "" {
 		return false, nil
 	}
-	for k, d := range SnapshotPendingTraffic() {
-		if strings.EqualFold(k.Email, email) && (d.Up > 0 || d.Down > 0) {
-			return true, nil
+	hasHist := false
+	err := WithTrafficLedgerReadLock(func() error {
+		for k, d := range SnapshotPendingTraffic() {
+			if strings.EqualFold(k.Email, email) && (d.Up > 0 || d.Down > 0) {
+				hasHist = true
+				return nil
+			}
 		}
-	}
-	var count int64
-	if err := db.Model(&model.TrafficHourly{}).
-		Where("LOWER(email) = LOWER(?) AND (up > 0 OR down > 0)", email).
-		Limit(1).Count(&count).Error; err != nil {
-		return false, err
-	}
-	if count > 0 {
-		return true, nil
-	}
-	if err := db.Model(&model.TrafficDaily{}).
-		Where("LOWER(email) = LOWER(?) AND (up > 0 OR down > 0)", email).
-		Limit(1).Count(&count).Error; err != nil {
-		return false, err
-	}
-	if count > 0 {
-		return true, nil
-	}
-	if err := db.Model(&xray.ClientTraffic{}).
-		Where("LOWER(email) = LOWER(?) AND (up > 0 OR down > 0)", email).
-		Limit(1).Count(&count).Error; err != nil {
-		return false, err
-	}
-	return count > 0, nil
+		var count int64
+		if err := db.Model(&model.TrafficHourly{}).
+			Where("LOWER(email) = LOWER(?) AND (up > 0 OR down > 0)", email).
+			Limit(1).Count(&count).Error; err != nil {
+			return err
+		}
+		if count > 0 {
+			hasHist = true
+			return nil
+		}
+		if err := db.Model(&model.TrafficDaily{}).
+			Where("LOWER(email) = LOWER(?) AND (up > 0 OR down > 0)", email).
+			Limit(1).Count(&count).Error; err != nil {
+			return err
+		}
+		if count > 0 {
+			hasHist = true
+			return nil
+		}
+		if err := db.Model(&xray.ClientTraffic{}).
+			Where("LOWER(email) = LOWER(?) AND (up > 0 OR down > 0)", email).
+			Limit(1).Count(&count).Error; err != nil {
+			return err
+		}
+		hasHist = count > 0
+		return nil
+	})
+	return hasHist, err
 }
 
 func validateLandingTagTransition(db *gorm.DB, email, prevTag, nextTag string) error {
-	nextTag = strings.TrimSpace(nextTag)
-	if isLegacyLandingTag(nextTag) {
-		return nil
-	}
-	if strings.EqualFold(strings.TrimSpace(prevTag), nextTag) {
+	if landingTagBucketEqual(prevTag, nextTag) {
 		return nil
 	}
 	hasHist, err := clientHasTrafficHistory(db, email)
@@ -543,9 +554,11 @@ func (s *AccountService) BindClients(inboundSvc *InboundService, clientSvc *Clie
 		return 0, false, common.NewError("invalid account id")
 	}
 	emails := trimmedUniqueEmails(req.Emails)
-	for e := range req.LandingByEmail {
+	landingByEmail := make(map[string]string, len(req.LandingByEmail))
+	for e, tag := range req.LandingByEmail {
 		trimmed := strings.TrimSpace(e)
 		if trimmed != "" {
+			landingByEmail[trimmed] = strings.TrimSpace(tag)
 			emails = trimmedUniqueEmails(append(emails, trimmed))
 		}
 	}
@@ -553,66 +566,68 @@ func (s *AccountService) BindClients(inboundSvc *InboundService, clientSvc *Clie
 		return 0, false, common.NewError("at least one client email is required")
 	}
 
-	db := database.GetDB()
-	var acc model.ClientAccount
-	if err := db.First(&acc, accountID).Error; err != nil {
-		return 0, false, err
-	}
-
-	var records []model.ClientRecord
-	for _, batch := range chunkStrings(emails, sqlInChunk) {
-		var page []model.ClientRecord
-		if err := db.Where("email IN ?", batch).Find(&page).Error; err != nil {
-			return 0, false, err
-		}
-		records = append(records, page...)
-	}
-	if len(records) != len(emails) {
-		found := make(map[string]struct{}, len(records))
-		for _, r := range records {
-			found[r.Email] = struct{}{}
-		}
-		for _, e := range emails {
-			if _, ok := found[e]; !ok {
-				return 0, false, common.NewError("client not found:", e)
-			}
-		}
-	}
-	for _, r := range records {
-		if r.AccountID != nil && *r.AccountID != accountID {
-			return 0, false, common.NewError("client already bound to another account:", r.Email)
-		}
-	}
-
 	defaultLanding := strings.TrimSpace(req.LandingTag)
-	for _, r := range records {
-		nextLanding := ""
-		hasExplicit := false
-		if specific, ok := req.LandingByEmail[r.Email]; ok {
-			nextLanding = strings.TrimSpace(specific)
-			hasExplicit = true
-		} else if defaultLanding != "" {
-			nextLanding = defaultLanding
-			hasExplicit = true
-		}
-		if hasExplicit {
-			if err := validateLandingTagTransition(db, r.Email, r.LandingTag, nextLanding); err != nil {
-				return 0, false, err
-			}
-		}
-	}
-
 	now := time.Now().UnixMilli()
 	affected := 0
 	var enabledToDisable []string
-	if err := db.Transaction(func(tx *gorm.DB) error {
+
+	if err := runSerializedTx(func(tx *gorm.DB) error {
+		var acc model.ClientAccount
+		if err := tx.First(&acc, accountID).Error; err != nil {
+			return err
+		}
+
+		var records []model.ClientRecord
+		for _, batch := range chunkStrings(emails, sqlInChunk) {
+			var page []model.ClientRecord
+			if err := tx.Where("email IN ?", batch).Find(&page).Error; err != nil {
+				return err
+			}
+			records = append(records, page...)
+		}
+		if len(records) != len(emails) {
+			found := make(map[string]struct{}, len(records))
+			for _, r := range records {
+				found[r.Email] = struct{}{}
+			}
+			for _, e := range emails {
+				if _, ok := found[e]; !ok {
+					return common.NewError("client not found:", e)
+				}
+			}
+		}
+		for _, r := range records {
+			if r.AccountID != nil && *r.AccountID != accountID {
+				return common.NewError("client already bound to another account:", r.Email)
+			}
+		}
+
+		for _, r := range records {
+			nextLanding := ""
+			hasExplicit := false
+			if specific, ok := landingByEmail[r.Email]; ok {
+				nextLanding = specific
+				hasExplicit = true
+			} else if defaultLanding != "" {
+				nextLanding = defaultLanding
+				hasExplicit = true
+			}
+			if hasExplicit {
+				if err := validateLandingTagTransition(tx, r.Email, r.LandingTag, nextLanding); err != nil {
+					return err
+				}
+			}
+		}
+
+		txAffected := 0
+		var txEnabledToDisable []string
 		for _, r := range records {
 			updates := map[string]any{
 				"account_id": accountID,
 				"updated_at": now,
 			}
-			if specific, ok := req.LandingByEmail[r.Email]; ok {
-				updates["landing_tag"] = strings.TrimSpace(specific)
+			if specific, ok := landingByEmail[r.Email]; ok {
+				updates["landing_tag"] = specific
 			} else if defaultLanding != "" {
 				updates["landing_tag"] = defaultLanding
 			}
@@ -620,11 +635,13 @@ func (s *AccountService) BindClients(inboundSvc *InboundService, clientSvc *Clie
 			if res.Error != nil {
 				return res.Error
 			}
-			affected += int(res.RowsAffected)
+			txAffected += int(res.RowsAffected)
 			if !acc.Enable && r.Enable {
-				enabledToDisable = append(enabledToDisable, r.Email)
+				txEnabledToDisable = append(txEnabledToDisable, r.Email)
 			}
 		}
+		affected = txAffected
+		enabledToDisable = txEnabledToDisable
 		return nil
 	}); err != nil {
 		return 0, false, err
@@ -636,7 +653,7 @@ func (s *AccountService) BindClients(inboundSvc *InboundService, clientSvc *Clie
 			return affected, nr, err
 		}
 		needRestart = nr
-		if err := markAccountChildrenAutoDisabled(db, accountID, enabledToDisable); err != nil {
+		if err := markAccountChildrenAutoDisabled(database.GetDB(), accountID, enabledToDisable); err != nil {
 			return affected, needRestart, err
 		}
 	}
@@ -663,29 +680,51 @@ func (s *AccountService) UnbindClients(accountID int, req ClientAccountUnbindReq
 		return 0, common.NewError("at least one client email is required")
 	}
 
-	db := database.GetDB()
-	var acc model.ClientAccount
-	if err := db.First(&acc, accountID).Error; err != nil {
-		return 0, err
-	}
-
-	updates := map[string]any{
-		"account_id":    nil,
-		"auto_disabled": false,
-		"updated_at":    time.Now().UnixMilli(),
-	}
-	if req.ClearLandingTag {
-		updates["landing_tag"] = ""
-	}
 	var affected int64
-	for _, batch := range chunkStrings(emails, sqlInChunk) {
-		res := db.Model(&model.ClientRecord{}).
-			Where("account_id = ? AND email IN ?", accountID, batch).
-			Updates(updates)
-		if res.Error != nil {
-			return int(affected), res.Error
+	if err := runSerializedTx(func(tx *gorm.DB) error {
+		var acc model.ClientAccount
+		if err := tx.First(&acc, accountID).Error; err != nil {
+			return err
 		}
-		affected += res.RowsAffected
+
+		if req.ClearLandingTag {
+			var records []model.ClientRecord
+			for _, batch := range chunkStrings(emails, sqlInChunk) {
+				var page []model.ClientRecord
+				if err := tx.Where("account_id = ? AND email IN ?", accountID, batch).Find(&page).Error; err != nil {
+					return err
+				}
+				records = append(records, page...)
+			}
+			for _, r := range records {
+				if err := validateLandingTagTransition(tx, r.Email, r.LandingTag, ""); err != nil {
+					return err
+				}
+			}
+		}
+
+		updates := map[string]any{
+			"account_id":    nil,
+			"auto_disabled": false,
+			"updated_at":    time.Now().UnixMilli(),
+		}
+		if req.ClearLandingTag {
+			updates["landing_tag"] = ""
+		}
+		var txAffected int64
+		for _, batch := range chunkStrings(emails, sqlInChunk) {
+			res := tx.Model(&model.ClientRecord{}).
+				Where("account_id = ? AND email IN ?", accountID, batch).
+				Updates(updates)
+			if res.Error != nil {
+				return res.Error
+			}
+			txAffected += res.RowsAffected
+		}
+		affected = txAffected
+		return nil
+	}); err != nil {
+		return 0, err
 	}
 	return int(affected), nil
 }

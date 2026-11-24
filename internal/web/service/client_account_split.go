@@ -264,6 +264,11 @@ func (s *AccountService) SplitInboundClient(
 			return nil, err
 		}
 	}
+	if req.BindSourceAsLegacy && accountID != nil && sourceRec.AccountID == nil {
+		if err := validateLandingTagTransition(db, sourceRec.Email, sourceRec.LandingTag, "legacy"); err != nil {
+			return nil, err
+		}
+	}
 
 	now := time.Now().UnixMilli()
 	targetMap := maps.Clone(sourceMap)
@@ -341,7 +346,16 @@ func (s *AccountService) SplitInboundClient(
 
 		var targetID int
 		if targetExists {
-			targetID = existingTarget.Id
+			var curTarget model.ClientRecord
+			if err := tx.First(&curTarget, existingTarget.Id).Error; err != nil {
+				return err
+			}
+			if landingTag != "" {
+				if err := validateLandingTagTransition(tx, curTarget.Email, curTarget.LandingTag, landingTag); err != nil {
+					return err
+				}
+			}
+			targetID = curTarget.Id
 			recUpdates := map[string]any{"updated_at": now}
 			if accountID != nil {
 				recUpdates["account_id"] = *accountID
@@ -349,10 +363,10 @@ func (s *AccountService) SplitInboundClient(
 			if landingTag != "" {
 				recUpdates["landing_tag"] = landingTag
 			}
-			if ib.Protocol == model.Shadowsocks && existingTarget.Password == "" {
+			if ib.Protocol == model.Shadowsocks && curTarget.Password == "" {
 				recUpdates["password"] = targetClient.Password
 			}
-			if ib.Protocol == model.VLESS && existingTarget.UUID == "" {
+			if ib.Protocol == model.VLESS && curTarget.UUID == "" {
 				recUpdates["uuid"] = targetClient.ID
 			}
 			if err := tx.Model(&model.ClientRecord{}).Where("id = ?", targetID).Updates(recUpdates).Error; err != nil {
@@ -387,6 +401,13 @@ func (s *AccountService) SplitInboundClient(
 			return err
 		}
 		if req.BindSourceAsLegacy && accountID != nil && sourceRec.AccountID == nil {
+			var curSource model.ClientRecord
+			if err := tx.First(&curSource, sourceRec.Id).Error; err != nil {
+				return err
+			}
+			if err := validateLandingTagTransition(tx, curSource.Email, curSource.LandingTag, "legacy"); err != nil {
+				return err
+			}
 			if err := tx.Model(&model.ClientRecord{}).Where("id = ?", sourceRec.Id).Updates(map[string]any{
 				"account_id":  *accountID,
 				"landing_tag": "legacy",
