@@ -1618,52 +1618,63 @@ func seedSensitiveAuditHits(t *testing.T, svc *AccessAuditService, emails ...str
 	ingestAuditLines(t, svc, b.String())
 }
 
-// Regression: Équipe/équipe both persisted (ASCII-only SQLite LOWER), and the
-// fuzzy name map kept the last one, so detail/alerts showed another account.
+// Regression: Équipe/équipe (and İ+U+0301/í, keyed apart before the final NFKC)
+// both persisted, and the name map picked one, so detail/alerts showed another account.
 func TestAccessAuditAmbiguousAccountNameFailsClosedForDetailAndAlerts(t *testing.T) {
-	initAuditTestDB(t)
-	first := seedAuditLogicalAccount(t, "Équipe", map[string]string{"eq-one": "to-exit-a"})
-	second := seedAuditLogicalAccount(t, "équipe", map[string]string{"eq-two": "to-exit-a"})
-	svc := &AccessAuditService{}
-	seedSensitiveAuditHits(t, svc, "eq-one", "eq-two", "eq-two")
-	wantMsg := fmt.Sprintf("%s: matches account/%d, account/%d; query by account/<id>", ErrAuditIdentityAmbiguous, first.Id, second.Id)
-
-	for _, query := range []string{"ÉQUIPE", "équipe", "Équipe", "E\u0301QUIPE"} {
-		detail, err := svc.GetClientDetail(query, "2026-11-19", 1, true, AuditAllSources)
-		if !errors.Is(err, ErrAuditIdentityAmbiguous) || !strings.HasSuffix(err.Error(), wantMsg) {
-			t.Fatalf("GetClientDetail(%q) err = %v, want %q", query, err, wantMsg)
-		}
-		if detail.TotalHits != 0 || len(detail.Alerts) != 0 || len(detail.MemberEmails) != 0 || detail.Identity != "" {
-			t.Fatalf("GetClientDetail(%q) leaked data: identity=%q hits=%d alerts=%d members=%v", query, detail.Identity, detail.TotalHits, len(detail.Alerts), detail.MemberEmails)
-		}
-		alerts, err := svc.GetAlerts("2026-11-19", query, false, 20)
-		if !errors.Is(err, ErrAuditIdentityAmbiguous) || len(alerts) != 0 {
-			t.Fatalf("GetAlerts(%q) = %+v (%v), want ambiguity error and no alerts", query, alerts, err)
-		}
-	}
-
 	for _, tc := range []struct {
-		acc     model.ClientAccount
-		member  string
-		hits    int64
-		display string
+		name          string
+		first, second string
+		queries       []string
 	}{
-		{first, "eq-one", 1, "Équipe"},
-		{second, "eq-two", 2, "équipe"},
+		{"accented case", "Équipe", "équipe", []string{"ÉQUIPE", "équipe", "Équipe", "E\u0301QUIPE"}},
+		{"Turkish dotted I plus acute", "\u00edzmir", "\u0130\u0301zmir", []string{"\u00edzmir", "i\u0301zmir", "\u00cdZMIR", "\u0130\u0301zmir"}},
 	} {
-		stable := fmt.Sprintf("account/%d", tc.acc.Id)
-		detail, err := svc.GetClientDetail(stable, "2026-11-19", 1, true, AuditAllSources)
-		if err != nil {
-			t.Fatalf("GetClientDetail(%s): %v", stable, err)
-		}
-		if detail.Identity != stable || detail.Email != tc.display || detail.TotalHits != tc.hits ||
-			!slices.Equal(detail.MemberEmails, []string{tc.member}) || len(detail.Alerts) != 1 || detail.Alerts[0].Identity != stable {
-			t.Fatalf("GetClientDetail(%s) = identity:%q email:%q hits:%d members:%v alerts:%+v", stable, detail.Identity, detail.Email, detail.TotalHits, detail.MemberEmails, detail.Alerts)
-		}
-		alerts, err := svc.GetAlerts("2026-11-19", stable, false, 20)
-		if err != nil || len(alerts) != 1 || alerts[0].Identity != stable || alerts[0].Email != tc.display {
-			t.Fatalf("GetAlerts(%s) = %+v (%v), want only its own alert", stable, alerts, err)
-		}
+		t.Run(tc.name, func(t *testing.T) {
+			initAuditTestDB(t)
+			first := seedAuditLogicalAccount(t, tc.first, map[string]string{"eq-one": "to-exit-a"})
+			second := seedAuditLogicalAccount(t, tc.second, map[string]string{"eq-two": "to-exit-a"})
+			svc := &AccessAuditService{}
+			seedSensitiveAuditHits(t, svc, "eq-one", "eq-two", "eq-two")
+			wantMsg := fmt.Sprintf("%s: matches account/%d, account/%d; query by account/<id>", ErrAuditIdentityAmbiguous, first.Id, second.Id)
+
+			for _, query := range tc.queries {
+				detail, err := svc.GetClientDetail(query, "2026-11-19", 1, true, AuditAllSources)
+				if !errors.Is(err, ErrAuditIdentityAmbiguous) || !strings.HasSuffix(err.Error(), wantMsg) {
+					t.Fatalf("GetClientDetail(%+q) err = %v, want %q", query, err, wantMsg)
+				}
+				if detail.TotalHits != 0 || len(detail.Alerts) != 0 || len(detail.MemberEmails) != 0 || detail.Identity != "" {
+					t.Fatalf("GetClientDetail(%+q) leaked data: identity=%q hits=%d alerts=%d members=%v", query, detail.Identity, detail.TotalHits, len(detail.Alerts), detail.MemberEmails)
+				}
+				alerts, err := svc.GetAlerts("2026-11-19", query, false, 20)
+				if !errors.Is(err, ErrAuditIdentityAmbiguous) || len(alerts) != 0 {
+					t.Fatalf("GetAlerts(%+q) = %+v (%v), want ambiguity error and no alerts", query, alerts, err)
+				}
+			}
+
+			for _, want := range []struct {
+				acc     model.ClientAccount
+				member  string
+				hits    int64
+				display string
+			}{
+				{first, "eq-one", 1, tc.first},
+				{second, "eq-two", 2, tc.second},
+			} {
+				stable := fmt.Sprintf("account/%d", want.acc.Id)
+				detail, err := svc.GetClientDetail(stable, "2026-11-19", 1, true, AuditAllSources)
+				if err != nil {
+					t.Fatalf("GetClientDetail(%s): %v", stable, err)
+				}
+				if detail.Identity != stable || detail.Email != want.display || detail.TotalHits != want.hits ||
+					!slices.Equal(detail.MemberEmails, []string{want.member}) || len(detail.Alerts) != 1 || detail.Alerts[0].Identity != stable {
+					t.Fatalf("GetClientDetail(%s) = identity:%q email:%q hits:%d members:%v alerts:%+v", stable, detail.Identity, detail.Email, detail.TotalHits, detail.MemberEmails, detail.Alerts)
+				}
+				alerts, err := svc.GetAlerts("2026-11-19", stable, false, 20)
+				if err != nil || len(alerts) != 1 || alerts[0].Identity != stable || alerts[0].Email != want.display {
+					t.Fatalf("GetAlerts(%s) = %+v (%v), want only its own alert", stable, alerts, err)
+				}
+			}
+		})
 	}
 }
 

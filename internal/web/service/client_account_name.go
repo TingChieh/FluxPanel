@@ -12,13 +12,36 @@ import (
 	"gorm.io/gorm"
 )
 
-var turkicIReplacer = strings.NewReplacer("i\u0307", "i", "\u0131", "i")
-
 // accountNameKey is the single uniqueness and lookup key for account names:
 // NFKC + locale-free full case fold, with Turkic dotted/dotless i merged into i.
 func accountNameKey(name string) string {
-	folded := cases.Fold().String(norm.NFKC.String(strings.TrimSpace(name)))
-	return turkicIReplacer.Replace(norm.NFKC.String(folded))
+	folded := norm.NFKC.String(cases.Fold().String(norm.NFKC.String(strings.TrimSpace(name))))
+	return norm.NFKC.String(mergeTurkicI(norm.NFD.String(folded)))
+}
+
+// mergeTurkicI takes NFD input; it maps ı to i and drops every U+0307 that canonical
+// ordering leaves attached to an i, so İ+U+0301 recomposes to the same í as i+U+0301.
+func mergeTurkicI(nfd string) string {
+	var b strings.Builder
+	b.Grow(len(nfd))
+	dotAttachesToI := false
+	for _, r := range nfd {
+		if r == '\u0131' {
+			r = 'i'
+		}
+		switch {
+		case r == 'i':
+			dotAttachesToI = true
+		case r == '\u0307' && dotAttachesToI:
+			continue
+		default:
+			if ccc := norm.NFD.PropertiesString(string(r)).CCC(); ccc == 0 || ccc >= 230 {
+				dotAttachesToI = false
+			}
+		}
+		b.WriteRune(r)
+	}
+	return b.String()
 }
 
 type accountNameRow struct {
