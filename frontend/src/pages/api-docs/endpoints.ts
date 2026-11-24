@@ -1092,6 +1092,13 @@ export const sections: readonly Section[] = [
             desc: 'CSV group names, matched case-insensitively after trimming. Values are ORed.',
             optional: true,
           },
+          {
+            name: 'account',
+            in: 'query',
+            type: 'string',
+            desc: "A positive logical account ID selects that account's child clients; none selects clients bound to no account. Any other value is rejected; an unknown ID yields an empty page.",
+            optional: true,
+          },
         ],
         responseSchema: 'ClientPageResponse',
       },

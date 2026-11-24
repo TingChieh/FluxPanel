@@ -1,6 +1,8 @@
 package service
 
 import (
+	"errors"
+	"fmt"
 	"slices"
 	"sort"
 	"strconv"
@@ -62,6 +64,27 @@ type ClientPageParams struct {
 	HasTgID    string `form:"hasTgId"`
 	HasComment string `form:"hasComment"`
 	Group      string `form:"group"`
+	// Account is a logical account id, or "none" for clients bound to no account.
+	Account string `form:"account"`
+}
+
+// ErrInvalidClientAccountFilter rejects an account filter that is neither a positive id nor "none".
+var ErrInvalidClientAccountFilter = errors.New("invalid account filter: want a positive account id or \"none\"")
+
+// parseAccountFilter returns (0, false) for no filter, (0, true) for "none" and (id, true) for an account.
+func parseAccountFilter(raw string) (accountID int, filtered bool, err error) {
+	raw = strings.TrimSpace(raw)
+	switch {
+	case raw == "":
+		return 0, false, nil
+	case strings.EqualFold(raw, "none"):
+		return 0, true, nil
+	}
+	id, convErr := strconv.Atoi(raw)
+	if convErr != nil || id <= 0 {
+		return 0, false, fmt.Errorf("%w: %q", ErrInvalidClientAccountFilter, raw)
+	}
+	return id, true, nil
 }
 
 // ClientPageResponse is the shape returned by ListPaged. `Total` is the
@@ -297,6 +320,13 @@ func (q clientQuery) applyParams(tx *gorm.DB, params ClientPageParams, onlines [
 	case "no":
 		where("TRIM(COALESCE(c.comment, '')) = ''")
 	}
+	if accountID, filtered, err := parseAccountFilter(params.Account); err == nil && filtered {
+		if accountID == 0 {
+			where("c.account_id IS NULL")
+		} else {
+			where("c.account_id = ?", accountID)
+		}
+	}
 	if groups := parseCSVStrings(params.Group); len(groups) > 0 {
 		// The raw names cover non-ASCII capitals, which SQLite's LOWER() leaves alone.
 		where("(LOWER(TRIM(COALESCE(c.group_name, ''))) IN ? OR TRIM(COALESCE(c.group_name, '')) IN ?)", groups, groupVariants(params.Group))
@@ -370,6 +400,9 @@ func (q clientQuery) applyOrder(tx *gorm.DB, sortKey, order string) *gorm.DB {
 // page header needs. Every predicate runs in SQL, so the cost tracks the page
 // size rather than the number of clients on the panel.
 func (s *ClientService) ListPaged(inboundSvc *InboundService, settingSvc *SettingService, params ClientPageParams) (*ClientPageResponse, error) {
+	if _, _, err := parseAccountFilter(params.Account); err != nil {
+		return nil, err
+	}
 	db := database.GetDB()
 
 	pageSize := params.PageSize
