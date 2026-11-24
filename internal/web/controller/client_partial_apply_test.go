@@ -7,7 +7,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
-	"sync/atomic"
 	"testing"
 
 	"github.com/gin-gonic/gin"
@@ -189,7 +188,7 @@ func TestDetachHandlerFlagsRestartOnPartialApply(t *testing.T) {
 	}
 }
 
-func TestBulkDeleteHandlerPreservesPartialPayloadAndImportRollbackFailure(t *testing.T) {
+func TestBulkDeleteHandlerPreservesPartialPayloadAndAtomicImportFailure(t *testing.T) {
 	const email = "bulk-partial@example.com"
 	_, _ = seedPartlyApplyingClient(t, email, 43350)
 
@@ -209,22 +208,21 @@ func TestBulkDeleteHandlerPreservesPartialPayloadAndImportRollbackFailure(t *tes
 		t.Fatalf("bulkDelete partial response = %+v, want success=true deleted=0 skipped=[%s]", resp, email)
 	}
 
-	// Import whose rollback fails must fail HTTP request (never silent success) and flag restart.
+	// Import whose account creation fails inside the serialized tx must roll back atomically
+	// (0 ClientRecord, 0 ClientInbound, 0 ClientAccount, 0 ClientTraffic, needRestart=false).
 	db := database.GetDB()
 	ib := &model.Inbound{
-		UserId: 1, Enable: true, Port: 43355, Tag: "in-import-rb-fail",
+		UserId: 1, Enable: true, Port: 43355, Tag: "in-import-atomic-fail",
 		Protocol: model.VLESS, Settings: `{"clients": []}`,
 		StreamSettings: `{"network":"tcp","security":"none"}`,
 	}
 	if err := db.Create(ib).Error; err != nil {
 		t.Fatal(err)
 	}
-	const impEmail = "import-rb-fail@example.com"
-	const cbName = "ctrl-test:fail-import-rollback"
-	var failRollback atomic.Bool
+	const impEmail = "import-atomic-fail@example.com"
+	const cbName = "ctrl-test:fail-import-account-create"
 	if err := db.Callback().Create().After("gorm:create").Register(cbName, func(tx *gorm.DB) {
 		if tx.Statement != nil && tx.Statement.Table == "client_accounts" {
-			failRollback.Store(true)
 			tx.AddError(errors.New("injected account bind failure"))
 		}
 	}); err != nil {
@@ -232,20 +230,10 @@ func TestBulkDeleteHandlerPreservesPartialPayloadAndImportRollbackFailure(t *tes
 	}
 	t.Cleanup(func() { _ = db.Callback().Create().Remove(cbName) })
 
-	const updateCbName = "ctrl-test:fail-import-rollback-del"
-	if err := db.Callback().Update().After("gorm:update").Register(updateCbName, func(tx *gorm.DB) {
-		if failRollback.Load() && tx.Statement != nil && tx.Statement.Table == "inbounds" {
-			tx.AddError(errors.New("injected rollback inbound update error"))
-		}
-	}); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = db.Callback().Update().Remove(updateCbName) })
-
 	data, err := json.Marshal([]service.ClientCreatePayload{{
-		Client:     model.Client{Email: impEmail, SubID: "sub-imp-rbf", Enable: true},
+		Client:     model.Client{Email: impEmail, SubID: "sub-imp-atomic", Enable: true},
 		InboundIds: []int{ib.Id},
-		Account:    &service.ClientAccountPortable{Name: "acct-rbf", Enable: true},
+		Account:    &service.ClientAccountPortable{Name: "acct-atomic-fail", Enable: true},
 	}})
 	if err != nil {
 		t.Fatal(err)
@@ -255,7 +243,17 @@ func TestBulkDeleteHandlerPreservesPartialPayloadAndImportRollbackFailure(t *tes
 	a.importClients(ic)
 
 	assertPartialApply(t, iw)
-	if !a.xrayService.IsNeedRestartAndSetFalse() {
-		t.Fatal("failed import rollback left Xray restart unflagged")
+	if a.xrayService.IsNeedRestartAndSetFalse() {
+		t.Fatal("atomically rolled-back import flagged Xray for restart unexpectedly")
+	}
+	var recCnt, accCnt int64
+	if err := db.Model(&model.ClientRecord{}).Where("email = ?", impEmail).Count(&recCnt).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Model(&model.ClientAccount{}).Where("name = ?", "acct-atomic-fail").Count(&accCnt).Error; err != nil {
+		t.Fatal(err)
+	}
+	if recCnt != 0 || accCnt != 0 {
+		t.Fatalf("rolled-back import left records=%d accounts=%d, want 0/0", recCnt, accCnt)
 	}
 }

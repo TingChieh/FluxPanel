@@ -1,8 +1,9 @@
 package service
 
 import (
+	"context"
+	"encoding/json"
 	"errors"
-	"fmt"
 	"sort"
 	"strings"
 	"sync"
@@ -12,6 +13,9 @@ import (
 
 	"github.com/TingChieh/FluxPanel/internal/database"
 	"github.com/TingChieh/FluxPanel/internal/database/model"
+	"github.com/TingChieh/FluxPanel/internal/logger"
+	"github.com/TingChieh/FluxPanel/internal/util/common"
+	"github.com/TingChieh/FluxPanel/internal/util/random"
 	"github.com/TingChieh/FluxPanel/internal/xray"
 
 	"gorm.io/gorm"
@@ -22,42 +26,13 @@ import (
 // attached creates with history checks.
 var portableImportMu sync.Mutex
 
-// ErrImportRollbackFailed indicates that rolling back attached clients after a rejected
-// portable import did not cleanly remove all newly created records.
-var ErrImportRollbackFailed = errors.New("import rollback incomplete")
-
-// ImportRollbackError reports which attached emails remain present after a failed
-// rollback attempt and wraps both ErrImportRollbackFailed and the underlying cause.
-type ImportRollbackError struct {
-	RemainingEmails []string
-	Cause           error
-}
-
-func (e *ImportRollbackError) Error() string {
-	if len(e.RemainingEmails) == 0 {
-		if e.Cause != nil {
-			return fmt.Sprintf("%s: %v", ErrImportRollbackFailed, e.Cause)
-		}
-		return ErrImportRollbackFailed.Error()
-	}
-	if e.Cause != nil {
-		return fmt.Sprintf("%s: remaining attached client(s) [%s] require cleanup/retry: %v",
-			ErrImportRollbackFailed, strings.Join(e.RemainingEmails, ", "), e.Cause)
-	}
-	return fmt.Sprintf("%s: remaining attached client(s) [%s] require cleanup/retry",
-		ErrImportRollbackFailed, strings.Join(e.RemainingEmails, ", "))
-}
-
-func (e *ImportRollbackError) Unwrap() []error {
-	if e.Cause == nil {
-		return []error{ErrImportRollbackFailed}
-	}
-	return []error{ErrImportRollbackFailed, e.Cause}
-}
-
-// testHookImportBeforeFinalTx is a test-only seam invoked between attached client
-// creation and the final atomic import transaction.
-var testHookImportBeforeFinalTx func()
+// testHookImportBeforeFinalTx and testHookImportInTxAfterAttach are test-only seams
+// invoked before ImportClients enters its serialized transaction and inside that
+// transaction right after attached inbounds are written, respectively.
+var (
+	testHookImportBeforeFinalTx   func()
+	testHookImportInTxAfterAttach func()
+)
 
 // ClientPortableTraffic is the client_traffics snapshot carried in export/import.
 // model.Client only has the limit (totalGB); usage counters live in this table.
@@ -180,97 +155,439 @@ func (s *ClientService) ExportAll() ([]ClientCreatePayload, error) {
 	return out, nil
 }
 
+type committedInboundPush struct {
+	ib           model.Inbound
+	prevSettings string
+	newSettings  string
+	clients      []model.Client
+	cipher       string
+}
+
 // ImportClients recreates exported clients; existing emails are Skipped.
-// Traffic and account/landing bindings are validated against residual history before
-// any write and applied atomically; on any rejection, newly created clients are rolled back.
+// All attached inbound mutations, orphan client creates, attribution/history checks,
+// and account/landing bindings execute atomically inside a single serialized transaction
+// so any rejection leaves zero DB or runtime residue.
 func (s *ClientService) ImportClients(inboundSvc *InboundService, items []ClientCreatePayload) (BulkCreateResult, bool, error) {
-	result := BulkCreateResult{}
 	if len(items) == 0 {
-		return result, false, nil
+		return BulkCreateResult{}, false, nil
 	}
 
 	portableImportMu.Lock()
 	defer portableImportMu.Unlock()
+	defer InvalidateSubData()
 
 	attached := make([]ClientCreatePayload, 0, len(items))
 	attachedSrc := make([]int, 0, len(items))
 	orphans := make([]ClientCreatePayload, 0)
 	orphanSrc := make([]int, 0)
+	inboundIDSet := make(map[int]struct{})
 	for i := range items {
 		if len(items[i].InboundIds) > 0 {
 			attached = append(attached, items[i])
 			attachedSrc = append(attachedSrc, i)
+			for _, id := range items[i].InboundIds {
+				if id > 0 {
+					inboundIDSet[id] = struct{}{}
+				}
+			}
 		} else {
 			orphans = append(orphans, items[i])
 			orphanSrc = append(orphanSrc, i)
 		}
 	}
 
-	var preExistingTrafficEmails map[string]struct{}
-	if err := runSerializedTx(func(tx *gorm.DB) error {
-		var err error
-		preExistingTrafficEmails, err = preflightPortableImportTx(tx, items, attached, orphans)
-		return err
-	}); err != nil {
-		return BulkCreateResult{}, false, err
+	targetInboundIDs := make([]int, 0, len(inboundIDSet))
+	for id := range inboundIDSet {
+		targetInboundIDs = append(targetInboundIDs, id)
 	}
+	sort.Ints(targetInboundIDs)
 
-	skip := func(email, reason string) {
-		if strings.TrimSpace(email) == "" {
-			email = "(missing email)"
-		}
-		result.Skipped = append(result.Skipped, BulkCreateReport{Email: email, Reason: reason})
+	// Acquire inbound locks in canonical ascending ID order before entering
+	// runSerializedTx to match single-inbound handlers' lock order (portableImportMu ->
+	// lockInbound(s) -> runSerializedTx -> trafficLedger locks).
+	heldLocks := make([]*sync.Mutex, 0, len(targetInboundIDs))
+	for _, id := range targetInboundIDs {
+		heldLocks = append(heldLocks, lockInbound(id))
 	}
-
-	needRestart := false
-	attachedInsertedIdx := make([]int, 0, len(attached))
-	rollbackEmails := make([]string, 0, len(attached))
-	rollbackSeen := make(map[string]struct{}, len(attached))
-	addRollbackEmail := func(email string) {
-		e := strings.TrimSpace(email)
-		if e == "" {
-			return
-		}
-		if _, exists := rollbackSeen[e]; exists {
-			return
-		}
-		rollbackSeen[e] = struct{}{}
-		rollbackEmails = append(rollbackEmails, e)
-	}
-	if len(attached) > 0 {
-		sub, subInserted, subPartialInserted, nr, err := s.bulkCreate(inboundSvc, attached)
-		needRestart = needRestart || nr
-		for _, j := range subInserted {
-			origIdx := attachedSrc[j]
-			attachedInsertedIdx = append(attachedInsertedIdx, origIdx)
-			addRollbackEmail(items[origIdx].Client.Email)
-		}
-		for _, j := range subPartialInserted {
-			origIdx := attachedSrc[j]
-			addRollbackEmail(items[origIdx].Client.Email)
-		}
-		if err != nil {
-			if len(rollbackEmails) > 0 {
-				rbRestart, remaining, rbErr := rollbackImportedAttachedClients(s, inboundSvc, rollbackEmails, preExistingTrafficEmails)
-				needRestart = needRestart || rbRestart
-				if rbErr != nil {
-					return BulkCreateResult{Created: len(remaining)}, true, fmt.Errorf("%w; %w", err, rbErr)
-				}
-			}
-			return BulkCreateResult{}, needRestart, err
-		}
-		result.Created += sub.Created
-		result.Skipped = append(result.Skipped, sub.Skipped...)
+	for i := len(heldLocks) - 1; i >= 0; i-- {
+		defer heldLocks[i].Unlock()
 	}
 
 	if testHookImportBeforeFinalTx != nil {
 		testHookImportBeforeFinalTx()
 	}
 
-	var orphanCreated int
-	var orphanSkipped []BulkCreateReport
-	var allInserted []int
+	var (
+		txResult         BulkCreateResult
+		allInserted      []int
+		postCommitPushes []committedInboundPush
+	)
 	if txErr := runSerializedTx(func(tx *gorm.DB) error {
+		txResult = BulkCreateResult{}
+		allInserted = nil
+		postCommitPushes = nil
+
+		skip := func(email, reason string) {
+			if strings.TrimSpace(email) == "" {
+				email = "(missing email)"
+			}
+			txResult.Skipped = append(txResult.Skipped, BulkCreateReport{Email: email, Reason: reason})
+		}
+
+		var existingRecs []model.ClientRecord
+		if err := tx.Model(&model.ClientRecord{}).
+			Select("id, email, sub_id, uuid, password, auth, secret").
+			Find(&existingRecs).Error; err != nil {
+			return err
+		}
+		existingByEmail := make(map[string]model.ClientRecord, len(existingRecs))
+		existingSubOwner := make(map[string]string, len(existingRecs))
+		for i := range existingRecs {
+			r := existingRecs[i]
+			le := strings.ToLower(strings.TrimSpace(r.Email))
+			existingByEmail[le] = r
+			if r.SubID != "" {
+				existingSubOwner[r.SubID] = le
+			}
+		}
+
+		inboundByID := make(map[int]*model.Inbound, len(targetInboundIDs))
+		for _, batch := range chunkInts(targetInboundIDs, sqlInChunk) {
+			var rows []model.Inbound
+			if err := tx.Where("id IN ?", batch).Find(&rows).Error; err != nil {
+				return err
+			}
+			for i := range rows {
+				row := rows[i]
+				inboundByID[row.Id] = &row
+			}
+		}
+
+		type preparedAttached struct {
+			origIdx int
+			reused  bool
+		}
+		prepAttached := make([]preparedAttached, 0, len(attached))
+		byInbound := make(map[int][]model.Client)
+		inboundOrder := make([]int, 0, len(targetInboundIDs))
+		inboundSeen := make(map[int]struct{}, len(targetInboundIDs))
+		seenEmail := make(map[string]struct{}, len(items))
+		seenSubID := make(map[string]string, len(items))
+		now := time.Now().UnixMilli()
+
+		for i := range attached {
+			origIdx := attachedSrc[i]
+			item := items[origIdx]
+			client := item.Client
+			email := strings.TrimSpace(client.Email)
+			if email == "" {
+				skip("", "client email is required")
+				continue
+			}
+			if verr := validateClientEmail(email); verr != nil {
+				skip(email, verr.Error())
+				continue
+			}
+			if verr := validateClientSubID(client.SubID); verr != nil {
+				skip(email, verr.Error())
+				continue
+			}
+			if verr := validateClientRenewal(client); verr != nil {
+				skip(email, verr.Error())
+				continue
+			}
+			if verr := validateClientResetMax(client.ResetMax); verr != nil {
+				skip(email, verr.Error())
+				continue
+			}
+			if verr := validateClientTrafficReset(client.TrafficReset, client.TrafficResetDay); verr != nil {
+				skip(email, verr.Error())
+				continue
+			}
+
+			ibIDs := uniqueInts(item.InboundIds)
+			if len(ibIDs) == 0 {
+				skip(email, "at least one inbound is required")
+				continue
+			}
+
+			client.Email = email
+			if client.SubID == "" {
+				client.SubID = uuid.NewString()
+			}
+			if client.CreatedAt == 0 {
+				client.CreatedAt = now
+			}
+			client.UpdatedAt = now
+
+			le := strings.ToLower(email)
+			if _, dup := seenEmail[le]; dup {
+				skip(email, "email already in use: "+email)
+				continue
+			}
+			if owner, ok := seenSubID[client.SubID]; ok && owner != le {
+				skip(email, "subId already in use: "+client.SubID)
+				continue
+			}
+			seenEmail[le] = struct{}{}
+			seenSubID[client.SubID] = le
+
+			reused := false
+			if rec, exists := existingByEmail[le]; exists {
+				if rec.SubID == "" || rec.SubID != client.SubID {
+					skip(email, "email already in use: "+email)
+					continue
+				}
+				reused = true
+				if client.ID == "" {
+					client.ID = rec.UUID
+				}
+				if client.Password == "" {
+					client.Password = rec.Password
+				}
+				if client.Auth == "" {
+					client.Auth = rec.Auth
+				}
+				if client.Secret == "" {
+					client.Secret = rec.Secret
+				}
+			} else {
+				if err := validateClientAttributionRestore(tx, email, nil, portableAccountName(item.Account), item.LandingTag); err != nil {
+					return err
+				}
+			}
+			if owner, ok := existingSubOwner[client.SubID]; ok && owner != le {
+				skip(email, "subId already in use: "+client.SubID)
+				continue
+			}
+
+			var prepErr string
+			for _, ibID := range ibIDs {
+				ib := inboundByID[ibID]
+				if ib == nil {
+					prepErr = gorm.ErrRecordNotFound.Error()
+					break
+				}
+				if e := s.fillProtocolDefaults(&client, ib); e != nil {
+					prepErr = e.Error()
+					break
+				}
+			}
+			if prepErr != "" {
+				skip(email, prepErr)
+				continue
+			}
+			for _, ibID := range ibIDs {
+				c := clientWithInboundFlow(client, inboundByID[ibID])
+				if _, seen := inboundSeen[ibID]; !seen {
+					inboundSeen[ibID] = struct{}{}
+					inboundOrder = append(inboundOrder, ibID)
+				}
+				byInbound[ibID] = append(byInbound[ibID], c)
+			}
+
+			prepAttached = append(prepAttached, preparedAttached{origIdx: origIdx, reused: reused})
+		}
+
+		sort.Ints(inboundOrder)
+		for _, ibID := range inboundOrder {
+			ibCopy := *inboundByID[ibID]
+			ibClients := byInbound[ibID]
+			if len(ibClients) == 0 {
+				continue
+			}
+			if err := validateClientsRenewal(ibClients); err != nil {
+				return err
+			}
+			existingClients, err := inboundSvc.GetClients(&ibCopy)
+			if err != nil {
+				return err
+			}
+			if err := validateClientsKeepAliveAgainstExisting(ibCopy.Protocol, ibClients, existingClients); err != nil {
+				return err
+			}
+
+			var oldSettings map[string]any
+			if err := json.Unmarshal([]byte(ibCopy.Settings), &oldSettings); err != nil {
+				return err
+			}
+			var oldClients []any
+			if rawClients, hasClients := oldSettings["clients"]; hasClients && rawClients != nil {
+				var ok bool
+				oldClients, ok = rawClients.([]any)
+				if !ok {
+					return common.NewError("invalid clients format in inbound settings")
+				}
+			}
+
+			encodedBatch, err := json.Marshal(map[string][]model.Client{"clients": ibClients})
+			if err != nil {
+				return err
+			}
+			var wireWrap struct {
+				Clients []any `json:"clients"`
+			}
+			if err := json.Unmarshal(encodedBatch, &wireWrap); err != nil {
+				return err
+			}
+			interfaceClients := wireWrap.Clients
+			nowTs := time.Now().Unix() * 1000
+			for i := range interfaceClients {
+				if cm, ok := interfaceClients[i].(map[string]any); ok {
+					if _, hasCreated := cm["created_at"]; !hasCreated {
+						cm["created_at"] = nowTs
+					}
+					cm["updated_at"] = nowTs
+					if existingSub, _ := cm["subId"].(string); strings.TrimSpace(existingSub) == "" {
+						cm["subId"] = random.NumLower(16)
+					}
+					interfaceClients[i] = cm
+				}
+			}
+
+			keptClients := ibClients
+			keptWire := interfaceClients
+			if len(existingClients) > 0 && len(ibClients) > 0 {
+				existingEmails := make(map[string]struct{}, len(existingClients))
+				for _, c := range existingClients {
+					if c.Email != "" {
+						existingEmails[strings.ToLower(c.Email)] = struct{}{}
+					}
+				}
+				keptClients = make([]model.Client, 0, len(ibClients))
+				keptWire = make([]any, 0, len(interfaceClients))
+				for i, c := range ibClients {
+					if c.Email != "" {
+						if _, dup := existingEmails[strings.ToLower(c.Email)]; dup {
+							continue
+						}
+					}
+					keptClients = append(keptClients, c)
+					if i < len(interfaceClients) {
+						keptWire = append(keptWire, interfaceClients[i])
+					}
+				}
+				if len(keptClients) == 0 {
+					continue
+				}
+			}
+
+			if ibCopy.Protocol == model.WireGuard {
+				selfEmails := make(map[string]struct{}, len(keptClients))
+				for _, c := range keptClients {
+					if c.Email != "" {
+						selfEmails[strings.ToLower(c.Email)] = struct{}{}
+					}
+				}
+				crossUsed, cErr := s.otherTunnelAllowedIPs(tx, inboundSvc, ibCopy.Id, selfEmails)
+				if cErr != nil {
+					return cErr
+				}
+				if dErr := defaultWireguardClients(ibCopy.Settings, existingClients, keptClients, keptWire, crossUsed); dErr != nil {
+					return dErr
+				}
+				crossAddrs := make([]string, 0, len(crossUsed))
+				for addr := range crossUsed {
+					crossAddrs = append(crossAddrs, addr)
+				}
+				for i := range keptClients {
+					if entry, taken := wireguardAllowedIPsOverlap(keptClients[i].AllowedIPs, crossAddrs); taken != "" {
+						return common.NewError("allowedIPs entry", entry, "overlaps", taken, "used by a client on", crossUsed[taken])
+					}
+				}
+			}
+
+			for _, client := range keptClients {
+				if strings.TrimSpace(client.Email) == "" {
+					return common.NewError("client email is required")
+				}
+				switch ibCopy.Protocol {
+				case "trojan", "masque":
+					if client.Password == "" {
+						return common.NewError("empty client ID")
+					}
+				case "shadowsocks":
+					if client.Email == "" {
+						return common.NewError("empty client ID")
+					}
+				case "hysteria":
+					if client.Auth == "" {
+						return common.NewError("empty client ID")
+					}
+				case "wireguard":
+					if client.PublicKey == "" {
+						return common.NewError("wireguard client requires a key")
+					}
+				default:
+					if client.ID == "" {
+						return common.NewError("empty client ID")
+					}
+				}
+			}
+
+			cipher := ""
+			if ibCopy.Protocol == model.Shadowsocks {
+				applyShadowsocksClientMethod(keptWire, oldSettings)
+				cipher, _ = oldSettings["method"].(string)
+			}
+
+			oldClients = compactOrphans(tx, oldClients)
+			oldClients = append(oldClients, keptWire...)
+			oldSettings["clients"] = oldClients
+
+			newSettings, err := json.MarshalIndent(oldSettings, "", "  ")
+			if err != nil {
+				return err
+			}
+			prevSettings := ibCopy.Settings
+			ibCopy.Settings = string(newSettings)
+
+			addedClients, err := settingsEntriesToClients(keptWire)
+			if err != nil {
+				return err
+			}
+
+			for i := range keptClients {
+				if len(keptClients[i].Email) == 0 {
+					continue
+				}
+				if e := inboundSvc.AddClientStat(tx, ibCopy.Id, &keptClients[i]); e != nil {
+					return e
+				}
+			}
+			if e := commitInboundClientSettings(tx, &ibCopy, prevSettings); e != nil {
+				return e
+			}
+			if err := s.ApplyInboundClientDelta(tx, ibCopy.Id, addedClients, nil); err != nil {
+				return err
+			}
+			if ibCopy.NodeID != nil {
+				if err := (&NodeService{}).MarkNodeDirtyTx(tx, *ibCopy.NodeID); err != nil {
+					return err
+				}
+			}
+
+			postCommitPushes = append(postCommitPushes, committedInboundPush{
+				ib:           ibCopy,
+				prevSettings: prevSettings,
+				newSettings:  string(newSettings),
+				clients:      keptClients,
+				cipher:       cipher,
+			})
+		}
+
+		attachedInsertedIdx := make([]int, 0, len(prepAttached))
+		for _, p := range prepAttached {
+			txResult.Created++
+			if !p.reused {
+				attachedInsertedIdx = append(attachedInsertedIdx, p.origIdx)
+			}
+		}
+
+		if testHookImportInTxAfterAttach != nil {
+			testHookImportInTxAfterAttach()
+		}
+
 		for _, idx := range attachedInsertedIdx {
 			item := items[idx]
 			email := strings.TrimSpace(item.Client.Email)
@@ -280,34 +597,31 @@ func (s *ClientService) ImportClients(inboundSvc *InboundService, items []Client
 		}
 
 		orphanInserted := make([]int, 0, len(orphans))
-		orphanCreated = 0
-		orphanSkipped = nil
-		now := time.Now().UnixMilli()
 		for i := range orphans {
 			client := orphans[i].Client
 			email := strings.TrimSpace(client.Email)
 			if email == "" {
-				orphanSkipped = append(orphanSkipped, BulkCreateReport{Email: "(missing email)", Reason: "client email is required"})
+				skip("", "client email is required")
 				continue
 			}
 			if verr := validateClientEmail(email); verr != nil {
-				orphanSkipped = append(orphanSkipped, BulkCreateReport{Email: email, Reason: verr.Error()})
+				skip(email, verr.Error())
 				continue
 			}
 			if verr := validateClientSubID(client.SubID); verr != nil {
-				orphanSkipped = append(orphanSkipped, BulkCreateReport{Email: email, Reason: verr.Error()})
+				skip(email, verr.Error())
 				continue
 			}
 			if verr := validateClientRenewal(client); verr != nil {
-				orphanSkipped = append(orphanSkipped, BulkCreateReport{Email: email, Reason: verr.Error()})
+				skip(email, verr.Error())
 				continue
 			}
 			if verr := validateClientResetMax(client.ResetMax); verr != nil {
-				orphanSkipped = append(orphanSkipped, BulkCreateReport{Email: email, Reason: verr.Error()})
+				skip(email, verr.Error())
 				continue
 			}
 			if verr := validateClientTrafficReset(client.TrafficReset, client.TrafficResetDay); verr != nil {
-				orphanSkipped = append(orphanSkipped, BulkCreateReport{Email: email, Reason: verr.Error()})
+				skip(email, verr.Error())
 				continue
 			}
 
@@ -318,7 +632,7 @@ func (s *ClientService) ImportClients(inboundSvc *InboundService, items []Client
 				return err
 			}
 			if taken > 0 {
-				orphanSkipped = append(orphanSkipped, BulkCreateReport{Email: email, Reason: "email already in use: " + email})
+				skip(email, "email already in use: "+email)
 				continue
 			}
 
@@ -334,7 +648,7 @@ func (s *ClientService) ImportClients(inboundSvc *InboundService, items []Client
 					return err
 				}
 				if subTaken > 0 {
-					orphanSkipped = append(orphanSkipped, BulkCreateReport{Email: email, Reason: "subId already in use: " + client.SubID})
+					skip(email, "subId already in use: "+client.SubID)
 					continue
 				}
 			}
@@ -352,8 +666,7 @@ func (s *ClientService) ImportClients(inboundSvc *InboundService, items []Client
 
 			rec := client.ToRecord()
 			if err := tx.Create(rec).Error; err != nil {
-				orphanSkipped = append(orphanSkipped, BulkCreateReport{Email: email, Reason: err.Error()})
-				continue
+				return err
 			}
 			// gorm default:true drops enable=false on Create — restate (#6478).
 			if !client.Enable {
@@ -365,7 +678,7 @@ func (s *ClientService) ImportClients(inboundSvc *InboundService, items []Client
 			if state := serializedTxOf(tx); state != nil {
 				state.createdClientEmails = append(state.createdClientEmails, email)
 			}
-			orphanCreated++
+			txResult.Created++
 			orphanInserted = append(orphanInserted, orphanSrc[i])
 		}
 
@@ -375,172 +688,83 @@ func (s *ClientService) ImportClients(inboundSvc *InboundService, items []Client
 
 		return applyPortableAccountsTx(tx, items, allInserted)
 	}); txErr != nil {
-		if len(rollbackEmails) > 0 {
-			rbRestart, remaining, rbErr := rollbackImportedAttachedClients(s, inboundSvc, rollbackEmails, preExistingTrafficEmails)
-			needRestart = needRestart || rbRestart
-			if rbErr != nil {
-				return BulkCreateResult{Created: len(remaining)}, true, fmt.Errorf("%w; %w", txErr, rbErr)
-			}
-		}
-		return BulkCreateResult{}, needRestart, txErr
+		return BulkCreateResult{}, false, txErr
 	}
 
-	result.Created += orphanCreated
-	for _, sReport := range orphanSkipped {
-		skip(sReport.Email, sReport.Reason)
-	}
+	needRestart := pushCommittedInboundClients(inboundSvc, postCommitPushes)
 	if err := applyPortableTraffics(inboundSvc, items, allInserted); err != nil {
-		return result, needRestart, err
+		return txResult, needRestart, err
 	}
-	return result, needRestart, nil
+	return txResult, needRestart, nil
 }
 
-func preflightPortableImportTx(tx *gorm.DB, items, attached, orphans []ClientCreatePayload) (map[string]struct{}, error) {
-	var allEmails []string
-	if err := tx.Model(&model.ClientRecord{}).Pluck("email", &allEmails).Error; err != nil {
-		return nil, err
-	}
-	existingClientsLower := make(map[string]struct{}, len(allEmails))
-	for _, e := range allEmails {
-		existingClientsLower[strings.ToLower(strings.TrimSpace(e))] = struct{}{}
-	}
-
-	var trafficEmails []string
-	if err := tx.Model(&xray.ClientTraffic{}).Pluck("email", &trafficEmails).Error; err != nil {
-		return nil, err
-	}
-	preExistingTraffic := make(map[string]struct{}, len(trafficEmails))
-	for _, e := range trafficEmails {
-		preExistingTraffic[e] = struct{}{}
-	}
-
-	var subRows []struct {
-		Email string
-		SubID string
-	}
-	if err := tx.Model(&model.ClientRecord{}).Select("email, sub_id").Where("sub_id <> ''").Scan(&subRows).Error; err != nil {
-		return nil, err
-	}
-	existingSubOwner := make(map[string]string, len(subRows))
-	for _, r := range subRows {
-		existingSubOwner[r.SubID] = strings.ToLower(strings.TrimSpace(r.Email))
-	}
-
-	seenNewLower := make(map[string]struct{}, len(items))
-	seenSubID := make(map[string]string, len(items))
-
-	for _, batch := range [][]ClientCreatePayload{attached, orphans} {
-		for i := range batch {
-			client := batch[i].Client
-			email := strings.TrimSpace(client.Email)
-			if email == "" ||
-				validateClientEmail(email) != nil ||
-				validateClientSubID(client.SubID) != nil ||
-				validateClientRenewal(client) != nil ||
-				validateClientResetMax(client.ResetMax) != nil ||
-				validateClientTrafficReset(client.TrafficReset, client.TrafficResetDay) != nil {
+func pushCommittedInboundClients(inboundSvc *InboundService, pushes []committedInboundPush) bool {
+	needRestart := false
+	for i := range pushes {
+		p := &pushes[i]
+		rt, push, _, perr := inboundSvc.nodePushPlan(&p.ib)
+		if perr != nil {
+			logger.Warning("ImportClients: node runtime lookup after commit failed:", perr)
+			if p.ib.NodeID == nil {
+				needRestart = true
+			}
+			continue
+		}
+		if p.ib.NodeID == nil {
+			if !push {
+				needRestart = true
 				continue
 			}
-			le := strings.ToLower(email)
-			if _, exists := existingClientsLower[le]; exists {
-				continue
-			}
-			if _, dup := seenNewLower[le]; dup {
-				continue
-			}
-			if client.SubID != "" {
-				if owner, taken := existingSubOwner[client.SubID]; taken && owner != le {
+			for _, client := range p.clients {
+				if len(client.Email) == 0 || !client.Enable {
+					if len(client.Email) == 0 {
+						needRestart = true
+					}
 					continue
 				}
-				if owner, taken := seenSubID[client.SubID]; taken && owner != le {
-					continue
-				}
-				seenSubID[client.SubID] = le
-			}
-			seenNewLower[le] = struct{}{}
-			if err := validateClientAttributionRestore(tx, email, nil, portableAccountName(batch[i].Account), batch[i].LandingTag); err != nil {
-				return nil, err
-			}
-		}
-	}
-
-	return preExistingTraffic, nil
-}
-
-func rollbackImportedAttachedClients(s *ClientService, inboundSvc *InboundService, emails []string, preExistingTraffic map[string]struct{}) (bool, []string, error) {
-	cleanEmails := trimmedUniqueEmails(emails)
-	if len(cleanEmails) == 0 {
-		return false, nil, nil
-	}
-	res, needRestart, delErr := s.BulkDelete(inboundSvc, cleanEmails, true)
-
-	var remaining []string
-	var removedEmails []string
-	txErr := runSerializedTx(func(tx *gorm.DB) error {
-		remainingSet := make(map[string]struct{}, len(cleanEmails))
-		for _, batch := range chunkStrings(cleanEmails, sqlInChunk) {
-			var found []string
-			if e := tx.Model(&model.ClientRecord{}).Where("email IN ?", batch).Pluck("email", &found).Error; e != nil {
-				return e
-			}
-			for _, f := range found {
-				remainingSet[f] = struct{}{}
-			}
-		}
-		remaining = remaining[:0]
-		removedEmails = removedEmails[:0]
-		for _, email := range cleanEmails {
-			if _, stillPresent := remainingSet[email]; stillPresent {
-				remaining = append(remaining, email)
-			} else {
-				removedEmails = append(removedEmails, email)
-			}
-		}
-		cleanZeroTraffic := make([]string, 0, len(removedEmails))
-		for _, email := range removedEmails {
-			if _, existed := preExistingTraffic[email]; !existed {
-				cleanZeroTraffic = append(cleanZeroTraffic, email)
-			}
-		}
-		for _, batch := range chunkStrings(cleanZeroTraffic, sqlInChunk) {
-			if e := tx.Where("email IN ? AND up = 0 AND down = 0", batch).Delete(&xray.ClientTraffic{}).Error; e != nil {
-				return e
-			}
-		}
-		return nil
-	})
-	if txErr != nil {
-		// Query/cleanup failed so we cannot prove any email was safely removed.
-		remaining = append([]string(nil), cleanEmails...)
-		removedEmails = nil
-	}
-	if len(removedEmails) > 0 {
-		withdrawClientTombstones(removedEmails...)
-	}
-	if delErr != nil || txErr != nil || len(remaining) > 0 {
-		sort.Strings(remaining)
-		cause := errors.Join(delErr, txErr)
-		if cause == nil && len(remaining) > 0 {
-			skipReasons := make(map[string]string, len(res.Skipped))
-			for _, rep := range res.Skipped {
-				skipReasons[rep.Email] = rep.Reason
-			}
-			details := make([]string, 0, len(remaining))
-			for _, email := range remaining {
-				if r := skipReasons[email]; r != "" {
-					details = append(details, fmt.Sprintf("%s: %s", email, r))
-				} else {
-					details = append(details, email)
+				if err1 := rt.AddUser(context.Background(), &p.ib, map[string]any{
+					"email":        client.Email,
+					"id":           client.ID,
+					"auth":         client.Auth,
+					"security":     client.Security,
+					"flow":         client.Flow,
+					"password":     client.Password,
+					"cipher":       p.cipher,
+					"publicKey":    client.PublicKey,
+					"allowedIPs":   client.AllowedIPs,
+					"preSharedKey": client.PreSharedKey,
+					"keepAlive":    keepAliveStr(client.KeepAliveSeconds()),
+					"reverse":      client.Reverse,
+				}); err1 != nil {
+					logger.Debug("Error in adding client on", rt.Name(), ":", err1)
+					needRestart = true
 				}
 			}
-			cause = fmt.Errorf("attached client record(s) still present after rollback: %s", strings.Join(details, "; "))
+			continue
 		}
-		return needRestart || len(remaining) > 0, remaining, &ImportRollbackError{
-			RemainingEmails: remaining,
-			Cause:           cause,
+		if push && len(p.clients) > nodeBulkPushThreshold {
+			push = false
+		}
+		for _, client := range p.clients {
+			if !client.Enable {
+				push = false
+				continue
+			}
+			if push {
+				ctx, cancel := nodePushContext()
+				err1 := rt.AddClient(ctx, &p.ib, client)
+				cancel()
+				if err1 != nil {
+					logger.Warning("Error in adding client on", rt.Name(), ":", err1)
+					push = false
+				}
+			}
+		}
+		if push {
+			advancePushedInbound(rt, p.prevSettings, p.newSettings, &p.ib)
 		}
 	}
-	return needRestart, nil, nil
+	return needRestart
 }
 
 func applyPortableAccountsTx(tx *gorm.DB, items []ClientCreatePayload, inserted []int) error {
