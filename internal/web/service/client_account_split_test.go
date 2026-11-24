@@ -4,11 +4,13 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -653,5 +655,85 @@ func TestSplitInboundClientLiveXraySS2022HotSwapAndReverseOrderGuard(t *testing.
 		if rErr == nil {
 			t.Fatal("reversed AddUser->RemoveUser unexpectedly succeeded")
 		}
+	}
+}
+
+func TestSplitInboundClientRejectsReusingDeletedEmailWithTrafficHistory(t *testing.T) {
+	dbtest.InitDB(t, filepath.Join(t.TempDir(), "x-ui.db"))
+	ResetTrafficLedgerForTest()
+	StartTrafficWriter()
+	t.Cleanup(StopTrafficWriter)
+	spy := &recordingLocalRuntime{}
+	installRecordingRuntime(t, spy)
+
+	ibExitB := seedSS2022Inbound(t, 20012, "inbound-20012", testSSKeyA)
+	clientSvc := &ClientService{}
+	inboundSvc := &InboundService{}
+	accSvc := &AccountService{}
+	xraySvc := &XrayService{}
+
+	if _, err := clientSvc.Create(inboundSvc, &ClientCreatePayload{
+		InboundIds: []int{ibExitB.Id},
+		Client: model.Client{
+			Email:    "alice",
+			Password: testClientSSKey,
+			Enable:   true,
+		},
+	}); err != nil {
+		t.Fatalf("create alice: %v", err)
+	}
+	acc, err := accSvc.Create(ClientAccountMutation{Name: "alice"})
+	if err != nil {
+		t.Fatalf("create account: %v", err)
+	}
+
+	// Seed orphaned hourly traffic for a deleted target email not present in clients.
+	h := time.Date(2026, 11, 20, 10, 0, 0, 0, time.UTC).Unix()
+	if err := database.GetDB().Create(&model.TrafficHourly{
+		HourBucket: h, NodeId: 0, Email: "alice__exit-b", Up: 40, Down: 60,
+	}).Error; err != nil {
+		t.Fatalf("seed orphaned hourly: %v", err)
+	}
+
+	if _, err := accSvc.SplitInboundClient(inboundSvc, xraySvc, ClientAccountSplitRequest{
+		InboundId:   ibExitB.Id,
+		SourceEmail: "alice",
+		TargetEmail: "alice__exit-b",
+		AccountId:   &acc.Id,
+		LandingTag:  "to-exit-b",
+	}); !errors.Is(err, ErrLandingTagReassignmentWithHistory) {
+		t.Fatalf("SplitInboundClient(deleted target with hourly history) err = %v, want ErrLandingTagReassignmentWithHistory", err)
+	}
+
+	var cnt int64
+	if err := database.GetDB().Model(&model.ClientRecord{}).Where("email = ?", "alice__exit-b").Count(&cnt).Error; err != nil {
+		t.Fatal(err)
+	}
+	if cnt != 0 {
+		t.Fatalf("deleted target email was unexpectedly recreated: count=%d", cnt)
+	}
+
+	// Also verify a deleted target with only an unflushed pending delta racing with FlushTrafficLedger is rejected.
+	RecordTrafficDelta(time.Date(2026, 11, 20, 11, 0, 0, 0, time.UTC), 0, "alice__pending-b", 50, 50)
+	var wg sync.WaitGroup
+	var splitErr error
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		_ = FlushTrafficLedger()
+	}()
+	go func() {
+		defer wg.Done()
+		_, splitErr = accSvc.SplitInboundClient(inboundSvc, xraySvc, ClientAccountSplitRequest{
+			InboundId:   ibExitB.Id,
+			SourceEmail: "alice",
+			TargetEmail: "alice__pending-b",
+			AccountId:   &acc.Id,
+			LandingTag:  "to-exit-b",
+		})
+	}()
+	wg.Wait()
+	if !errors.Is(splitErr, ErrLandingTagReassignmentWithHistory) {
+		t.Fatalf("SplitInboundClient(deleted target with pending delta) err = %v, want ErrLandingTagReassignmentWithHistory", splitErr)
 	}
 }

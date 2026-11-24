@@ -154,8 +154,8 @@ func (s *AccessAuditService) TrustAlert(id uint, scope string) error {
 		if err != nil {
 			return err
 		}
-		canon := idMap.resolvePersistedAlertEmail(alert.Email)
-		cfg.TrustedClients = append(cfg.TrustedClients, idMap.alertStorageEmail(canon))
+		key, display, _ := idMap.resolvePersistedAlertKey(alert.Email)
+		cfg.TrustedClients = append(cfg.TrustedClients, idMap.alertStorageEmail(key, display))
 	case AuditTrustTarget, AuditTrustHost:
 		if sharing {
 			return ErrAuditTrustScope

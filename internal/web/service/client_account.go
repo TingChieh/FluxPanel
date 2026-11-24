@@ -105,10 +105,17 @@ type ClientAccountPortable struct {
 var ErrLandingTagReassignmentWithHistory = errors.New("cannot reassign landingTag for client with existing traffic history")
 
 func landingTagBucketEqual(a, b string) bool {
-	if isLegacyLandingTag(a) && isLegacyLandingTag(b) {
-		return true
-	}
-	return strings.EqualFold(strings.TrimSpace(a), strings.TrimSpace(b))
+	return landingTagBucketKey(a) == landingTagBucketKey(b)
+}
+
+func trafficTableHasPositiveRow(db *gorm.DB, modelPtr any, email string) (bool, error) {
+	var hit int
+	err := db.Model(modelPtr).
+		Select("1").
+		Where("email = ? AND (up > 0 OR down > 0)", email).
+		Limit(1).
+		Scan(&hit).Error
+	return hit == 1, err
 }
 
 func clientHasTrafficHistory(db *gorm.DB, email string) (bool, error) {
@@ -119,36 +126,21 @@ func clientHasTrafficHistory(db *gorm.DB, email string) (bool, error) {
 	hasHist := false
 	err := WithTrafficLedgerReadLock(func() error {
 		for k, d := range SnapshotPendingTraffic() {
-			if strings.EqualFold(k.Email, email) && (d.Up > 0 || d.Down > 0) {
+			if k.Email == email && (d.Up > 0 || d.Down > 0) {
 				hasHist = true
 				return nil
 			}
 		}
-		var count int64
-		if err := db.Model(&model.TrafficHourly{}).
-			Where("LOWER(email) = LOWER(?) AND (up > 0 OR down > 0)", email).
-			Limit(1).Count(&count).Error; err != nil {
-			return err
+		for _, table := range []any{&model.TrafficHourly{}, &model.TrafficDaily{}, &xray.ClientTraffic{}} {
+			found, err := trafficTableHasPositiveRow(db, table, email)
+			if err != nil {
+				return err
+			}
+			if found {
+				hasHist = true
+				return nil
+			}
 		}
-		if count > 0 {
-			hasHist = true
-			return nil
-		}
-		if err := db.Model(&model.TrafficDaily{}).
-			Where("LOWER(email) = LOWER(?) AND (up > 0 OR down > 0)", email).
-			Limit(1).Count(&count).Error; err != nil {
-			return err
-		}
-		if count > 0 {
-			hasHist = true
-			return nil
-		}
-		if err := db.Model(&xray.ClientTraffic{}).
-			Where("LOWER(email) = LOWER(?) AND (up > 0 OR down > 0)", email).
-			Limit(1).Count(&count).Error; err != nil {
-			return err
-		}
-		hasHist = count > 0
 		return nil
 	})
 	return hasHist, err

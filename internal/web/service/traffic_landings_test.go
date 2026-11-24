@@ -795,3 +795,77 @@ func TestTrafficLandings_HugePageNumberDoesNotOverflowOrPanic(t *testing.T) {
 		}
 	}
 }
+
+func TestTrafficLandings_RejectsCaseOnlyLandingTagRewriteWithHistory(t *testing.T) {
+	db := initTrafficLedgerTestDB(t)
+	ResetLiveSpeedsForTest()
+	t.Cleanup(ResetLiveSpeedsForTest)
+	setPanelTimeLocationForTest(t, "UTC")
+
+	now := time.Date(2026, 11, 20, 12, 0, 0, 0, time.UTC)
+	h := time.Date(2026, 11, 20, 10, 0, 0, 0, time.UTC).Unix()
+
+	acc := model.ClientAccount{Name: "alice", Enable: true}
+	if err := db.Create(&acc).Error; err != nil {
+		t.Fatalf("seed account: %v", err)
+	}
+	if err := db.Create(&[]model.ClientRecord{
+		{Email: "alice__exit-a", UUID: "u1", SubID: "s1", Enable: true, AccountID: &acc.Id, LandingTag: "to-exit-a"},
+		{Email: "alice__exit-zero", UUID: "u2", SubID: "s2", Enable: true, AccountID: &acc.Id, LandingTag: "to-exit-b"},
+	}).Error; err != nil {
+		t.Fatalf("seed clients: %v", err)
+	}
+	if err := db.Create(&model.TrafficHourly{
+		HourBucket: h, NodeId: 0, Email: "alice__exit-a", Up: 40, Down: 60,
+	}).Error; err != nil {
+		t.Fatalf("seed hourly: %v", err)
+	}
+
+	accSvc := &AccountService{}
+	_, _, err := accSvc.BindClients(nil, nil, acc.Id, ClientAccountBindRequest{
+		Emails:         []string{"alice__exit-a"},
+		LandingByEmail: map[string]string{"alice__exit-a": "to-Exit-a"},
+	})
+	if !errors.Is(err, ErrLandingTagReassignmentWithHistory) {
+		t.Fatalf("BindClients(to-exit-a -> to-Exit-a) err = %v, want ErrLandingTagReassignmentWithHistory", err)
+	}
+
+	svc := TrafficAnalyticsService{nowFn: func() time.Time { return now }}
+	res, err := svc.GetLandingsPage("day", "2026-11-20", "", "traffic", false, 1, 25)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c := res.Items[0].ByLanding["to-exit-a"]; !c.Assigned || c.Total != 100 {
+		t.Fatalf("to-exit-a attribution altered: %+v", res.Items[0].ByLanding)
+	}
+	if _, exists := res.Items[0].ByLanding["to-Exit-a"]; exists {
+		t.Fatalf("unexpected case-variant column to-Exit-a: %+v", res.Items[0].ByLanding)
+	}
+
+	// Zero-traffic child may still update casing freely.
+	if _, _, err := accSvc.BindClients(nil, nil, acc.Id, ClientAccountBindRequest{
+		Emails:         []string{"alice__exit-zero"},
+		LandingByEmail: map[string]string{"alice__exit-zero": "to-Exit-b"},
+	}); err != nil {
+		t.Fatalf("zero-traffic case update failed: %v", err)
+	}
+}
+
+func TestTrafficLandings_HistoryProbeUsesEmailIndex(t *testing.T) {
+	db := initTrafficLedgerTestDB(t)
+	var plans []struct {
+		Detail string `gorm:"column:detail"`
+	}
+	if err := db.Raw("EXPLAIN QUERY PLAN SELECT 1 FROM traffic_hourlies WHERE email = ? AND (up > 0 OR down > 0) LIMIT 1", "alice__exit-a").Scan(&plans).Error; err != nil {
+		t.Fatalf("EXPLAIN QUERY PLAN: %v", err)
+	}
+	usedIdx := false
+	for _, p := range plans {
+		if strings.Contains(p.Detail, "idx_traffic_hourly_email") {
+			usedIdx = true
+		}
+	}
+	if !usedIdx {
+		t.Fatalf("expected idx_traffic_hourly_email in query plan, got %+v", plans)
+	}
+}

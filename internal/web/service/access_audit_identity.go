@@ -1,7 +1,9 @@
 package service
 
 import (
+	"errors"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/TingChieh/FluxPanel/internal/database"
@@ -10,9 +12,42 @@ import (
 	"gorm.io/gorm"
 )
 
-// auditAccountPrefix marks persisted alert and TrustedClients entries scoped to a
-// logical ClientAccount so they cannot collide with another account's raw child email.
-const auditAccountPrefix = "account:"
+// auditAccountIDPrefix scopes persisted alert and TrustedClients keys to a stable
+// ClientAccount ID; "/" is forbidden in client emails so raw emails never collide.
+const auditAccountIDPrefix = "account/"
+
+// ErrAuditAlertNotFound reports that the requested alert ID no longer exists.
+var ErrAuditAlertNotFound = errors.New("audit alert not found; please reload alerts")
+
+type auditIdentityKey struct {
+	accountID int
+	rawLower  string
+}
+
+func (k auditIdentityKey) isAccount() bool {
+	return k.accountID > 0
+}
+
+func auditIdentityFold(s string) string {
+	return strings.ToLower(strings.TrimSpace(s))
+}
+
+func formatAuditAccountKey(accountID int) string {
+	return auditAccountIDPrefix + strconv.Itoa(accountID)
+}
+
+func parseAuditAccountID(v string) (int, bool) {
+	v = strings.TrimSpace(v)
+	if len(v) <= len(auditAccountIDPrefix) || !strings.EqualFold(v[:len(auditAccountIDPrefix)], auditAccountIDPrefix) {
+		return 0, false
+	}
+	rawID := v[len(auditAccountIDPrefix):]
+	id, err := strconv.Atoi(rawID)
+	if err != nil || id <= 0 || strconv.Itoa(id) != rawID {
+		return 0, false
+	}
+	return id, true
+}
 
 // resolveCanonicalAuditIdentity maps a raw client email to its logical account
 // name when bound to client_accounts, or returns the original email unchanged.
@@ -37,330 +72,305 @@ func resolveCanonicalAuditIdentityTx(tx *gorm.DB, email string) string {
 	if err == nil && row.Name != "" {
 		return row.Name
 	}
-	err = tx.Table("clients").
-		Select("client_accounts.name AS name").
-		Joins("JOIN client_accounts ON client_accounts.id = clients.account_id").
-		Where("LOWER(clients.email) = LOWER(?) AND clients.account_id IS NOT NULL", email).
-		Limit(1).
-		Scan(&row).Error
-	if err == nil && row.Name != "" {
-		return row.Name
+	idMap, err := loadAuditIdentityMap(tx)
+	if err != nil {
+		return email
 	}
-	return email
+	_, display := idMap.resolveRawKey(email)
+	return display
 }
 
-func parseAuditAccountPrefix(v string) (name string, ok bool) {
-	v = strings.TrimSpace(v)
-	if len(v) > len(auditAccountPrefix) && strings.EqualFold(v[:len(auditAccountPrefix)], auditAccountPrefix) {
-		name = strings.TrimSpace(v[len(auditAccountPrefix):])
-		if name != "" {
-			return name, true
-		}
-	}
-	return "", false
-}
-
-// auditIdentityMap caches raw-email <-> logical-account resolution for batch queries.
+// auditIdentityMap caches raw-email <-> stable ClientAccount ID resolution.
 type auditIdentityMap struct {
-	accountNames     map[string]struct{}
-	canonByLower     map[string]string
-	canonicalByEmail map[string]string
-	canonicalByLower map[string]string
-	membersByCanon   map[string][]string
+	accountNameByID    map[int]string
+	accountIDByName    map[string]int
+	accountIDByLower   map[string]int
+	accountIDByEmail   map[string]int
+	accountIDByLowMail map[string]int
+	membersByAccountID map[int][]string
 }
 
 func loadAuditIdentityMap(tx *gorm.DB) (*auditIdentityMap, error) {
 	m := &auditIdentityMap{
-		accountNames:     make(map[string]struct{}),
-		canonByLower:     make(map[string]string),
-		canonicalByEmail: make(map[string]string),
-		canonicalByLower: make(map[string]string),
-		membersByCanon:   make(map[string][]string),
+		accountNameByID:    make(map[int]string),
+		accountIDByName:    make(map[string]int),
+		accountIDByLower:   make(map[string]int),
+		accountIDByEmail:   make(map[string]int),
+		accountIDByLowMail: make(map[string]int),
+		membersByAccountID: make(map[int][]string),
 	}
 	if tx == nil {
 		return m, nil
 	}
-	var accNames []string
-	if err := tx.Model(&model.ClientAccount{}).Pluck("name", &accNames).Error; err != nil {
+	var accounts []struct {
+		Id   int
+		Name string
+	}
+	if err := tx.Model(&model.ClientAccount{}).Select("id", "name").Scan(&accounts).Error; err != nil {
 		return nil, err
 	}
-	for _, name := range accNames {
-		if name == "" {
+	for _, acc := range accounts {
+		if acc.Id <= 0 || acc.Name == "" {
 			continue
 		}
-		m.accountNames[name] = struct{}{}
-		m.canonByLower[strings.ToLower(name)] = name
+		m.accountNameByID[acc.Id] = acc.Name
+		m.accountIDByName[acc.Name] = acc.Id
+		m.accountIDByLower[auditIdentityFold(acc.Name)] = acc.Id
 	}
 
 	var rows []struct {
-		Email       string
-		AccountName string
+		Email     string
+		AccountID int
 	}
 	if err := tx.Table("clients").
-		Select("clients.email AS email, client_accounts.name AS account_name").
+		Select("clients.email AS email, clients.account_id AS account_id").
 		Joins("JOIN client_accounts ON client_accounts.id = clients.account_id").
 		Where("clients.account_id IS NOT NULL").
 		Scan(&rows).Error; err != nil {
 		return nil, err
 	}
-	seenByCanon := make(map[string]map[string]struct{})
+	seenByAcc := make(map[int]map[string]struct{})
 	for _, r := range rows {
-		if r.Email == "" || r.AccountName == "" {
+		if r.Email == "" || r.AccountID <= 0 {
 			continue
 		}
-		m.accountNames[r.AccountName] = struct{}{}
-		m.canonByLower[strings.ToLower(r.AccountName)] = r.AccountName
-		m.canonicalByEmail[r.Email] = r.AccountName
-		m.canonicalByLower[strings.ToLower(r.Email)] = r.AccountName
-		if seenByCanon[r.AccountName] == nil {
-			seenByCanon[r.AccountName] = make(map[string]struct{})
+		if _, exists := m.accountNameByID[r.AccountID]; !exists {
+			continue
 		}
-		if _, dup := seenByCanon[r.AccountName][r.Email]; !dup {
-			seenByCanon[r.AccountName][r.Email] = struct{}{}
-			m.membersByCanon[r.AccountName] = append(m.membersByCanon[r.AccountName], r.Email)
+		m.accountIDByEmail[r.Email] = r.AccountID
+		m.accountIDByLowMail[auditIdentityFold(r.Email)] = r.AccountID
+		if seenByAcc[r.AccountID] == nil {
+			seenByAcc[r.AccountID] = make(map[string]struct{})
+		}
+		if _, dup := seenByAcc[r.AccountID][r.Email]; !dup {
+			seenByAcc[r.AccountID][r.Email] = struct{}{}
+			m.membersByAccountID[r.AccountID] = append(m.membersByAccountID[r.AccountID], r.Email)
 		}
 	}
-	for canon := range m.membersByCanon {
-		sort.Strings(m.membersByCanon[canon])
+	for accID := range m.membersByAccountID {
+		sort.Strings(m.membersByAccountID[accID])
 	}
 	return m, nil
 }
 
-func (m *auditIdentityMap) hasAccount(canon string) bool {
-	if m == nil || canon == "" {
-		return false
-	}
-	if _, ok := m.accountNames[canon]; ok {
-		return true
-	}
-	_, ok := m.canonByLower[strings.ToLower(canon)]
-	return ok
-}
-
-// resolve maps a raw audit email (from dailies/IPs) to its owning account name or itself.
-func (m *auditIdentityMap) resolve(email string) string {
+// resolveRawKey maps a raw audit email (dailies/IPs/raw alerts) to its bound account or itself.
+func (m *auditIdentityMap) resolveRawKey(email string) (auditIdentityKey, string) {
 	email = strings.TrimSpace(email)
-	if m == nil || email == "" {
-		return email
+	if email == "" {
+		return auditIdentityKey{}, ""
 	}
-	if canon, ok := m.canonicalByEmail[email]; ok {
-		return canon
+	if m != nil {
+		if accID, ok := m.accountIDByEmail[email]; ok {
+			return auditIdentityKey{accountID: accID}, m.accountNameByID[accID]
+		}
+		if accID, ok := m.accountIDByLowMail[auditIdentityFold(email)]; ok {
+			return auditIdentityKey{accountID: accID}, m.accountNameByID[accID]
+		}
 	}
-	low := strings.ToLower(email)
-	if canon, ok := m.canonicalByLower[low]; ok {
-		return canon
-	}
-	if canon, ok := m.canonByLower[low]; ok {
-		return canon
-	}
-	return email
+	return auditIdentityKey{rawLower: auditIdentityFold(email)}, email
 }
 
-// resolveQueryIdentity resolves a user-supplied query (canonical account name or raw email).
-func (m *auditIdentityMap) resolveQueryIdentity(identity string) string {
+// resolveQueryKey resolves a user-supplied query (account/<id>, account name, or raw email).
+func (m *auditIdentityMap) resolveQueryKey(identity string) (auditIdentityKey, string) {
 	identity = strings.TrimSpace(identity)
-	if m == nil || identity == "" {
-		return identity
+	if identity == "" {
+		return auditIdentityKey{}, ""
 	}
-	if accName, ok := parseAuditAccountPrefix(identity); ok {
-		if canon, exists := m.canonByLower[strings.ToLower(accName)]; exists {
-			return canon
-		}
-		return accName
-	}
-	if _, ok := m.accountNames[identity]; ok {
-		return identity
-	}
-	if canon, ok := m.canonByLower[strings.ToLower(identity)]; ok {
-		return canon
-	}
-	return m.resolve(identity)
-}
-
-// resolvePersistedAlertEmail maps a persisted access_audit_alerts.email back to its
-// canonical identity; explicit "account:" rows stay account-scoped and raw rows follow child binding.
-func (m *auditIdentityMap) resolvePersistedAlertEmail(stored string) string {
-	stored = strings.TrimSpace(stored)
-	if m == nil || stored == "" {
-		return stored
-	}
-	if accName, ok := parseAuditAccountPrefix(stored); ok {
-		if canon, exists := m.canonByLower[strings.ToLower(accName)]; exists {
-			return canon
-		}
-		return accName
-	}
-	return m.resolve(stored)
-}
-
-// alertStorageEmail returns the persisted access_audit_alerts.email key for canon.
-func (m *auditIdentityMap) alertStorageEmail(canon string) string {
-	if m.hasAccount(canon) {
-		return auditAccountPrefix + canon
-	}
-	return canon
-}
-
-func (m *auditIdentityMap) isBoundToOtherAccount(rawEmail, canon string) bool {
-	if m == nil || rawEmail == "" {
-		return false
-	}
-	if owner, ok := m.canonicalByEmail[rawEmail]; ok {
-		return owner != canon
-	}
-	if owner, ok := m.canonicalByLower[strings.ToLower(rawEmail)]; ok {
-		return owner != canon
-	}
-	return false
-}
-
-func (m *auditIdentityMap) members(canon string) []string {
-	if m == nil || canon == "" {
-		return nil
-	}
-	return m.membersByCanon[canon]
-}
-
-// queryEmailsForCanonical returns raw daily/IP emails belonging to an already-canonical identity.
-func (m *auditIdentityMap) queryEmailsForCanonical(canon string) []string {
-	canon = strings.TrimSpace(canon)
-	if canon == "" {
-		return nil
-	}
-	seen := make(map[string]struct{})
-	out := make([]string, 0, len(m.members(canon))+1)
-	add := func(v string) {
-		if v == "" {
-			return
-		}
-		if _, dup := seen[v]; dup {
-			return
-		}
-		seen[v] = struct{}{}
-		out = append(out, v)
-	}
-	for _, member := range m.members(canon) {
-		add(member)
-	}
-	// Include canonical name for pre-split history only when it is not bound as another account's child.
-	if !m.isBoundToOtherAccount(canon, canon) {
-		add(canon)
-	}
-	sort.Strings(out)
-	return out
-}
-
-// alertStorageEmailsForCanonical returns all persisted alert email keys belonging to canon.
-func (m *auditIdentityMap) alertStorageEmailsForCanonical(canon string) []string {
-	canon = strings.TrimSpace(canon)
-	if canon == "" {
-		return nil
-	}
-	raw := m.queryEmailsForCanonical(canon)
-	seen := make(map[string]struct{}, len(raw)+1)
-	out := make([]string, 0, len(raw)+1)
-	add := func(v string) {
-		if v == "" {
-			return
-		}
-		if _, dup := seen[v]; dup {
-			return
-		}
-		seen[v] = struct{}{}
-		out = append(out, v)
-	}
-	if m.hasAccount(canon) {
-		add(auditAccountPrefix + canon)
-	}
-	for _, e := range raw {
-		add(e)
-	}
-	sort.Strings(out)
-	return out
-}
-
-func (m *auditIdentityMap) resolveTrustedEntry(entry string) (canon string, ok bool) {
-	entry = strings.TrimSpace(entry)
-	if entry == "" {
-		return "", false
-	}
-	if accName, isAcc := parseAuditAccountPrefix(entry); isAcc {
+	if accID, ok := parseAuditAccountID(identity); ok {
 		if m != nil {
-			if c, exists := m.canonByLower[strings.ToLower(accName)]; exists {
-				return c, true
+			if name, exists := m.accountNameByID[accID]; exists {
+				return auditIdentityKey{accountID: accID}, name
 			}
 		}
-		return "", false
+		return auditIdentityKey{accountID: accID}, identity
 	}
-	if m == nil {
-		return entry, true
+	if m != nil {
+		if accID, ok := m.accountIDByName[identity]; ok {
+			return auditIdentityKey{accountID: accID}, m.accountNameByID[accID]
+		}
+		if accID, ok := m.accountIDByLower[auditIdentityFold(identity)]; ok {
+			return auditIdentityKey{accountID: accID}, m.accountNameByID[accID]
+		}
 	}
-	// Bare entries follow raw-email ownership first so one entry never trusts two accounts.
-	return m.resolve(entry), true
+	return m.resolveRawKey(identity)
 }
 
-func (m *auditIdentityMap) isTrustedCanonical(cfg AuditConfig, canon string) bool {
-	canon = strings.TrimSpace(canon)
-	if canon == "" {
+// resolvePersistedAlertKey maps access_audit_alerts.email back to its canonical identity key.
+func (m *auditIdentityMap) resolvePersistedAlertKey(stored string) (auditIdentityKey, string, bool) {
+	stored = strings.TrimSpace(stored)
+	if stored == "" {
+		return auditIdentityKey{}, "", false
+	}
+	if accID, ok := parseAuditAccountID(stored); ok {
+		if m != nil {
+			if name, exists := m.accountNameByID[accID]; exists {
+				return auditIdentityKey{accountID: accID}, name, true
+			}
+		}
+		return auditIdentityKey{accountID: accID}, stored, true
+	}
+	key, display := m.resolveRawKey(stored)
+	return key, display, false
+}
+
+// alertStorageEmail returns the persisted access_audit_alerts.email / TrustedClients key.
+func (m *auditIdentityMap) alertStorageEmail(key auditIdentityKey, fallbackRaw string) string {
+	if key.isAccount() {
+		return formatAuditAccountKey(key.accountID)
+	}
+	return strings.TrimSpace(fallbackRaw)
+}
+
+func (m *auditIdentityMap) membersForKey(key auditIdentityKey) []string {
+	if m == nil || !key.isAccount() {
+		return nil
+	}
+	return m.membersByAccountID[key.accountID]
+}
+
+func (m *auditIdentityMap) resolveTrustedEntry(entry string) (auditIdentityKey, bool) {
+	entry = strings.TrimSpace(entry)
+	if entry == "" {
+		return auditIdentityKey{}, false
+	}
+	if accID, isAcc := parseAuditAccountID(entry); isAcc {
+		if m != nil {
+			if _, exists := m.accountNameByID[accID]; exists {
+				return auditIdentityKey{accountID: accID}, true
+			}
+		}
+		return auditIdentityKey{}, false
+	}
+	if m == nil {
+		return auditIdentityKey{rawLower: auditIdentityFold(entry)}, true
+	}
+	// Bare entries follow raw-email ownership first so one entry never trusts two accounts.
+	if accID, ok := m.accountIDByEmail[entry]; ok {
+		return auditIdentityKey{accountID: accID}, true
+	}
+	if accID, ok := m.accountIDByLowMail[auditIdentityFold(entry)]; ok {
+		return auditIdentityKey{accountID: accID}, true
+	}
+	if accID, ok := m.accountIDByName[entry]; ok {
+		return auditIdentityKey{accountID: accID}, true
+	}
+	if accID, ok := m.accountIDByLower[auditIdentityFold(entry)]; ok {
+		return auditIdentityKey{accountID: accID}, true
+	}
+	return auditIdentityKey{rawLower: auditIdentityFold(entry)}, true
+}
+
+func (m *auditIdentityMap) isTrustedKey(cfg AuditConfig, key auditIdentityKey) bool {
+	if !key.isAccount() && key.rawLower == "" {
 		return false
 	}
 	for _, entry := range cfg.TrustedClients {
 		target, ok := m.resolveTrustedEntry(entry)
-		if ok && strings.EqualFold(target, canon) {
+		if ok && target == key {
 			return true
 		}
 	}
 	return false
 }
 
-// dedupeCanonicalAuditAlerts normalizes persisted alert emails to display names without double-counting.
-func dedupeCanonicalAuditAlerts(alerts []model.AccessAuditAlert, idMap *auditIdentityMap) []model.AccessAuditAlert {
+func sortAuditAlerts(alerts []model.AccessAuditAlert) {
+	sort.Slice(alerts, func(i, j int) bool {
+		ai, aj := alerts[i], alerts[j]
+		if ai.Acked != aj.Acked {
+			return !ai.Acked
+		}
+		if ai.Severity != aj.Severity {
+			return ai.Severity > aj.Severity
+		}
+		if ai.CreatedAt != aj.CreatedAt {
+			return ai.CreatedAt > aj.CreatedAt
+		}
+		return ai.Id < aj.Id
+	})
+}
+
+type canonicalAlertGroupKey struct {
+	date      string
+	identity  auditIdentityKey
+	alertType string
+	ruleName  string
+	target    string
+}
+
+type canonicalDateKey struct {
+	date     string
+	identity auditIdentityKey
+}
+
+type dedupedAuditAlert struct {
+	alert    model.AccessAuditAlert
+	identity auditIdentityKey
+}
+
+func sortDedupedAuditAlerts(items []dedupedAuditAlert) {
+	sort.Slice(items, func(i, j int) bool {
+		ai, aj := items[i].alert, items[j].alert
+		if ai.Acked != aj.Acked {
+			return !ai.Acked
+		}
+		if ai.Severity != aj.Severity {
+			return ai.Severity > aj.Severity
+		}
+		if ai.CreatedAt != aj.CreatedAt {
+			return ai.CreatedAt > aj.CreatedAt
+		}
+		return ai.Id < aj.Id
+	})
+}
+
+func dedupeCanonicalAuditAlertsWithKeys(alerts []model.AccessAuditAlert, idMap *auditIdentityMap) []dedupedAuditAlert {
 	if len(alerts) == 0 {
-		return alerts
+		return nil
 	}
 	type taggedAlert struct {
 		alert     model.AccessAuditAlert
+		identity  auditIdentityKey
 		canonical bool
 	}
 	tagged := make([]taggedAlert, len(alerts))
-	normalized := make([]model.AccessAuditAlert, len(alerts))
+	hasCurrentConcurrent := make(map[canonicalDateKey]struct{})
 	for i, a := range alerts {
-		_, isCanon := parseAuditAccountPrefix(a.Email)
-		a.Email = idMap.resolvePersistedAlertEmail(a.Email)
-		tagged[i] = taggedAlert{alert: a, canonical: isCanon}
-		normalized[i] = a
-	}
-
-	// Track whether each day/client has a current concurrent-subnets alert to hide legacy duplicates.
-	hasCurrentConcurrent := make(map[auditPair]struct{})
-	for _, a := range normalized {
+		key, display, isCanon := idMap.resolvePersistedAlertKey(a.Email)
+		a.Email = display
+		tagged[i] = taggedAlert{alert: a, identity: key, canonical: isCanon}
 		if a.AlertType == AuditAlertAccountSharing && a.RuleName == auditRuleConcurrentSubnets && a.Target == auditTargetConcurrentSubnets {
-			hasCurrentConcurrent[auditPair{date: a.Date, email: a.Email}] = struct{}{}
+			hasCurrentConcurrent[canonicalDateKey{date: a.Date, identity: key}] = struct{}{}
 		}
 	}
 
-	byKey := make(map[auditAlertKey]int, len(tagged))
+	byKey := make(map[canonicalAlertGroupKey]int, len(tagged))
 	isCanonOut := make([]bool, 0, len(tagged))
-	out := make([]model.AccessAuditAlert, 0, len(tagged))
+	out := make([]dedupedAuditAlert, 0, len(tagged))
 	for _, item := range tagged {
 		a := item.alert
 		if a.AlertType == AuditAlertAccountSharing && a.RuleName == auditRuleConcurrentSubnets && a.Target == auditTargetLegacyConcurrentSubnets {
-			if _, dup := hasCurrentConcurrent[auditPair{date: a.Date, email: a.Email}]; dup {
+			if _, dup := hasCurrentConcurrent[canonicalDateKey{date: a.Date, identity: item.identity}]; dup {
 				continue
 			}
 		}
-		k := keyOfAlert(a)
+		k := canonicalAlertGroupKey{
+			date:      a.Date,
+			identity:  item.identity,
+			alertType: a.AlertType,
+			ruleName:  a.RuleName,
+			target:    a.Target,
+		}
 		if idx, dup := byKey[k]; dup {
-			// An authoritative "account:" row already sums all children; ignore coexisting raw rows.
+			// An authoritative "account/<id>" row already sums all children; ignore coexisting raw rows.
 			if isCanonOut[idx] && !item.canonical {
 				continue
 			}
 			if !isCanonOut[idx] && item.canonical {
-				out[idx] = a
+				out[idx] = dedupedAuditAlert{alert: a, identity: item.identity}
 				isCanonOut[idx] = true
 				continue
 			}
-			cur := &out[idx]
+			cur := &out[idx].alert
 			if a.Severity > cur.Severity {
 				cur.Severity = a.Severity
 			}
@@ -374,25 +384,22 @@ func dedupeCanonicalAuditAlerts(alerts []model.AccessAuditAlert, idMap *auditIde
 			continue
 		}
 		byKey[k] = len(out)
-		out = append(out, a)
+		out = append(out, dedupedAuditAlert{alert: a, identity: item.identity})
 		isCanonOut = append(isCanonOut, item.canonical)
 	}
+	sortDedupedAuditAlerts(out)
 	return out
 }
 
-func lowerStrings(items []string) []string {
-	seen := make(map[string]struct{}, len(items))
-	out := make([]string, 0, len(items))
-	for _, s := range items {
-		low := strings.ToLower(strings.TrimSpace(s))
-		if low == "" {
-			continue
-		}
-		if _, dup := seen[low]; dup {
-			continue
-		}
-		seen[low] = struct{}{}
-		out = append(out, low)
+// dedupeCanonicalAuditAlerts normalizes persisted alert emails to display names without double-counting.
+func dedupeCanonicalAuditAlerts(alerts []model.AccessAuditAlert, idMap *auditIdentityMap) []model.AccessAuditAlert {
+	if len(alerts) == 0 {
+		return alerts
+	}
+	items := dedupeCanonicalAuditAlertsWithKeys(alerts, idMap)
+	out := make([]model.AccessAuditAlert, len(items))
+	for i, item := range items {
+		out[i] = item.alert
 	}
 	return out
 }

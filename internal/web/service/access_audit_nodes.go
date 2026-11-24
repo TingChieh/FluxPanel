@@ -262,49 +262,132 @@ func describeAuditSources(sources map[int]struct{}, names map[int]string) string
 	return strings.Join(labels, ", ")
 }
 
-// consolidateLegacyAccountAlerts migrates pre-binding raw-email alert rows into the
-// canonical "account:" row while preserving ack state and avoiding double-counted hits.
-func consolidateLegacyAccountAlerts(tx *gorm.DB, idMap *auditIdentityMap, canon string, alert *model.AccessAuditAlert, reopenOnGrowth bool) error {
-	if !idMap.hasAccount(canon) {
-		return nil
-	}
-	legacyEmails := lowerStrings(idMap.queryEmailsForCanonical(canon))
-	if len(legacyEmails) == 0 {
-		return nil
-	}
+// upsertCanonicalAuditAlert persists an alert while promoting pre-binding or case-variant
+// rows in place so existing alert IDs and ack state survive routine refreshes.
+func upsertCanonicalAuditAlert(tx *gorm.DB, idMap *auditIdentityMap, key auditIdentityKey, alert *model.AccessAuditAlert, reopenOnGrowth bool) error {
 	targets := []string{alert.Target}
 	if alert.AlertType == AuditAlertAccountSharing && alert.RuleName == auditRuleConcurrentSubnets {
 		targets = []string{auditTargetConcurrentSubnets, auditTargetLegacyConcurrentSubnets}
 	}
-	var legacyRows []model.AccessAuditAlert
-	for _, batch := range chunkStrings(legacyEmails, sqlInChunk) {
-		var page []model.AccessAuditAlert
-		if err := tx.Where("date = ? AND LOWER(email) IN ? AND alert_type = ? AND rule_name = ? AND target IN ?",
-			alert.Date, batch, alert.AlertType, alert.RuleName, targets).
-			Find(&page).Error; err != nil {
+	var candidates []model.AccessAuditAlert
+	if err := tx.Where("date = ? AND alert_type = ? AND rule_name = ? AND target IN ?",
+		alert.Date, alert.AlertType, alert.RuleName, targets).
+		Find(&candidates).Error; err != nil {
+		return err
+	}
+	var canonRows, legacyRows []model.AccessAuditAlert
+	for _, r := range candidates {
+		rk, _, isCanon := idMap.resolvePersistedAlertKey(r.Email)
+		if rk != key {
+			continue
+		}
+		if (key.isAccount() && isCanon) || (!key.isAccount() && r.Email == alert.Email) {
+			canonRows = append(canonRows, r)
+		} else {
+			legacyRows = append(legacyRows, r)
+		}
+	}
+
+	if len(canonRows) > 0 {
+		sortAuditAlerts(canonRows)
+		keeperIdx := 0
+		for i, r := range canonRows {
+			if r.Target == alert.Target {
+				keeperIdx = i
+				break
+			}
+		}
+		keeper := canonRows[keeperIdx]
+		maxPrevHits := keeper.HitCount
+		allAcked := keeper.Acked
+		var deleteIDs []uint
+		for i, r := range canonRows {
+			if i == keeperIdx {
+				continue
+			}
+			deleteIDs = append(deleteIDs, r.Id)
+			maxPrevHits = max(maxPrevHits, r.HitCount)
+			allAcked = allAcked && r.Acked
+		}
+		for _, r := range legacyRows {
+			deleteIDs = append(deleteIDs, r.Id)
+			maxPrevHits = max(maxPrevHits, r.HitCount)
+		}
+		if len(deleteIDs) > 0 {
+			if err := tx.Where("id IN ?", deleteIDs).Delete(&model.AccessAuditAlert{}).Error; err != nil {
+				return err
+			}
+		}
+		mergedAcked := allAcked && (!reopenOnGrowth || alert.HitCount <= maxPrevHits)
+		updates := map[string]any{
+			"email":      alert.Email,
+			"target":     alert.Target,
+			"created_at": alert.CreatedAt,
+			"severity":   alert.Severity,
+			"hit_count":  alert.HitCount,
+			"detail":     alert.Detail,
+			"acked":      mergedAcked,
+		}
+		if alert.SrcIP != "" {
+			updates["src_ip"] = alert.SrcIP
+		}
+		if err := tx.Model(&model.AccessAuditAlert{}).Where("id = ?", keeper.Id).Updates(updates).Error; err != nil {
 			return err
 		}
-		legacyRows = append(legacyRows, page...)
-	}
-	if len(legacyRows) == 0 {
+		alert.Id = keeper.Id
+		alert.Acked = mergedAcked
 		return nil
 	}
-	allAcked := true
-	var maxLegacyHits int64
-	ids := make([]uint, 0, len(legacyRows))
-	for _, lr := range legacyRows {
-		ids = append(ids, lr.Id)
-		if !lr.Acked {
-			allAcked = false
+
+	if len(legacyRows) > 0 {
+		sortAuditAlerts(legacyRows)
+		keeper := legacyRows[0]
+		allAcked := true
+		var maxLegacyHits int64
+		var deleteIDs []uint
+		for i, r := range legacyRows {
+			if i > 0 {
+				deleteIDs = append(deleteIDs, r.Id)
+			}
+			if !r.Acked {
+				allAcked = false
+			}
+			maxLegacyHits = max(maxLegacyHits, r.HitCount)
 		}
-		if lr.HitCount > maxLegacyHits {
-			maxLegacyHits = lr.HitCount
+		if len(deleteIDs) > 0 {
+			if err := tx.Where("id IN ?", deleteIDs).Delete(&model.AccessAuditAlert{}).Error; err != nil {
+				return err
+			}
 		}
+		mergedAcked := allAcked && (!reopenOnGrowth || alert.HitCount <= maxLegacyHits)
+		updates := map[string]any{
+			"email":      alert.Email,
+			"target":     alert.Target,
+			"created_at": alert.CreatedAt,
+			"severity":   alert.Severity,
+			"hit_count":  alert.HitCount,
+			"detail":     alert.Detail,
+			"acked":      mergedAcked,
+		}
+		if alert.SrcIP != "" {
+			updates["src_ip"] = alert.SrcIP
+		}
+		if err := tx.Model(&model.AccessAuditAlert{}).Where("id = ?", keeper.Id).Updates(updates).Error; err != nil {
+			return err
+		}
+		alert.Id = keeper.Id
+		alert.Acked = mergedAcked
+		return nil
 	}
-	if allAcked && (!reopenOnGrowth || alert.HitCount <= maxLegacyHits) {
-		alert.Acked = true
-	}
-	return tx.Where("id IN ?", ids).Delete(&model.AccessAuditAlert{}).Error
+
+	return upsertAuditAlert(tx, *alert, reopenOnGrowth)
+}
+
+type canonHintKey struct {
+	date     string
+	identity auditIdentityKey
+	domain   string
+	port     int
 }
 
 // refreshAuditAlerts derives each logical client/day's alerts from the aggregate tables
@@ -318,90 +401,115 @@ func refreshAuditAlerts(tx *gorm.DB, pairs map[auditPair]struct{}, cfg AuditConf
 	if err != nil {
 		return nil, err
 	}
-	canonPairs := make(map[auditPair]struct{}, len(pairs))
+	pairsByDate := make(map[string]map[auditIdentityKey]string)
 	for p := range pairs {
-		canonPairs[auditPair{date: p.date, email: idMap.resolve(p.email)}] = struct{}{}
-	}
-	canonHints := make(map[dailyAggKey]string, len(srcHints))
-	for k, ip := range srcHints {
-		ck := dailyAggKey{date: k.date, email: idMap.resolve(k.email), domain: k.domain, port: k.port}
-		if ip != "" {
-			canonHints[ck] = ip
+		key, display := idMap.resolveRawKey(p.email)
+		if pairsByDate[p.date] == nil {
+			pairsByDate[p.date] = make(map[auditIdentityKey]string)
 		}
+		if _, exists := pairsByDate[p.date][key]; !exists {
+			pairsByDate[p.date][key] = display
+		}
+	}
+	canonHints := make(map[canonHintKey]string, len(srcHints))
+	for k, ip := range srcHints {
+		if ip == "" {
+			continue
+		}
+		key, _ := idMap.resolveRawKey(k.email)
+		canonHints[canonHintKey{date: k.date, identity: key, domain: k.domain, port: k.port}] = ip
 	}
 
 	names, err := auditSourceNames(tx)
 	if err != nil {
 		return nil, err
 	}
-	for p := range canonPairs {
-		memberEmails := lowerStrings(idMap.queryEmailsForCanonical(p.email))
-		if len(memberEmails) == 0 {
-			continue
-		}
-		storageEmail := idMap.alertStorageEmail(p.email)
-		alertEmails := lowerStrings(idMap.alertStorageEmailsForCanonical(p.email))
-		var rows []model.AccessAuditDaily
-		for _, batch := range chunkStrings(memberEmails, sqlInChunk) {
-			var page []model.AccessAuditDaily
-			if err := tx.Where("date = ? AND LOWER(email) IN ? AND risk_level > ? AND rule_hit <> ''", p.date, batch, AuditRiskNone).
-				Find(&page).Error; err != nil {
-				return nil, err
-			}
-			rows = append(rows, page...)
-		}
-		type targetAgg struct {
-			sample  model.AccessAuditDaily
-			hits    int64
-			last    int64
-			sources map[int]struct{}
-		}
-		groups := make(map[dailyAggKey]*targetAgg)
-		for _, r := range rows {
-			k := dailyAggKey{date: r.Date, email: p.email, domain: r.Domain, port: r.Port}
-			g, ok := groups[k]
-			if !ok {
-				g = &targetAgg{sample: r, sources: make(map[int]struct{})}
-				groups[k] = g
-			}
-			g.hits += r.HitCount
-			if r.RiskLevel > g.sample.RiskLevel {
-				g.sample = r
-			}
-			g.last = max(g.last, r.LastSeen)
-			g.sources[r.NodeId] = struct{}{}
-		}
-		for k, g := range groups {
-			alert := newTargetAlert(k.date, storageEmail, k.domain, k.port, g.sample.Category, g.sample.RiskLevel,
-				g.sample.RuleHit, g.hits, g.last, canonHints[k])
-			alert.Detail += " via " + describeAuditSources(g.sources, names)
-			if err := consolidateLegacyAccountAlerts(tx, idMap, p.email, &alert, false); err != nil {
-				return nil, err
-			}
-			if err := upsertAuditAlert(tx, alert, false); err != nil {
-				return nil, err
-			}
-			produced[keyOfAlert(alert)] = struct{}{}
-		}
-
-		emitted, err := evaluateAccountSharing(tx, p.date, p.email, cfg, idMap)
-		if err != nil {
+	for dateStr, keys := range pairsByDate {
+		var dateRiskRows []model.AccessAuditDaily
+		if err := tx.Where("date = ? AND risk_level > ? AND rule_hit <> ''", dateStr, AuditRiskNone).
+			Find(&dateRiskRows).Error; err != nil {
 			return nil, err
 		}
-		for _, a := range emitted {
-			produced[keyOfAlert(a)] = struct{}{}
+		riskByKey := make(map[auditIdentityKey][]model.AccessAuditDaily)
+		for _, r := range dateRiskRows {
+			rk, _ := idMap.resolveRawKey(r.Email)
+			if _, wanted := keys[rk]; wanted {
+				riskByKey[rk] = append(riskByKey[rk], r)
+			}
+		}
+
+		var dateIPRows []model.AccessAuditClientIP
+		if err := tx.Where("date = ?", dateStr).Find(&dateIPRows).Error; err != nil {
+			return nil, err
+		}
+		ipsByKey := make(map[auditIdentityKey][]model.AccessAuditClientIP)
+		for _, r := range dateIPRows {
+			rk, _ := idMap.resolveRawKey(r.Email)
+			if _, wanted := keys[rk]; wanted {
+				ipsByKey[rk] = append(ipsByKey[rk], r)
+			}
+		}
+
+		for key, fallbackRaw := range keys {
+			storageEmail := idMap.alertStorageEmail(key, fallbackRaw)
+			if storageEmail == "" {
+				continue
+			}
+			type targetAgg struct {
+				sample  model.AccessAuditDaily
+				hits    int64
+				last    int64
+				sources map[int]struct{}
+			}
+			type targetKey struct {
+				domain string
+				port   int
+			}
+			groups := make(map[targetKey]*targetAgg)
+			for _, r := range riskByKey[key] {
+				tk := targetKey{domain: r.Domain, port: r.Port}
+				g, ok := groups[tk]
+				if !ok {
+					g = &targetAgg{sample: r, sources: make(map[int]struct{})}
+					groups[tk] = g
+				}
+				g.hits += r.HitCount
+				if r.RiskLevel > g.sample.RiskLevel {
+					g.sample = r
+				}
+				g.last = max(g.last, r.LastSeen)
+				g.sources[r.NodeId] = struct{}{}
+			}
+			for tk, g := range groups {
+				hk := canonHintKey{date: dateStr, identity: key, domain: tk.domain, port: tk.port}
+				alert := newTargetAlert(dateStr, storageEmail, tk.domain, tk.port, g.sample.Category, g.sample.RiskLevel,
+					g.sample.RuleHit, g.hits, g.last, canonHints[hk])
+				alert.Detail += " via " + describeAuditSources(g.sources, names)
+				if err := upsertCanonicalAuditAlert(tx, idMap, key, &alert, false); err != nil {
+					return nil, err
+				}
+				produced[keyOfAlert(alert)] = struct{}{}
+			}
+
+			emitted, err := evaluateAccountSharing(tx, dateStr, key, fallbackRaw, ipsByKey[key], cfg, idMap)
+			if err != nil {
+				return nil, err
+			}
+			for _, a := range emitted {
+				produced[keyOfAlert(a)] = struct{}{}
+			}
 		}
 
 		var unacked []model.AccessAuditAlert
-		for _, batch := range chunkStrings(alertEmails, sqlInChunk) {
-			var page []model.AccessAuditAlert
-			if err := tx.Where("date = ? AND LOWER(email) IN ? AND acked = ?", p.date, batch, false).Find(&page).Error; err != nil {
-				return nil, err
-			}
-			unacked = append(unacked, page...)
+		if err := tx.Where("date = ? AND acked = ?", dateStr, false).Find(&unacked).Error; err != nil {
+			return nil, err
 		}
 		var stale []uint
 		for _, a := range unacked {
+			ak, _, _ := idMap.resolvePersistedAlertKey(a.Email)
+			if _, wanted := keys[ak]; !wanted {
+				continue
+			}
 			if _, ok := produced[keyOfAlert(a)]; !ok {
 				stale = append(stale, a.Id)
 			}

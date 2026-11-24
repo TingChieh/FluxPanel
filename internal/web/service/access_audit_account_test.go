@@ -1,6 +1,8 @@
 package service
 
 import (
+	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -238,7 +240,7 @@ func TestAccessAuditTrustedClientsMatchesLogicalNameAndOriginalEmail(t *testing.
 
 	t.Run("trusted logical name and TrustAlert clear alerts across landings and dedupe sensitive alerts", func(t *testing.T) {
 		initAuditTestDB(t)
-		seedAuditLogicalAccount(t, "bob", map[string]string{
+		bob := seedAuditLogicalAccount(t, "bob", map[string]string{
 			"bob__exit-a": "to-exit-a",
 			"bob__exit-b": "to-exit-b",
 			"bob__exit-c": "to-exit-c",
@@ -289,8 +291,9 @@ func TestAccessAuditTrustedClientsMatchesLogicalNameAndOriginalEmail(t *testing.
 		if got := sharingAlertsFor(t, svc, "2026-11-19", "bob"); len(got) != 0 {
 			t.Fatalf("TrustAlert(client) did not clear sharing alert: %v", got)
 		}
-		if got := svc.GetConfig().TrustedClients; !slices.Equal(got, []string{"account:bob"}) {
-			t.Fatalf("TrustedClients = %v, want [account:bob]", got)
+		wantTrust := fmt.Sprintf("account/%d", bob.Id)
+		if got := svc.GetConfig().TrustedClients; !slices.Equal(got, []string{wantTrust}) {
+			t.Fatalf("TrustedClients = %v, want [%s]", got, wantTrust)
 		}
 	})
 }
@@ -562,5 +565,286 @@ func TestAccessAuditCaseVariantsMatchAcrossSummaryDetailAndAlerts(t *testing.T) 
 	// Original raw email casing evidence must be preserved unchanged in detail rows.
 	if len(detail.Domains) != 1 || len(detail.Domains[0].Subdomains) != 1 || !slices.Equal(detail.Domains[0].Subdomains[0].Emails, []string{"ALPHA-CHILD"}) {
 		t.Fatalf("detail subdomain emails = %+v, want original [ALPHA-CHILD]", detail.Domains)
+	}
+}
+
+func TestAccessAuditTrustAndAlertsFollowRenamedAccountNotNewSameNameAccount(t *testing.T) {
+	initAuditTestDB(t)
+	acc1 := seedAuditLogicalAccount(t, "alice", map[string]string{
+		"alice__exit-a": "to-exit-a",
+		"alice__exit-b": "to-exit-b",
+		"alice__exit-c": "to-exit-c",
+	})
+	svc := &AccessAuditService{}
+	cfg := svc.GetConfig()
+	cfg.SensitiveDomains = []string{"restricted.example"}
+	if err := svc.SaveConfig(cfg, false); err != nil {
+		t.Fatal(err)
+	}
+
+	var b strings.Builder
+	for _, min := range []int{2, 12} {
+		writeBurst(&b, "2026/11/19", 15, min, 3, "198.51.100.1", "alice__exit-a")
+		writeBurst(&b, "2026/11/19", 15, min, 3, "203.0.113.2", "alice__exit-b")
+		writeBurst(&b, "2026/11/19", 15, min, 3, "192.0.2.3", "alice__exit-c")
+	}
+	b.WriteString("2026/11/19 15:05:00.000000 from tcp:198.51.100.1:50001 accepted tcp:sub.restricted.example:443 [in-1 >> to-exit-a] email: alice__exit-a\n")
+	ingestAuditLines(t, svc, b.String())
+
+	alertsBefore, err := svc.GetAlerts("2026-11-19", "alice", false, 20)
+	if err != nil || len(alertsBefore) != 2 {
+		t.Fatalf("precondition alerts = %+v (%v), want 2", alertsBefore, err)
+	}
+	var sharingID uint
+	for _, a := range alertsBefore {
+		if a.AlertType == AuditAlertAccountSharing {
+			sharingID = a.Id
+		}
+	}
+	if err := svc.TrustAlert(sharingID, AuditTrustClient); err != nil {
+		t.Fatalf("TrustAlert: %v", err)
+	}
+
+	// Rename account 1 from "alice" to "alice-renamed".
+	if err := database.GetDB().Model(&model.ClientAccount{}).Where("id = ?", acc1.Id).Update("name", "alice-renamed").Error; err != nil {
+		t.Fatalf("rename account: %v", err)
+	}
+	// Ingest additional sharing bursts for acc1; trust must still follow account ID 1 after rename.
+	var bRenamed strings.Builder
+	for _, min := range []int{2, 12} {
+		writeBurst(&bRenamed, "2026/11/19", 17, min, 3, "198.51.100.41", "alice__exit-a")
+		writeBurst(&bRenamed, "2026/11/19", 17, min, 3, "203.0.113.42", "alice__exit-b")
+		writeBurst(&bRenamed, "2026/11/19", 17, min, 3, "192.0.2.43", "alice__exit-c")
+	}
+	ingestAuditLines(t, svc, bRenamed.String())
+	renamedAlerts, err := svc.GetAlerts("2026-11-19", "alice-renamed", false, 20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(renamedAlerts) != 1 || renamedAlerts[0].Email != "alice-renamed" || renamedAlerts[0].AlertType != AuditAlertSensitiveDomain {
+		t.Fatalf("renamed account lost old alerts or lost trust: %+v", renamedAlerts)
+	}
+
+	// Create a brand new account named "alice" and ingest sharing logs; it must NOT inherit acc1's trust or alerts.
+	seedAuditLogicalAccount(t, "alice", map[string]string{
+		"alice2__exit-a": "to-exit-a",
+		"alice2__exit-b": "to-exit-b",
+		"alice2__exit-c": "to-exit-c",
+	})
+	var b2 strings.Builder
+	for _, min := range []int{2, 12} {
+		writeBurst(&b2, "2026/11/19", 16, min, 3, "198.51.100.21", "alice2__exit-a")
+		writeBurst(&b2, "2026/11/19", 16, min, 3, "203.0.113.22", "alice2__exit-b")
+		writeBurst(&b2, "2026/11/19", 16, min, 3, "192.0.2.23", "alice2__exit-c")
+	}
+	ingestAuditLines(t, svc, b2.String())
+
+	newAliceAlerts, err := svc.GetAlerts("2026-11-19", "alice", false, 20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(newAliceAlerts) != 1 || newAliceAlerts[0].Email != "alice" || newAliceAlerts[0].AlertType != AuditAlertAccountSharing {
+		t.Fatalf("new account alice inherited trust or wrong alerts: %+v", newAliceAlerts)
+	}
+}
+
+func TestAccessAuditRawEmailWithAccountPrefixDoesNotCollideWithLogicalAccount(t *testing.T) {
+	initAuditTestDB(t)
+	if err := validateClientEmail("account:alice"); err != nil {
+		t.Fatalf("precondition: raw email account:alice should be valid: %v", err)
+	}
+	seedAuditLogicalAccount(t, "alice", map[string]string{
+		"alice__exit-a": "to-exit-a",
+	})
+	svc := &AccessAuditService{}
+
+	var b strings.Builder
+	for _, min := range []int{2, 12} {
+		writeBurst(&b, "2026/11/19", 15, min, 3, "198.51.100.1", "account:alice")
+		writeBurst(&b, "2026/11/19", 15, min, 3, "203.0.113.2", "account:alice")
+		writeBurst(&b, "2026/11/19", 15, min, 3, "192.0.2.3", "account:alice")
+	}
+	ingestAuditLines(t, svc, b.String())
+
+	aliceAlerts, err := svc.GetAlerts("2026-11-19", "alice", false, 20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(aliceAlerts) != 0 {
+		t.Fatalf("logical account alice collided with raw email account:alice: %+v", aliceAlerts)
+	}
+	rawAlerts, err := svc.GetAlerts("2026-11-19", "account:alice", false, 20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rawAlerts) != 1 || rawAlerts[0].Email != "account:alice" {
+		t.Fatalf("raw account:alice alerts = %+v, want 1 alert for account:alice", rawAlerts)
+	}
+
+	// Trusting raw account:alice must NOT exempt unrelated logical account alice.
+	if err := svc.TrustAlert(rawAlerts[0].Id, AuditTrustClient); err != nil {
+		t.Fatalf("TrustAlert(account:alice): %v", err)
+	}
+	var b2 strings.Builder
+	for _, min := range []int{2, 12} {
+		writeBurst(&b2, "2026/11/19", 16, min, 3, "198.51.100.31", "alice__exit-a")
+		writeBurst(&b2, "2026/11/19", 16, min, 3, "203.0.113.32", "alice__exit-a")
+		writeBurst(&b2, "2026/11/19", 16, min, 3, "192.0.2.33", "alice__exit-a")
+	}
+	ingestAuditLines(t, svc, b2.String())
+	if got := sharingAlertsFor(t, svc, "2026-11-19", "alice"); len(got) != 1 {
+		t.Fatalf("logical account alice was exempted by trusting raw account:alice: %v", got)
+	}
+}
+
+func TestAccessAuditRefreshPreservesAckIDAndRejectsMissingAlertID(t *testing.T) {
+	initAuditTestDB(t)
+	svc := &AccessAuditService{}
+	cfg := svc.GetConfig()
+	cfg.SensitiveDomains = []string{"restricted.example"}
+	if err := svc.SaveConfig(cfg, false); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1) Pre-binding raw alert -> bind to logical account -> caller fetches pending alert ID.
+	ingestAuditLines(t, svc, "2026/11/19 10:00:01.000000 from tcp:198.51.100.1:50001 accepted tcp:sub.restricted.example:443 [in-1 >> to-exit-a] email: alice__exit-a\n")
+	seedAuditLogicalAccount(t, "alice", map[string]string{
+		"alice__exit-a": "to-exit-a",
+	})
+	pending, err := svc.GetAlerts("2026-11-19", "alice", true, 20)
+	if err != nil || len(pending) != 1 {
+		t.Fatalf("pending before refresh = %+v (%v), want 1", pending, err)
+	}
+	fetchedID := pending[0].Id
+
+	// 2) Unrelated normal domain triggers routine refresh; previously fetched ID must remain actionable.
+	ingestAuditLines(t, svc, "2026/11/19 10:05:00.000000 from tcp:198.51.100.1:50002 accepted tcp:github.com:443 [in-1 >> to-exit-a] email: alice__exit-a\n")
+	if err := svc.AckAlert(fetchedID); err != nil {
+		t.Fatalf("AckAlert(%d) after refresh failed: %v", fetchedID, err)
+	}
+	pendingAfter, err := svc.GetAlerts("2026-11-19", "alice", true, 20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(pendingAfter) != 0 {
+		t.Fatalf("canonical alert stayed unacked after AckAlert(%d): %+v", fetchedID, pendingAfter)
+	}
+
+	// 3) Acking a truly missing alert ID must return ErrAuditAlertNotFound instead of silent nil.
+	if err := svc.AckAlert(999999); !errors.Is(err, ErrAuditAlertNotFound) {
+		t.Fatalf("AckAlert(999999) err = %v, want ErrAuditAlertNotFound", err)
+	}
+}
+
+func TestAccessAuditUnicodeCaseVariantsMatchAcrossSummaryDetailAlertsAndAck(t *testing.T) {
+	initAuditTestDB(t)
+	seedAuditLogicalAccount(t, "review", map[string]string{
+		"équipe-child": "to-exit-a",
+	})
+	svc := &AccessAuditService{}
+	cfg := svc.GetConfig()
+	cfg.SensitiveDomains = []string{"restricted.example"}
+	if err := svc.SaveConfig(cfg, false); err != nil {
+		t.Fatal(err)
+	}
+
+	lines := "" +
+		"2026/11/19 10:00:01.000000 from tcp:198.51.100.1:50001 accepted tcp:github.com:443 [in-1 >> to-exit-a] email: Équipe-child\n" +
+		"2026/11/19 10:00:02.000000 from tcp:198.51.100.1:50002 accepted tcp:sub.restricted.example:443 [in-1 >> to-exit-a] email: Équipe-child\n"
+	ingestAuditLines(t, svc, lines)
+
+	summary, err := svc.GetSummary("2026-11-19", 1, AuditAllSources)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(summary.Clients) != 1 || summary.Clients[0].Email != "review" || summary.Clients[0].TotalHits != 2 {
+		t.Fatalf("summary = %+v, want review with 2 hits", summary.Clients)
+	}
+
+	detail, err := svc.GetClientDetail("review", "2026-11-19", 1, true, AuditAllSources)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if detail.TotalHits != 2 || len(detail.Alerts) != 1 || detail.Alerts[0].Email != "review" {
+		t.Fatalf("detail = hits:%d alerts:%+v, want 2 hits and 1 alert", detail.TotalHits, detail.Alerts)
+	}
+	if len(detail.SourceIPs) != 1 || !slices.Equal(detail.SourceIPs[0].Emails, []string{"Équipe-child"}) {
+		t.Fatalf("detail sourceIPs = %+v, want original [Équipe-child]", detail.SourceIPs)
+	}
+
+	alerts, err := svc.GetAlerts("2026-11-19", "review", true, 20)
+	if err != nil || len(alerts) != 1 {
+		t.Fatalf("GetAlerts(review) = %+v (%v), want 1 alert", alerts, err)
+	}
+	if err := svc.AckAlert(alerts[0].Id); err != nil {
+		t.Fatalf("AckAlert(unicode): %v", err)
+	}
+	after, err := svc.GetAlerts("2026-11-19", "review", true, 20)
+	if err != nil || len(after) != 0 {
+		t.Fatalf("unacked after AckAlert = %+v (%v), want 0", after, err)
+	}
+}
+
+func TestAccessAuditPendingFilterAndLimitAppliedAfterCanonicalMerge(t *testing.T) {
+	initAuditTestDB(t)
+	acc := seedAuditLogicalAccount(t, "alice", map[string]string{
+		"alice__exit-a": "to-exit-a",
+		"alice__exit-b": "to-exit-b",
+	})
+	db := database.GetDB()
+	ts := time.Date(2026, 11, 19, 12, 0, 0, 0, auditLocation()).Unix()
+
+	canonAlert := model.AccessAuditAlert{
+		CreatedAt: ts + 20, Date: "2026-11-19", Email: fmt.Sprintf("account/%d", acc.Id),
+		AlertType: AuditAlertSensitiveDomain, Severity: AuditRiskHigh,
+		RuleName: "domain:restricted.example", Target: "sub.restricted.example:443",
+		HitCount: 3, Detail: "Canonical", Acked: true,
+	}
+	rawAlert := model.AccessAuditAlert{
+		CreatedAt: ts + 10, Date: "2026-11-19", Email: "alice__exit-b",
+		AlertType: AuditAlertSensitiveDomain, Severity: AuditRiskHigh,
+		RuleName: "domain:restricted.example", Target: "sub.restricted.example:443",
+		HitCount: 1, Detail: "Raw", Acked: false,
+	}
+	if err := db.Create(&canonAlert).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Create(&rawAlert).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	svc := &AccessAuditService{}
+	full, err := svc.GetAlerts("2026-11-19", "alice", false, 20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(full) != 1 || full[0].Id != canonAlert.Id || !full[0].Acked {
+		t.Fatalf("full alerts = %+v, want only canonical acked ID %d", full, canonAlert.Id)
+	}
+	pending, err := svc.GetAlerts("2026-11-19", "alice", true, 20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(pending) != 0 {
+		t.Fatalf("pending alerts leaked unacked raw duplicate: %+v", pending)
+	}
+
+	// Verify LIMIT applies after merging and ack filtering (acked rows must not starve pending rows).
+	for i := range 3 {
+		if err := db.Create(&model.AccessAuditAlert{
+			CreatedAt: ts + int64(100+i), Date: "2026-11-19", Email: fmt.Sprintf("other-%d", i),
+			AlertType: AuditAlertSensitiveDomain, Severity: AuditRiskHigh,
+			RuleName: "domain:restricted.example", Target: fmt.Sprintf("h%d.restricted.example:443", i),
+			HitCount: 1, Detail: "Pending", Acked: false,
+		}).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	limited, err := svc.GetAlerts("2026-11-19", "", true, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(limited) != 2 {
+		t.Fatalf("limited pending alerts len = %d, want 2: %+v", len(limited), limited)
 	}
 }

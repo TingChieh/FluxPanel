@@ -156,6 +156,15 @@ func isLegacyLandingTag(tag string) bool {
 	return t == "" || strings.EqualFold(t, "legacy")
 }
 
+// landingTagBucketKey defines the single canonical landing bucket equivalence
+// shared by write-guard validation and read-side landing traffic aggregation.
+func landingTagBucketKey(tag string) string {
+	if isLegacyLandingTag(tag) {
+		return ""
+	}
+	return strings.TrimSpace(tag)
+}
+
 func landingLabel(tag string) string {
 	t := strings.TrimSpace(tag)
 	if trimmed := strings.TrimPrefix(t, "to-"); trimmed != "" && trimmed != t {
@@ -424,8 +433,8 @@ func (s *TrafficAnalyticsService) GetLandingsPage(period, anchor, search, sortBy
 		if c.Email != "" {
 			allChildEmails = append(allChildEmails, c.Email)
 		}
-		if !isLegacyLandingTag(c.LandingTag) {
-			landingTagSet[strings.TrimSpace(c.LandingTag)] = struct{}{}
+		if tag := landingTagBucketKey(c.LandingTag); tag != "" {
+			landingTagSet[tag] = struct{}{}
 		}
 	}
 
@@ -494,12 +503,12 @@ func (s *TrafficAnalyticsService) GetLandingsPage(period, anchor, search, sortBy
 			accUp += emailUp
 			accDown += emailDown
 
-			if isLegacyLandingTag(c.LandingTag) {
+			tag := landingTagBucketKey(c.LandingTag)
+			if tag == "" {
 				legacyUp += emailUp
 				legacyDown += emailDown
 				continue
 			}
-			tag := strings.TrimSpace(c.LandingTag)
 			cell := byLanding[tag]
 			cell.Assigned = true
 			cell.Up += emailUp
@@ -640,8 +649,8 @@ func (s *TrafficAnalyticsService) GetAccountDetail(accountID int, period, anchor
 	}
 	landingTagSet := make(map[string]struct{}, len(rawGlobalTags))
 	for _, t := range rawGlobalTags {
-		if !isLegacyLandingTag(t) {
-			landingTagSet[strings.TrimSpace(t)] = struct{}{}
+		if tag := landingTagBucketKey(t); tag != "" {
+			landingTagSet[tag] = struct{}{}
 		}
 	}
 
@@ -653,8 +662,7 @@ func (s *TrafficAnalyticsService) GetAccountDetail(accountID int, period, anchor
 		if c.Email != "" {
 			childEmails = append(childEmails, c.Email)
 		}
-		if !isLegacyLandingTag(c.LandingTag) {
-			tag := strings.TrimSpace(c.LandingTag)
+		if tag := landingTagBucketKey(c.LandingTag); tag != "" {
 			landingTagSet[tag] = struct{}{}
 			assignedLandings[tag] = struct{}{}
 		}
@@ -768,8 +776,8 @@ func (s *TrafficAnalyticsService) GetAccountDetail(accountID int, period, anchor
 		accUpSpeed += sp.Up
 		accDownSpeed += sp.Down
 
-		isLegacy := isLegacyLandingTag(c.LandingTag)
-		tag := strings.TrimSpace(c.LandingTag)
+		tag := landingTagBucketKey(c.LandingTag)
+		isLegacy := tag == ""
 
 		var childPeriodUp, childPeriodDown int64
 		for bk, d := range byEmailBucket[c.Email] {
