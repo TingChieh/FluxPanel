@@ -47,22 +47,36 @@ func resolveCanonicalAuditIdentityTx(tx *gorm.DB, email string) string {
 
 // auditIdentityMap caches raw-email <-> logical-account resolution for batch queries.
 type auditIdentityMap struct {
+	accountNames     map[string]struct{}
+	canonByLower     map[string]string
 	canonicalByEmail map[string]string
 	canonicalByLower map[string]string
-	canonByLower     map[string]string
 	membersByCanon   map[string][]string
 }
 
 func loadAuditIdentityMap(tx *gorm.DB) (*auditIdentityMap, error) {
 	m := &auditIdentityMap{
+		accountNames:     make(map[string]struct{}),
+		canonByLower:     make(map[string]string),
 		canonicalByEmail: make(map[string]string),
 		canonicalByLower: make(map[string]string),
-		canonByLower:     make(map[string]string),
 		membersByCanon:   make(map[string][]string),
 	}
 	if tx == nil {
 		return m, nil
 	}
+	var accNames []string
+	if err := tx.Model(&model.ClientAccount{}).Pluck("name", &accNames).Error; err != nil {
+		return nil, err
+	}
+	for _, name := range accNames {
+		if name == "" {
+			continue
+		}
+		m.accountNames[name] = struct{}{}
+		m.canonByLower[strings.ToLower(name)] = name
+	}
+
 	var rows []struct {
 		Email       string
 		AccountName string
@@ -79,9 +93,10 @@ func loadAuditIdentityMap(tx *gorm.DB) (*auditIdentityMap, error) {
 		if r.Email == "" || r.AccountName == "" {
 			continue
 		}
+		m.accountNames[r.AccountName] = struct{}{}
+		m.canonByLower[strings.ToLower(r.AccountName)] = r.AccountName
 		m.canonicalByEmail[r.Email] = r.AccountName
 		m.canonicalByLower[strings.ToLower(r.Email)] = r.AccountName
-		m.canonByLower[strings.ToLower(r.AccountName)] = r.AccountName
 		if seenByCanon[r.AccountName] == nil {
 			seenByCanon[r.AccountName] = make(map[string]struct{})
 		}
@@ -96,6 +111,7 @@ func loadAuditIdentityMap(tx *gorm.DB) (*auditIdentityMap, error) {
 	return m, nil
 }
 
+// resolve maps a raw audit email (from dailies/IPs) to its owning account name or itself.
 func (m *auditIdentityMap) resolve(email string) string {
 	email = strings.TrimSpace(email)
 	if m == nil || email == "" {
@@ -114,6 +130,34 @@ func (m *auditIdentityMap) resolve(email string) string {
 	return email
 }
 
+// resolveCanonicalOrRaw keeps canonical account names stable before falling back to raw emails.
+func (m *auditIdentityMap) resolveCanonicalOrRaw(identity string) string {
+	identity = strings.TrimSpace(identity)
+	if m == nil || identity == "" {
+		return identity
+	}
+	if _, ok := m.accountNames[identity]; ok {
+		return identity
+	}
+	if canon, ok := m.canonByLower[strings.ToLower(identity)]; ok {
+		return canon
+	}
+	return m.resolve(identity)
+}
+
+func (m *auditIdentityMap) isBoundToOtherAccount(rawEmail, canon string) bool {
+	if m == nil || rawEmail == "" {
+		return false
+	}
+	if owner, ok := m.canonicalByEmail[rawEmail]; ok {
+		return owner != canon
+	}
+	if owner, ok := m.canonicalByLower[strings.ToLower(rawEmail)]; ok {
+		return owner != canon
+	}
+	return false
+}
+
 func (m *auditIdentityMap) members(canon string) []string {
 	if m == nil || canon == "" {
 		return nil
@@ -121,15 +165,14 @@ func (m *auditIdentityMap) members(canon string) []string {
 	return m.membersByCanon[canon]
 }
 
-// queryEmails returns all raw audit emails belonging to identity's equivalence class.
-func (m *auditIdentityMap) queryEmails(identity string) []string {
-	identity = strings.TrimSpace(identity)
-	if identity == "" {
+// queryEmailsForCanonical returns raw daily/IP emails belonging to an already-canonical identity.
+func (m *auditIdentityMap) queryEmailsForCanonical(canon string) []string {
+	canon = strings.TrimSpace(canon)
+	if canon == "" {
 		return nil
 	}
-	canon := m.resolve(identity)
 	seen := make(map[string]struct{})
-	out := make([]string, 0, len(m.members(canon))+2)
+	out := make([]string, 0, len(m.members(canon))+1)
 	add := func(v string) {
 		if v == "" {
 			return
@@ -143,32 +186,51 @@ func (m *auditIdentityMap) queryEmails(identity string) []string {
 	for _, member := range m.members(canon) {
 		add(member)
 	}
-	// Include canonical name itself for pre-split history unless it is bound to another account.
-	if m == nil || m.resolve(canon) == canon {
+	// Include canonical name for pre-split history only when it is not bound as another account's child.
+	if !m.isBoundToOtherAccount(canon, canon) {
 		add(canon)
-	}
-	if m == nil || m.resolve(identity) == canon {
-		add(identity)
 	}
 	sort.Strings(out)
 	return out
 }
 
-func (m *auditIdentityMap) isTrusted(cfg AuditConfig, identity string, rawEmails ...string) bool {
-	if isTrustedClient(cfg, identity) {
+// alertEmailsForCanonical returns alert table emails belonging to an already-canonical identity.
+func (m *auditIdentityMap) alertEmailsForCanonical(canon string) []string {
+	canon = strings.TrimSpace(canon)
+	if canon == "" {
+		return nil
+	}
+	seen := make(map[string]struct{})
+	out := make([]string, 0, len(m.members(canon))+1)
+	add := func(v string) {
+		if v == "" {
+			return
+		}
+		if _, dup := seen[v]; dup {
+			return
+		}
+		seen[v] = struct{}{}
+		out = append(out, v)
+	}
+	add(canon)
+	for _, member := range m.members(canon) {
+		// Skip a member whose email collides with another account's canonical name.
+		if m.resolveCanonicalOrRaw(member) == canon {
+			add(member)
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+func (m *auditIdentityMap) isTrustedCanonical(cfg AuditConfig, canon string, rawEmails ...string) bool {
+	if isTrustedClient(cfg, canon) {
 		return true
 	}
 	for _, raw := range rawEmails {
 		if raw != "" && isTrustedClient(cfg, raw) {
 			return true
 		}
-	}
-	if m == nil {
-		return false
-	}
-	canon := m.resolve(identity)
-	if canon != identity && isTrustedClient(cfg, canon) {
-		return true
 	}
 	for _, member := range m.members(canon) {
 		if isTrustedClient(cfg, member) {
@@ -185,7 +247,7 @@ func dedupeCanonicalAuditAlerts(alerts []model.AccessAuditAlert, idMap *auditIde
 	}
 	normalized := make([]model.AccessAuditAlert, len(alerts))
 	for i, a := range alerts {
-		a.Email = idMap.resolve(a.Email)
+		a.Email = idMap.resolveCanonicalOrRaw(a.Email)
 		normalized[i] = a
 	}
 	normalized = dedupeLegacySharingAlerts(normalized)

@@ -290,10 +290,11 @@ func refreshAuditAlerts(tx *gorm.DB, pairs map[auditPair]struct{}, cfg AuditConf
 		return nil, err
 	}
 	for p := range canonPairs {
-		memberEmails := idMap.queryEmails(p.email)
+		memberEmails := idMap.queryEmailsForCanonical(p.email)
 		if len(memberEmails) == 0 {
 			continue
 		}
+		alertEmails := idMap.alertEmailsForCanonical(p.email)
 		var rows []model.AccessAuditDaily
 		for _, batch := range chunkStrings(memberEmails, sqlInChunk) {
 			var page []model.AccessAuditDaily
@@ -343,7 +344,7 @@ func refreshAuditAlerts(tx *gorm.DB, pairs map[auditPair]struct{}, cfg AuditConf
 		}
 
 		var unacked []model.AccessAuditAlert
-		for _, batch := range chunkStrings(memberEmails, sqlInChunk) {
+		for _, batch := range chunkStrings(alertEmails, sqlInChunk) {
 			var page []model.AccessAuditAlert
 			if err := tx.Where("date = ? AND email IN ? AND acked = ?", p.date, batch, false).Find(&page).Error; err != nil {
 				return nil, err

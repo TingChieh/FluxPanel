@@ -294,3 +294,107 @@ func TestAccessAuditTrustedClientsMatchesLogicalNameAndOriginalEmail(t *testing.
 		}
 	})
 }
+
+func TestAccessAuditCanonicalNameDistinctFromAnotherAccountsChildEmail(t *testing.T) {
+	initAuditTestDB(t)
+	seedAuditLogicalAccount(t, "alice", map[string]string{
+		"alice__exit-a": "to-exit-a",
+	})
+	seedAuditLogicalAccount(t, "bob", map[string]string{
+		"alice": "legacy",
+	})
+
+	svc := &AccessAuditService{}
+	var b strings.Builder
+	// alice__exit-a triggers a sharing alert for account "alice" while hitting github.com.
+	for _, min := range []int{2, 12} {
+		writeBurst(&b, "2026/11/19", 15, min, 3, "198.51.100.1", "alice__exit-a")
+		writeBurst(&b, "2026/11/19", 15, min, 3, "203.0.113.2", "alice__exit-a")
+		writeBurst(&b, "2026/11/19", 15, min, 3, "192.0.2.3", "alice__exit-a")
+	}
+	// Raw email "alice" is bound to account "bob" and visits youtube.com from one network.
+	b.WriteString("2026/11/19 15:05:00.000000 from tcp:198.51.100.9:50001 accepted tcp:youtube.com:443 [in-1 >> direct] email: alice\n")
+	ingestAuditLines(t, svc, b.String())
+
+	// Querying by child alice__exit-a or canonical name "alice" must stay on account "alice" and never cross into "bob".
+	for _, q := range []string{"alice__exit-a", "alice"} {
+		detail, err := svc.GetClientDetail(q, "2026-11-19", 1, true, AuditAllSources)
+		if err != nil {
+			t.Fatalf("GetClientDetail(%q): %v", q, err)
+		}
+		if detail.Email != "alice" || detail.TotalHits != 18 || len(detail.Domains) != 1 || detail.Domains[0].RootDomain != "github.com" {
+			t.Fatalf("GetClientDetail(%q) = email:%s hits:%d domains:%+v, want alice / 18 / [github.com]", q, detail.Email, detail.TotalHits, detail.Domains)
+		}
+		if len(detail.Alerts) != 1 || detail.Alerts[0].Email != "alice" || detail.Alerts[0].AlertType != AuditAlertAccountSharing {
+			t.Fatalf("GetClientDetail(%q) alerts = %+v, want 1 sharing alert on alice", q, detail.Alerts)
+		}
+	}
+
+	bobDetail, err := svc.GetClientDetail("bob", "2026-11-19", 1, true, AuditAllSources)
+	if err != nil {
+		t.Fatalf("GetClientDetail(bob): %v", err)
+	}
+	if bobDetail.Email != "bob" || bobDetail.TotalHits != 1 || len(bobDetail.Domains) != 1 || bobDetail.Domains[0].RootDomain != "youtube.com" {
+		t.Fatalf("bob detail = email:%s hits:%d domains:%+v, want bob / 1 / [youtube.com]", bobDetail.Email, bobDetail.TotalHits, bobDetail.Domains)
+	}
+	if len(bobDetail.Alerts) != 0 {
+		t.Fatalf("bob alerts = %+v, want none", bobDetail.Alerts)
+	}
+}
+
+func TestAccessAuditAckAlertAcknowledgesAllMergedChildAlerts(t *testing.T) {
+	initAuditTestDB(t)
+	seedAuditLogicalAccount(t, "alice", map[string]string{
+		"alice__exit-a": "to-exit-a",
+		"alice__exit-b": "to-exit-b",
+	})
+
+	db := database.GetDB()
+	ts := time.Date(2026, 11, 19, 12, 0, 0, 0, auditLocation()).Unix()
+	rows := []model.AccessAuditAlert{
+		{
+			CreatedAt: ts, Date: "2026-11-19", Email: "alice__exit-a",
+			AlertType: AuditAlertSensitiveDomain, Severity: AuditRiskHigh,
+			RuleName: "domain:restricted.example", Target: "sub.restricted.example:443",
+			HitCount: 2, Detail: "Matched rule", Acked: false,
+		},
+		{
+			CreatedAt: ts + 10, Date: "2026-11-19", Email: "alice__exit-b",
+			AlertType: AuditAlertSensitiveDomain, Severity: AuditRiskHigh,
+			RuleName: "domain:restricted.example", Target: "sub.restricted.example:443",
+			HitCount: 3, Detail: "Matched rule", Acked: false,
+		},
+	}
+	for _, r := range rows {
+		if err := db.Create(&r).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	svc := &AccessAuditService{}
+	unacked, err := svc.GetAlerts("2026-11-19", "alice", true, 20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(unacked) != 1 || unacked[0].Email != "alice" || unacked[0].HitCount != 5 {
+		t.Fatalf("merged unacked alerts = %+v, want 1 row for alice with HitCount=5", unacked)
+	}
+
+	if err := svc.AckAlert(unacked[0].Id); err != nil {
+		t.Fatalf("AckAlert: %v", err)
+	}
+	after, err := svc.GetAlerts("2026-11-19", "alice", true, 20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(after) != 0 {
+		t.Fatalf("unacked alerts after AckAlert = %+v, want 0", after)
+	}
+	summary, err := svc.GetSummary("2026-11-19", 1, AuditAllSources)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if summary.UnackedAlerts != 0 {
+		t.Fatalf("summary.UnackedAlerts = %d, want 0", summary.UnackedAlerts)
+	}
+}

@@ -1026,10 +1026,9 @@ func newTargetAlert(date, email, domain string, port int, category string, riskL
 
 // evaluateAccountSharing upserts the day's sharing alerts and returns them; Target stays
 // fixed per rule so a rising network count updates one row instead of adding another.
-func evaluateAccountSharing(tx *gorm.DB, dateStr, email string, cfg AuditConfig, idMap *auditIdentityMap) ([]model.AccessAuditAlert, error) {
-	canon := idMap.resolve(email)
-	memberEmails := idMap.queryEmails(canon)
-	if len(memberEmails) == 0 || idMap.isTrusted(cfg, canon, memberEmails...) {
+func evaluateAccountSharing(tx *gorm.DB, dateStr, canon string, cfg AuditConfig, idMap *auditIdentityMap) ([]model.AccessAuditAlert, error) {
+	memberEmails := idMap.queryEmailsForCanonical(canon)
+	if len(memberEmails) == 0 || idMap.isTrustedCanonical(cfg, canon, memberEmails...) {
 		return nil, nil
 	}
 	var ipRows []model.AccessAuditClientIP
@@ -1209,7 +1208,7 @@ func (s *AccessAuditService) GetSummary(dateStr string, days int, nodeID int) (A
 			inSource[idMap.resolve(r.Email)] = struct{}{}
 		}
 		alertRows = filterAuditRows(alertRows, func(a model.AccessAuditAlert) bool {
-			_, ok := inSource[idMap.resolve(a.Email)]
+			_, ok := inSource[idMap.resolveCanonicalOrRaw(a.Email)]
 			return ok
 		})
 	}
@@ -1384,8 +1383,9 @@ func (s *AccessAuditService) GetClientDetail(email, dateStr string, days int, hi
 	if err != nil {
 		return resp, err
 	}
-	canon := idMap.resolve(email)
-	memberEmails := idMap.queryEmails(canon)
+	canon := idMap.resolveCanonicalOrRaw(email)
+	memberEmails := idMap.queryEmailsForCanonical(canon)
+	alertEmails := idMap.alertEmailsForCanonical(canon)
 	resp.Email = canon
 	if members := idMap.members(canon); len(members) > 0 {
 		resp.MemberEmails = members
@@ -1605,7 +1605,7 @@ func (s *AccessAuditService) GetClientDetail(email, dateStr string, days int, hi
 	}
 
 	var alertRows []model.AccessAuditAlert
-	for _, batch := range chunkStrings(memberEmails, sqlInChunk) {
+	for _, batch := range chunkStrings(alertEmails, sqlInChunk) {
 		var page []model.AccessAuditAlert
 		if err := db.Where("email IN ? AND date >= ? AND date <= ?", batch, startDate, endDate).
 			Order("acked ASC, severity DESC, created_at DESC").
@@ -1650,11 +1650,12 @@ func (s *AccessAuditService) GetAlerts(dateStr, email string, onlyUnacked bool, 
 		q = q.Where("date = ?", dateStr)
 	}
 	if email != "" {
-		memberEmails := idMap.queryEmails(email)
-		if len(memberEmails) > 0 {
-			q = q.Where("email IN ?", memberEmails)
+		canon := idMap.resolveCanonicalOrRaw(email)
+		alertEmails := idMap.alertEmailsForCanonical(canon)
+		if len(alertEmails) > 0 {
+			q = q.Where("email IN ?", alertEmails)
 		} else {
-			q = q.Where("email = ?", email)
+			q = q.Where("email = ?", canon)
 		}
 	}
 	if onlyUnacked {
@@ -1672,7 +1673,38 @@ func (s *AccessAuditService) AckAlert(id uint) error {
 	if db == nil {
 		return errors.New("database is not initialized")
 	}
-	return db.Model(&model.AccessAuditAlert{}).Where("id = ?", id).Update("acked", true).Error
+	var target model.AccessAuditAlert
+	err := db.First(&target, id).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	idMap, err := loadAuditIdentityMap(db)
+	if err != nil {
+		return err
+	}
+	canon := idMap.resolveCanonicalOrRaw(target.Email)
+	alertEmails := idMap.alertEmailsForCanonical(canon)
+	targets := []string{target.Target}
+	if target.AlertType == AuditAlertAccountSharing && target.RuleName == auditRuleConcurrentSubnets {
+		targets = []string{auditTargetConcurrentSubnets, auditTargetLegacyConcurrentSubnets}
+	}
+	return db.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Model(&model.AccessAuditAlert{}).Where("id = ?", id).Update("acked", true).Error; err != nil {
+			return err
+		}
+		for _, batch := range chunkStrings(alertEmails, sqlInChunk) {
+			if err := tx.Model(&model.AccessAuditAlert{}).
+				Where("date = ? AND email IN ? AND alert_type = ? AND rule_name = ? AND target IN ?",
+					target.Date, batch, target.AlertType, target.RuleName, targets).
+				Update("acked", true).Error; err != nil {
+				return err
+			}
+		}
+		return nil
+	})
 }
 
 func (s *AccessAuditService) AckAllAlerts() error {
