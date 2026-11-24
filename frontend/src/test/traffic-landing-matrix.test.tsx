@@ -3,6 +3,8 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { MemoryRouter } from 'react-router';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import { chooseSelectOption } from '@/test/test-utils';
+
 import TrafficPage from '@/pages/traffic/TrafficPage';
 import { ThemeProvider } from '@/hooks/useTheme';
 import { HttpUtil, Msg } from '@/utils';
@@ -36,8 +38,13 @@ vi.mock('@/layouts/AppSidebar', () => ({
   default: () => <nav data-testid="sidebar" />,
 }));
 
+const plottedData = vi.hoisted(() => [] as unknown[][]);
+
 vi.mock('uplot', () => ({
   default: class {
+    constructor(_opts: unknown, data: unknown[]) {
+      plottedData.push(data);
+    }
     static paths = { spline: () => undefined };
     static pxRatio = 1;
     setData() {}
@@ -397,6 +404,7 @@ describe('Traffic page logical-user landing matrix', () => {
   afterEach(() => {
     vi.restoreAllMocks();
     wsListeners.clear();
+    plottedData.length = 0;
   });
 
   it('keeps the raw page and never asks for landings when the panel has no logical accounts', async () => {
@@ -665,6 +673,125 @@ describe('Traffic page logical-user landing matrix', () => {
         '/panel/api/traffic/client/alice__exit-a?period=week&anchor=2026-11-13',
       ]),
     );
+  });
+
+  it('disables child drill-down while the drawer still shows the previous window, then drills in the new one', async () => {
+    let releaseWeek: (() => void) | undefined;
+    const urls = mockApi((url) => {
+      const hit = withAccounts(url);
+      if (hit) return hit;
+      if (url === '/panel/api/traffic/account/1?period=week&anchor=2026-11-13') {
+        return new Promise((resolve) => {
+          releaseWeek = () =>
+            resolve(
+              new Msg(
+                true,
+                '',
+                accountDetail({
+                  period: 'week',
+                  anchor: '2026-11-13',
+                  rangeStart: '2026-11-09',
+                  rangeEnd: '2026-11-15',
+                }),
+              ),
+            );
+        });
+      }
+      if (url === '/panel/api/traffic/account/1?period=week') {
+        return new Promise(() => {});
+      }
+      return undefined;
+    });
+    renderPage();
+    await waitFor(() => expect(screen.getByTestId('traffic-account-open-1')).toBeTruthy());
+    fireEvent.click(screen.getByTestId('traffic-account-open-1'));
+    await waitFor(() => expect(screen.getByTestId('traffic-account-range')).toBeTruthy());
+
+    const drawer = screen.getByRole('dialog');
+    fireEvent.click(within(drawer).getByText('Week'));
+    fireEvent.click(within(drawer).getByLabelText('Previous period'));
+    await waitFor(() => expect(releaseWeek).toBeDefined());
+
+    expect(screen.getByTestId('traffic-account-range').textContent).toBe('2026-11-20');
+    const staleChild = screen.getByTestId('traffic-account-child-alice__exit-a');
+    expect((staleChild as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.click(staleChild);
+    await new Promise((r) => setTimeout(r, 50));
+    expect(urls.some((u) => u.startsWith('/panel/api/traffic/client/'))).toBe(false);
+
+    releaseWeek!();
+    await waitFor(() =>
+      expect(screen.getByTestId('traffic-account-range').textContent).toBe(
+        '2026-11-09 ~ 2026-11-15',
+      ),
+    );
+    fireEvent.click(screen.getByTestId('traffic-account-child-alice__exit-a'));
+    await waitFor(() =>
+      expect(urls.filter((u) => u.startsWith('/panel/api/traffic/client/'))).toEqual([
+        '/panel/api/traffic/client/alice__exit-a?period=week&anchor=2026-11-13',
+      ]),
+    );
+  });
+
+  it('keeps the series selector unambiguous for tags that look like the aggregate or legacy keys', async () => {
+    const point = (down: number) => ({
+      timestamp: 1763600000,
+      label: '08:00',
+      up: 0,
+      down,
+      total: down,
+      future: false,
+    });
+    const series = (label: string, tag: string, down: number, isLegacy = false) => ({
+      tag,
+      label,
+      isLegacy,
+      series: [point(down)],
+    });
+    mockApi(
+      (url) =>
+        withAccounts(url) ??
+        (url.startsWith('/panel/api/traffic/account/1')
+          ? new Msg(
+              true,
+              '',
+              accountDetail({
+                series: [point(9 * GB)],
+                landingSeries: [
+                  series('__all__', '__all__', 0),
+                  series('all', 'all', 4 * GB),
+                  series('legacy:legacy', 'legacy:legacy', 3 * GB),
+                  series('legacy', 'legacy', 2 * GB, true),
+                ],
+              }),
+            )
+          : undefined),
+    );
+    renderPage();
+    await waitFor(() => expect(screen.getByTestId('traffic-account-open-1')).toBeTruthy());
+    fireEvent.click(screen.getByTestId('traffic-account-open-1'));
+    const selectRoot = () => screen.getByLabelText('Series').closest('.ant-select') as HTMLElement;
+    const selectedLabel = () => selectRoot().querySelector('.ant-select-content')?.textContent;
+    const lastDowns = () => (plottedData[plottedData.length - 1] as number[][])[1];
+
+    await screen.findByLabelText('Series');
+    expect(selectedLabel()).toBe('All traffic');
+    expect(lastDowns()).toEqual([9 * GB]);
+
+    const pick = async (label: string, down: number) => {
+      chooseSelectOption(screen.getByLabelText('Series').id, label);
+      await waitFor(() => expect(lastDowns()).toEqual([down]));
+      expect(selectedLabel()).toBe(label);
+      const selected = document.querySelectorAll(
+        '.ant-select-dropdown .ant-select-item-option-selected',
+      );
+      expect(Array.from(selected).map((o) => o.textContent)).toEqual([label]);
+    };
+    await pick('__all__', 0);
+    await pick('all', 4 * GB);
+    await pick('legacy:legacy', 3 * GB);
+    await pick('Unsplit / History', 2 * GB);
+    await pick('All traffic', 9 * GB);
   });
 
   it('shows the newest window even when an older drawer request resolves last', async () => {

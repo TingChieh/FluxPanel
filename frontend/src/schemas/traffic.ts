@@ -11,6 +11,7 @@ import {
   TrafficLandingBreakdownItemSchema,
   TrafficLandingCellSchema,
   TrafficLandingColumnSchema,
+  TrafficLandingSeriesSchema,
   TrafficLandingsResponseSchema,
   TrafficNodeBreakdownItemSchema,
   TrafficNodeDetailResponseSchema,
@@ -33,6 +34,7 @@ export {
   TrafficLandingBreakdownItemSchema,
   TrafficLandingCellSchema,
   TrafficLandingColumnSchema,
+  TrafficLandingSeriesSchema,
   TrafficLandingsResponseSchema,
   TrafficNodeBreakdownItemSchema,
   TrafficNodeDetailResponseSchema,
@@ -67,3 +69,4 @@ export type TrafficLandingsResponse = z.infer<typeof TrafficLandingsResponseSche
 export type TrafficLandingBreakdownItem = z.infer<typeof TrafficLandingBreakdownItemSchema>;
 export type TrafficAccountChildItem = z.infer<typeof TrafficAccountChildItemSchema>;
 export type TrafficAccountDetailResponse = z.infer<typeof TrafficAccountDetailResponseSchema>;
+export type TrafficLandingSeries = z.infer<typeof TrafficLandingSeriesSchema>;

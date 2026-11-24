@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useId, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import dayjs, { type Dayjs } from 'dayjs';
 import {
@@ -24,6 +24,7 @@ import { ClientSpeedTag, isActiveSpeed } from '@/components/clients/ClientSpeedT
 import { SizeFormatter } from '@/utils';
 import type {
   TrafficAccountDetailResponse,
+  TrafficLandingSeries,
   TrafficPeriod,
   TrafficSeriesPoint,
 } from '@/schemas/traffic';
@@ -49,7 +50,12 @@ interface TrafficAccountDrawerProps {
   onSelectClient: (email: string, window: TrafficWindow) => void;
 }
 
-const SERIES_ALL = '__all__';
+// Typed keys keep any landing tag (even "all" or "legacy:legacy") distinct from the aggregate and legacy series.
+type SeriesKey = 'all' | `landing:${string}` | `legacy:${string}`;
+
+function seriesKeyOf(series: TrafficLandingSeries): SeriesKey {
+  return series.isLegacy ? `legacy:${series.tag}` : `landing:${series.tag}`;
+}
 
 function formatDeltaBadge(changePct: number | null | undefined) {
   if (changePct == null) return <Tag>—</Tag>;
@@ -226,6 +232,7 @@ function AccountDrawerBody({
         <AccountDetailSections
           data={data}
           live={live}
+          drillDisabled={query.isPlaceholderData}
           onSelectClient={(email) => onSelectClient(email, { period, anchor })}
         />
       </div>
@@ -236,12 +243,20 @@ function AccountDrawerBody({
 interface AccountDetailSectionsProps {
   data: TrafficAccountDetailResponse;
   live: LiveTrafficView;
+  // True while the previous window is shown for a newly picked one, so a drill-down cannot mix the two.
+  drillDisabled: boolean;
   onSelectClient: (email: string) => void;
 }
 
-function AccountDetailSections({ data, live, onSelectClient }: AccountDetailSectionsProps) {
+function AccountDetailSections({
+  data,
+  live,
+  drillDisabled,
+  onSelectClient,
+}: AccountDetailSectionsProps) {
   const { t } = useTranslation();
-  const [seriesKey, setSeriesKey] = useState(SERIES_ALL);
+  const seriesSelectId = useId();
+  const [seriesKey, setSeriesKey] = useState<SeriesKey>('all');
 
   const childEmails = useMemo(() => data.children.map((c) => c.email), [data.children]);
   const landingLabels = useMemo(
@@ -256,19 +271,16 @@ function AccountDetailSections({ data, live, onSelectClient }: AccountDetailSect
   const speed = { up: merged.upSpeed, down: merged.downSpeed };
 
   const showLegacy = data.hasUnattributedHistory || data.legacyTotal > 0;
-  const seriesOptions = [
-    { value: SERIES_ALL, label: t('pages.traffic.seriesAll') },
+  const seriesOptions: { value: SeriesKey; label: string }[] = [
+    { value: 'all', label: t('pages.traffic.seriesAll') },
     ...data.landingSeries.map((s) => ({
-      value: s.isLegacy ? `legacy:${s.tag}` : s.tag,
+      value: seriesKeyOf(s),
       label: s.isLegacy ? t('pages.traffic.legacyColumn') : s.label,
     })),
   ];
-  const chosen = seriesOptions.some((o) => o.value === seriesKey) ? seriesKey : SERIES_ALL;
-  const chartSeries: TrafficSeriesPoint[] =
-    chosen === SERIES_ALL
-      ? data.series
-      : (data.landingSeries.find((s) => (s.isLegacy ? `legacy:${s.tag}` : s.tag) === chosen)
-          ?.series ?? data.series);
+  const chosenSeries = data.landingSeries.find((s) => seriesKeyOf(s) === seriesKey);
+  const chosen: SeriesKey = chosenSeries ? seriesKey : 'all';
+  const chartSeries: TrafficSeriesPoint[] = chosenSeries ? chosenSeries.series : data.series;
   const legacySharePct =
     data.summary.total > 0 ? Math.round((data.legacyTotal / data.summary.total) * 10000) / 100 : 0;
 
@@ -312,7 +324,8 @@ function AccountDetailSections({ data, live, onSelectClient }: AccountDetailSect
             {t('pages.traffic.trendTitle')}
           </Typography.Title>
           {seriesOptions.length > 1 && (
-            <Select
+            <Select<SeriesKey>
+              id={seriesSelectId}
               size="small"
               value={chosen}
               onChange={setSeriesKey}
@@ -476,8 +489,9 @@ function AccountDetailSections({ data, live, onSelectClient }: AccountDetailSect
                 <button
                   key={child.clientId}
                   type="button"
-                  className="traffic-rank-row is-clickable"
+                  className={`traffic-rank-row ${drillDisabled ? 'is-static' : 'is-clickable'}`}
                   data-testid={`traffic-account-child-${child.email}`}
+                  disabled={drillDisabled}
                   onClick={() => onSelectClient(child.email)}
                 >
                   <div className="traffic-rank-row-top">
