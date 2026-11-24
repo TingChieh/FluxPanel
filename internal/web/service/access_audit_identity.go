@@ -306,8 +306,7 @@ func (m *auditIdentityMap) addTrustCandidate(value string, id int) {
 }
 
 func (m *auditIdentityMap) trustedAccountCandidate(folded string, legacyEntry bool) (id int, ambiguous bool) {
-	id = m.trustCandidates[folded]
-	if id < 0 || len(m.accountIDsByKey[accountNameKey(folded)]) > 1 {
+	if id, ambiguous = m.trustEntryAccount(folded); ambiguous {
 		return 0, true
 	}
 	// Older builds used "account:" as a name prefix, but it is valid in
@@ -322,6 +321,22 @@ func (m *auditIdentityMap) trustedAccountCandidate(folded string, legacyEntry bo
 		}
 	}
 	return id, false
+}
+
+// trustEntryAccount matches emails by lowercase spelling and account names by
+// accountNameKey, as audit lookup does; both must agree on one account.
+func (m *auditIdentityMap) trustEntryAccount(folded string) (id int, ambiguous bool) {
+	literalID, literal := m.trustCandidates[folded]
+	nameIDs := m.accountIDsByKey[accountNameKey(folded)]
+	switch {
+	case literalID < 0 || len(nameIDs) > 1:
+		return 0, true
+	case len(nameIDs) == 0:
+		return literalID, false
+	case literal && literalID != nameIDs[0]:
+		return 0, true
+	}
+	return nameIDs[0], false
 }
 
 func (m *auditIdentityMap) isTrustedKey(cfg AuditConfig, key auditIdentityKey) bool {

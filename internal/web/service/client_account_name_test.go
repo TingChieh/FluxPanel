@@ -1,12 +1,15 @@
 package service
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
+	"unicode"
+	"unicode/utf16"
 
 	"github.com/TingChieh/FluxPanel/internal/database"
 	"github.com/TingChieh/FluxPanel/internal/database/dbtest"
@@ -56,6 +59,87 @@ func TestAccountNameKeyRecomposesAfterTurkicDotRemoval(t *testing.T) {
 				t.Errorf("accountNameKey not idempotent for %+q: %+q then %+q", in, k, accountNameKey(k))
 			}
 		}
+	}
+}
+
+// Catches 222 scalars keyed unstably: x/text Fold flips Cherokee U+13A0/U+AB70 on
+// every call, and NFKC's leading space (U+00A8 -> " \u0308") was trimmed only on rekey.
+func TestAccountNameKeyIsIdempotentForEveryScalar(t *testing.T) {
+	t.Parallel()
+	unstable := 0
+	for r := rune(0); r <= unicode.MaxRune; r++ {
+		if utf16.IsSurrogate(r) {
+			continue
+		}
+		k := accountNameKey(string(r))
+		if again := accountNameKey(k); again != k {
+			if unstable++; unstable <= 5 {
+				t.Errorf("accountNameKey(%U) = %+q, rekeyed %+q", r, k, again)
+			}
+		}
+	}
+	if unstable > 0 {
+		t.Fatalf("%d scalars have a non-idempotent account-name key", unstable)
+	}
+}
+
+// Catches simple-case-fold orbits keyed apart: Cherokee capitals and small
+// letters (U+13A0/U+AB70, U+13F0/U+13F8) each got the other's code point.
+func TestAccountNameKeyMergesEverySimpleCaseFoldOrbit(t *testing.T) {
+	t.Parallel()
+	split := 0
+	for r := rune(0); r <= unicode.MaxRune; r++ {
+		k := accountNameKey(string(r))
+		for o := unicode.SimpleFold(r); o != r; o = unicode.SimpleFold(o) {
+			if ko := accountNameKey(string(o)); ko != k {
+				if split++; split <= 5 {
+					t.Errorf("accountNameKey(%U) = %+q, accountNameKey(%U) = %+q; want equal", r, k, o, ko)
+				}
+			}
+		}
+	}
+	if split > 0 {
+		t.Fatalf("%d case-fold orbit members keyed apart", split)
+	}
+}
+
+func TestAccountNameKeyCherokeeAndSpacingMarkStrings(t *testing.T) {
+	equal := []struct{ name, a, b string }{
+		{"Cherokee capital vs small", "\u13a0", "\uab70"},
+		{"Cherokee U+13F0 vs U+13F8", "\u13f0", "\u13f8"},
+		{"mixed-case Cherokee word", "\u13a3\uab83\u13a9", "\uab73\u13b3\uab79"},
+		{"spacing diaeresis vs its NFKC form", "\u00a8", " \u0308"},
+		{"spacing diaeresis after a letter", "a\u00a8", "A \u0308"},
+		{"Greek ypogegrammeni spacing form", "\u037a", "\u03b9"},
+	}
+	for _, tc := range equal {
+		t.Run(tc.name, func(t *testing.T) {
+			ka, kb := accountNameKey(tc.a), accountNameKey(tc.b)
+			if ka != kb {
+				t.Fatalf("accountNameKey(%+q) = %+q, accountNameKey(%+q) = %+q; want equal", tc.a, ka, tc.b, kb)
+			}
+			if again := accountNameKey(ka); again != ka {
+				t.Fatalf("accountNameKey(%+q) = %+q, rekeyed %+q", tc.a, ka, again)
+			}
+		})
+	}
+	if accountNameKey("\u13a0") == accountNameKey("\u13a1") {
+		t.Fatal("distinct Cherokee letters share a key")
+	}
+}
+
+// Catches a second account sharing a Cherokee key: "\u13a0" keyed as U+AB70 and
+// "\uab70" as U+13A0, so the create-time collision scan never matched.
+func TestAccountCreateRejectsCherokeeCaseVariant(t *testing.T) {
+	dbtest.InitDB(t, filepath.Join(t.TempDir(), "x-ui.db"))
+	svc := &AccountService{}
+	if _, err := svc.Create(ClientAccountMutation{Name: "\u13a0\u13a1"}); err != nil {
+		t.Fatal(err)
+	}
+	_, err := svc.Create(ClientAccountMutation{Name: "\uab70\uab71"})
+	want := "account name \uab70\uab71 conflicts with existing account \u13a0\u13a1 (account/1)\n"
+	if err == nil || err.Error() != want {
+		t.Fatalf("Create(Cherokee small variant) err = %v, want %q", err, want)
 	}
 }
 
@@ -311,6 +395,70 @@ func TestPortableImportTurkicDottedIAccentAttachesOrRejectsAmbiguity(t *testing.
 	}
 	if got := portableAccountOf(t, "child-b"); got != 0 {
 		t.Fatalf("child-b attached to account %d despite ambiguity", got)
+	}
+}
+
+// Catches a backup of two historically colliding accounts (NFC/NFD Équipe) restored
+// into an empty DB binding both clients to account/1: the import-local cache merged them.
+func TestPortableRoundTripRejectsHistoricallyCollidingAccounts(t *testing.T) {
+	dbtest.InitDB(t, filepath.Join(t.TempDir(), "src.db"))
+	ResetTrafficLedgerForTest()
+	t.Cleanup(ResetTrafficLedgerForTest)
+	installRecordingRuntime(t, &recordingLocalRuntime{})
+	clientSvc, inboundSvc := &ClientService{}, &InboundService{}
+	ib := seedSS2022Inbound(t, 20002, "inbound-20002", testSSKeyA)
+	owners := []struct{ email, password, account string }{
+		{"nfc-child", testSSKeyC, "\u00c9quipe"},
+		{"nfd-child", testClientSSKey, "E\u0301quipe"},
+	}
+	for _, o := range owners {
+		if _, err := clientSvc.Create(inboundSvc, &ClientCreatePayload{
+			InboundIds: []int{ib.Id},
+			Client:     model.Client{Email: o.email, Password: o.password, Enable: true},
+		}); err != nil {
+			t.Fatalf("create %s: %v", o.email, err)
+		}
+		acc := model.ClientAccount{Name: o.account, Enable: true}
+		if err := database.GetDB().Create(&acc).Error; err != nil {
+			t.Fatal(err)
+		}
+		if err := database.GetDB().Model(&model.ClientRecord{}).Where("email = ?", o.email).
+			Update("account_id", acc.Id).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	exported, err := clientSvc.ExportAll()
+	if err != nil {
+		t.Fatalf("ExportAll: %v", err)
+	}
+	raw, err := json.Marshal(exported)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	dbtest.InitDB(t, filepath.Join(t.TempDir(), "dst.db"))
+	dstIb := seedSS2022Inbound(t, 20002, "inbound-20002", testSSKeyA)
+	var items []ClientCreatePayload
+	if err := json.Unmarshal(raw, &items); err != nil {
+		t.Fatal(err)
+	}
+	for i := range items {
+		items[i].InboundIds = []int{dstIb.Id}
+	}
+	_, _, err = clientSvc.ImportClients(inboundSvc, items)
+	want := "account name E\u0301quipe conflicts with account \u00c9quipe earlier in this import; rename one account first\n"
+	if err == nil || err.Error() != want {
+		t.Fatalf("ImportClients err = %v, want %q", err, want)
+	}
+	if got := accountNames(t); len(got) != 0 {
+		t.Fatalf("accounts after rejected import = %q, want none", got)
+	}
+	var clients int64
+	if err := database.GetDB().Model(&model.ClientRecord{}).Count(&clients).Error; err != nil {
+		t.Fatal(err)
+	}
+	if clients != 0 {
+		t.Fatalf("clients after rejected import = %d, want 0", clients)
 	}
 }
 

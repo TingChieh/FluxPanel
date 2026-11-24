@@ -13,6 +13,8 @@ import (
 	"github.com/TingChieh/FluxPanel/internal/database"
 	"github.com/TingChieh/FluxPanel/internal/database/model"
 	"github.com/TingChieh/FluxPanel/internal/web/entity"
+
+	"gorm.io/gorm"
 )
 
 func TestAccessAuditTrustedClientsReconcile(t *testing.T) {
@@ -1714,5 +1716,114 @@ func TestAccessAuditTrustedNameMatchingConfusableAccountsStaysInert(t *testing.T
 	}
 	if got := svc.GetConfig().TrustedClients; !slices.Equal(got, []string{"\u00e9quipe"}) {
 		t.Fatalf("TrustedClients = %q, want the unresolved name entry, not an account/<id>", got)
+	}
+}
+
+// Catches manual trust matching account names by strings.ToLower while audit lookup
+// uses accountNameKey: "STRASSE" stayed a bare raw entry, so Straße was never trusted.
+func TestAccessAuditManualTrustResolvesCanonicalAccountName(t *testing.T) {
+	initAuditTestDB(t)
+	db := database.GetDB()
+	street := seedAuditLogicalAccount(t, "Straße", map[string]string{"street-a": "legacy"})
+	team := seedAuditLogicalAccount(t, "Équipe", map[string]string{"team-a": "legacy"})
+	izmirA := seedAuditLogicalAccount(t, "İzmir", nil)
+	izmirB := seedAuditLogicalAccount(t, "izmir", nil)
+	measure := seedAuditLogicalAccount(t, "Maße", nil)
+	seedAuditLogicalAccount(t, "other", map[string]string{"MASSE": "legacy"})
+	if err := db.Create(&model.ClientRecord{Email: "loose@example.test", UUID: "loose-uuid", SubID: "loose-sub", Enable: true}).Error; err != nil {
+		t.Fatal(err)
+	}
+	svc := &AccessAuditService{}
+	cfg := svc.GetConfig()
+	cfg.TrustedClients = []string{"STRASSE", "ÉQUIPE", "IZMIR", "masse", "loose@example.test"}
+	if err := svc.SaveConfig(cfg, false); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{formatAuditAccountKey(street.Id), formatAuditAccountKey(team.Id), "IZMIR", "masse", "loose@example.test"}
+	saved := svc.GetConfig()
+	if !slices.Equal(saved.TrustedClients, want) {
+		t.Fatalf("TrustedClients = %q, want %q", saved.TrustedClients, want)
+	}
+	idMap, err := loadAuditIdentityMap(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, identity := range []string{"Straße", "STRASSE", "street-a"} {
+		key, _, err := idMap.resolveQueryKey(identity)
+		if err != nil || key != (auditIdentityKey{accountID: street.Id}) || !idMap.isTrustedKey(saved, key) {
+			t.Fatalf("identity %q -> key %+v err %v trusted %v; want trusted account/%d", identity, key, err, idMap.isTrustedKey(saved, key), street.Id)
+		}
+	}
+	if key, _ := idMap.resolveRawKey("team-a"); !idMap.isTrustedKey(saved, key) {
+		t.Fatalf("team-a traffic (key %+v) not trusted via ÉQUIPE", key)
+	}
+	for _, id := range []int{izmirA.Id, izmirB.Id, measure.Id} {
+		if idMap.isTrustedKey(saved, auditIdentityKey{accountID: id}) {
+			t.Fatalf("ambiguous trust entry granted account/%d", id)
+		}
+	}
+	for raw, trusted := range map[string]bool{"loose@example.test": true, "IZMIR": false, "masse": false} {
+		if got := idMap.isTrustedKey(saved, auditIdentityKey{rawLower: auditIdentityFold(raw)}); got != trusted {
+			t.Fatalf("raw %q trusted = %v, want %v", raw, got, trusted)
+		}
+	}
+}
+
+// Catches AckAlert reading the target outside its write and never checking the
+// UPDATE: a row deleted after that read was "acknowledged" with a nil error.
+func TestAccessAuditAckAlertRejectsTargetRemovedAfterFirstRead(t *testing.T) {
+	for _, withMember := range []bool{false, true} {
+		t.Run(fmt.Sprintf("groupMember=%v", withMember), func(t *testing.T) {
+			initAuditTestDB(t)
+			db := database.GetDB()
+			alert := func(email string) model.AccessAuditAlert {
+				return model.AccessAuditAlert{
+					CreatedAt: 1, Date: "2026-11-19", Email: email,
+					AlertType: AuditAlertSensitiveDomain, Severity: AuditRiskHigh,
+					RuleName: "domain:restricted.example", Target: "sub.restricted.example:443", HitCount: 1,
+				}
+			}
+			target := alert("solo@example.test")
+			if err := db.Create(&target).Error; err != nil {
+				t.Fatal(err)
+			}
+			member := alert("SOLO@example.test")
+			if withMember {
+				if err := db.Create(&member).Error; err != nil {
+					t.Fatal(err)
+				}
+			}
+			removed := false
+			const hook = "test:remove_alert_after_first_read"
+			if err := db.Callback().Query().After("gorm:query").Register(hook, func(tx *gorm.DB) {
+				if removed || tx.Statement.Table != "access_audit_alerts" {
+					return
+				}
+				removed = true
+				if err := tx.Session(&gorm.Session{NewDB: true}).Exec("DELETE FROM access_audit_alerts WHERE id = ?", target.Id).Error; err != nil {
+					t.Errorf("remove target: %v", err)
+				}
+			}); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = db.Callback().Query().Remove(hook) })
+
+			err := (&AccessAuditService{}).AckAlert(target.Id)
+			if !removed {
+				t.Fatal("AckAlert never read access_audit_alerts; interleaving not exercised")
+			}
+			if !errors.Is(err, ErrAuditAlertNotFound) {
+				t.Fatalf("AckAlert(removed target) err = %v, want ErrAuditAlertNotFound", err)
+			}
+			if withMember {
+				var acked bool
+				if err := db.Model(&model.AccessAuditAlert{}).Where("id = ?", member.Id).Pluck("acked", &acked).Error; err != nil {
+					t.Fatal(err)
+				}
+				if acked {
+					t.Fatal("group member acknowledged although AckAlert failed")
+				}
+			}
+		})
 	}
 }

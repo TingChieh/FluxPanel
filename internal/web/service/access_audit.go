@@ -1673,40 +1673,51 @@ func (s *AccessAuditService) AckAlert(id uint) error {
 	if db == nil {
 		return errors.New("database is not initialized")
 	}
-	var target model.AccessAuditAlert
-	err := db.First(&target, id).Error
-	if errors.Is(err, gorm.ErrRecordNotFound) {
-		return fmt.Errorf("%w (id=%d)", ErrAuditAlertNotFound, id)
-	}
-	if err != nil {
-		return err
-	}
-	idMap, err := loadAuditIdentityMap(db)
-	if err != nil {
-		return err
-	}
-	targetKey, _, _ := idMap.resolvePersistedAlertKey(target.Email)
-	targets := []string{target.Target}
-	if target.AlertType == AuditAlertAccountSharing && target.RuleName == auditRuleConcurrentSubnets {
-		targets = []string{auditTargetConcurrentSubnets, auditTargetLegacyConcurrentSubnets}
-	}
+	notFound := fmt.Errorf("%w (id=%d)", ErrAuditAlertNotFound, id)
 	return db.Transaction(func(tx *gorm.DB) error {
+		var target model.AccessAuditAlert
+		err := tx.First(&target, id).Error
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return notFound
+		}
+		if err != nil {
+			return err
+		}
+		idMap, err := loadAuditIdentityMap(tx)
+		if err != nil {
+			return err
+		}
+		targetKey, _, _ := idMap.resolvePersistedAlertKey(target.Email)
+		targets := []string{target.Target}
+		if target.AlertType == AuditAlertAccountSharing && target.RuleName == auditRuleConcurrentSubnets {
+			targets = []string{auditTargetConcurrentSubnets, auditTargetLegacyConcurrentSubnets}
+		}
 		var candidates []model.AccessAuditAlert
 		if err := tx.Where("date = ? AND alert_type = ? AND rule_name = ? AND target IN ?",
 			target.Date, target.AlertType, target.RuleName, targets).
 			Find(&candidates).Error; err != nil {
 			return err
 		}
-		ids := []uint{id}
+		res := tx.Model(&model.AccessAuditAlert{}).Where("id = ?", id).Update("acked", true)
+		if res.Error != nil {
+			return res.Error
+		}
+		if res.RowsAffected == 0 {
+			return notFound
+		}
+		var members []uint
 		for _, r := range candidates {
 			if r.Id == id {
 				continue
 			}
 			if rk, _, _ := idMap.resolvePersistedAlertKey(r.Email); rk == targetKey {
-				ids = append(ids, r.Id)
+				members = append(members, r.Id)
 			}
 		}
-		return tx.Model(&model.AccessAuditAlert{}).Where("id IN ?", ids).Update("acked", true).Error
+		if len(members) == 0 {
+			return nil
+		}
+		return tx.Model(&model.AccessAuditAlert{}).Where("id IN ?", members).Update("acked", true).Error
 	})
 }
 

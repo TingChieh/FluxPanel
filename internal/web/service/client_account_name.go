@@ -3,6 +3,7 @@ package service
 import (
 	"sort"
 	"strings"
+	"unicode"
 
 	"github.com/TingChieh/FluxPanel/internal/database/model"
 	"github.com/TingChieh/FluxPanel/internal/util/common"
@@ -15,8 +16,19 @@ import (
 // accountNameKey is the single uniqueness and lookup key for account names:
 // NFKC + locale-free full case fold, with Turkic dotted/dotless i merged into i.
 func accountNameKey(name string) string {
-	folded := norm.NFKC.String(cases.Fold().String(norm.NFKC.String(strings.TrimSpace(name))))
-	return norm.NFKC.String(mergeTurkicI(norm.NFD.String(folded)))
+	folded := norm.NFKC.String(cases.Fold().String(norm.NFKC.String(name)))
+	merged := norm.NFKC.String(mergeTurkicI(norm.NFD.String(folded)))
+	// Trim last: NFKC turns spacing marks such as U+00A8 into a leading space.
+	return strings.TrimSpace(strings.Map(foldCherokeeToCapital, merged))
+}
+
+// foldCherokeeToCapital applies CaseFolding.txt's Cherokee rule (small -> capital);
+// x/text's Fold maps both directions, so U+13A0 and U+AB70 swap on every call.
+func foldCherokeeToCapital(r rune) rune {
+	if unicode.Is(unicode.Cherokee, r) {
+		return unicode.ToUpper(r)
+	}
+	return r
 }
 
 // mergeTurkicI takes NFD input; it maps ı to i and drops every U+0307 that canonical

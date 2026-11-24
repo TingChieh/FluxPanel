@@ -768,7 +768,13 @@ func applyPortableAccountsTx(tx *gorm.DB, items []ClientCreatePayload, inserted 
 	if len(inserted) == 0 {
 		return nil
 	}
-	accountIDByName := make(map[string]int)
+	type importedAccount struct {
+		id   int
+		name string
+	}
+	// Exported names are exact-unique, so a second spelling of one key is a
+	// distinct historical account; binding it to the first would merge them.
+	importedByKey := make(map[string]importedAccount)
 	now := time.Now().UnixMilli()
 	for _, idx := range inserted {
 		item := items[idx]
@@ -783,7 +789,11 @@ func applyPortableAccountsTx(tx *gorm.DB, items []ClientCreatePayload, inserted 
 		if item.Account != nil && strings.TrimSpace(item.Account.Name) != "" {
 			name := strings.TrimSpace(item.Account.Name)
 			key := accountNameKey(name)
-			accID, ok := accountIDByName[key]
+			prior, ok := importedByKey[key]
+			if ok && prior.name != name {
+				return common.NewError("account name", name, "conflicts with account", prior.name, "earlier in this import; rename one account first")
+			}
+			accID := prior.id
 			if !ok {
 				matches, err := accountsWithNameKeyTx(tx, key, 0)
 				if err != nil {
@@ -833,7 +843,7 @@ func applyPortableAccountsTx(tx *gorm.DB, items []ClientCreatePayload, inserted 
 					}
 					accID = acc.Id
 				}
-				accountIDByName[key] = accID
+				importedByKey[key] = importedAccount{id: accID, name: name}
 			}
 			updates["account_id"] = accID
 		}
