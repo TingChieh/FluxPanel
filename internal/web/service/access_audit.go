@@ -1350,7 +1350,10 @@ func (s *AccessAuditService) GetClientDetail(email, dateStr string, days int, hi
 	if err != nil {
 		return resp, err
 	}
-	targetKey, display := idMap.resolveQueryKey(email)
+	targetKey, display, err := idMap.resolveQueryKey(email)
+	if err != nil {
+		return resp, err
+	}
 	resp.Email = display
 	resp.Identity = targetKey.stableIdentity()
 	_, isRawQuery := parseAuditRawIdentity(email)
@@ -1646,7 +1649,10 @@ func (s *AccessAuditService) GetAlerts(dateStr, email string, onlyUnacked bool, 
 		return nil, err
 	}
 	if email != "" {
-		targetKey, _ := idMap.resolveQueryKey(email)
+		targetKey, _, err := idMap.resolveQueryKey(email)
+		if err != nil {
+			return nil, err
+		}
 		alerts = filterAuditRows(alerts, func(a model.AccessAuditAlert) bool {
 			k, _, _ := idMap.resolvePersistedAlertKey(a.Email)
 			return k == targetKey

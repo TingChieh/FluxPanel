@@ -199,7 +199,7 @@ func validateClientAttributionRestore(db *gorm.DB, email string, existing *model
 		if existing.AccountID != nil {
 			var acc model.ClientAccount
 			if err := db.Select("id", "name").First(&acc, *existing.AccountID).Error; err == nil {
-				sameAccount = strings.EqualFold(strings.TrimSpace(acc.Name), nextAccountName)
+				sameAccount = accountNameKey(acc.Name) == accountNameKey(nextAccountName)
 			} else if !errors.Is(err, gorm.ErrRecordNotFound) {
 				return err
 			}
@@ -407,28 +407,6 @@ func (s *AccountService) Create(req ClientAccountMutation) (*model.ClientAccount
 	if err := validateAccountMutation(&req); err != nil {
 		return nil, err
 	}
-	db := database.GetDB()
-	var dup int64
-	if err := db.Model(&model.ClientAccount{}).
-		Where("LOWER(name) = LOWER(?)", req.Name).
-		Count(&dup).Error; err != nil {
-		return nil, err
-	}
-	if dup > 0 {
-		return nil, common.NewError("account already exists:", req.Name)
-	}
-	if req.SubID != "" {
-		var subDup int64
-		if err := db.Model(&model.ClientAccount{}).
-			Where("sub_id = ?", req.SubID).
-			Count(&subDup).Error; err != nil {
-			return nil, err
-		}
-		if subDup > 0 {
-			return nil, common.NewError("account subId already in use:", req.SubID)
-		}
-	}
-
 	enable := true
 	if req.Enable != nil {
 		enable = *req.Enable
@@ -452,16 +430,36 @@ func (s *AccountService) Create(req ClientAccountMutation) (*model.ClientAccount
 		CreatedAt:       now,
 		UpdatedAt:       now,
 	}
-	if err := db.Create(acc).Error; err != nil {
-		return nil, err
-	}
-	if !enable {
-		// GORM default:true drops explicit false on Create.
-		if err := db.Model(&model.ClientAccount{}).Where("id = ?", acc.Id).
-			UpdateColumn("enable", false).Error; err != nil {
-			return nil, err
+	err := database.GetDB().Transaction(func(tx *gorm.DB) error {
+		if err := ensureAccountNameAvailableTx(tx, req.Name, 0); err != nil {
+			return err
 		}
-		acc.Enable = false
+		if req.SubID != "" {
+			var subDup int64
+			if err := tx.Model(&model.ClientAccount{}).
+				Where("sub_id = ?", req.SubID).
+				Count(&subDup).Error; err != nil {
+				return err
+			}
+			if subDup > 0 {
+				return common.NewError("account subId already in use:", req.SubID)
+			}
+		}
+		if err := tx.Create(acc).Error; err != nil {
+			return err
+		}
+		if !enable {
+			// GORM default:true drops explicit false on Create.
+			if err := tx.Model(&model.ClientAccount{}).Where("id = ?", acc.Id).
+				UpdateColumn("enable", false).Error; err != nil {
+				return err
+			}
+			acc.Enable = false
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
 	}
 	return acc, nil
 }
@@ -478,27 +476,6 @@ func (s *AccountService) Update(inboundSvc *InboundService, clientSvc *ClientSer
 	if err := db.First(&existing, id).Error; err != nil {
 		return nil, false, err
 	}
-	var dup int64
-	if err := db.Model(&model.ClientAccount{}).
-		Where("LOWER(name) = LOWER(?) AND id <> ?", req.Name, id).
-		Count(&dup).Error; err != nil {
-		return nil, false, err
-	}
-	if dup > 0 {
-		return nil, false, common.NewError("account already exists:", req.Name)
-	}
-	if req.SubID != "" && req.SubID != existing.SubID {
-		var subDup int64
-		if err := db.Model(&model.ClientAccount{}).
-			Where("sub_id = ? AND id <> ?", req.SubID, id).
-			Count(&subDup).Error; err != nil {
-			return nil, false, err
-		}
-		if subDup > 0 {
-			return nil, false, common.NewError("account subId already in use:", req.SubID)
-		}
-	}
-
 	prevEnable := existing.Enable
 	prevTotalGB := existing.TotalGB
 	prevExpiry := existing.ExpiryTime
@@ -524,10 +501,33 @@ func (s *AccountService) Update(inboundSvc *InboundService, clientSvc *ClientSer
 		"comment":           req.Comment,
 		"updated_at":        now,
 	}
-	if err := db.Model(&model.ClientAccount{}).Where("id = ?", id).Updates(updates).Error; err != nil {
-		return nil, false, err
-	}
-	if err := db.First(&existing, id).Error; err != nil {
+	if err := db.Transaction(func(tx *gorm.DB) error {
+		var current model.ClientAccount
+		if err := tx.Select("id", "name").First(&current, id).Error; err != nil {
+			return err
+		}
+		// Legacy colliding rows keep non-name edits; audit lookups still fail closed on them.
+		if req.Name != current.Name {
+			if err := ensureAccountNameAvailableTx(tx, req.Name, id); err != nil {
+				return err
+			}
+		}
+		if req.SubID != "" && req.SubID != existing.SubID {
+			var subDup int64
+			if err := tx.Model(&model.ClientAccount{}).
+				Where("sub_id = ? AND id <> ?", req.SubID, id).
+				Count(&subDup).Error; err != nil {
+				return err
+			}
+			if subDup > 0 {
+				return common.NewError("account subId already in use:", req.SubID)
+			}
+		}
+		if err := tx.Model(&model.ClientAccount{}).Where("id = ?", id).Updates(updates).Error; err != nil {
+			return err
+		}
+		return tx.First(&existing, id).Error
+	}); err != nil {
 		return nil, false, err
 	}
 

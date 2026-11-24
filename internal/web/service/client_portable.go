@@ -3,7 +3,6 @@ package service
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"sort"
 	"strings"
 	"sync"
@@ -783,15 +782,22 @@ func applyPortableAccountsTx(tx *gorm.DB, items []ClientCreatePayload, inserted 
 		}
 		if item.Account != nil && strings.TrimSpace(item.Account.Name) != "" {
 			name := strings.TrimSpace(item.Account.Name)
-			key := strings.ToLower(name)
+			key := accountNameKey(name)
 			accID, ok := accountIDByName[key]
 			if !ok {
-				var existing model.ClientAccount
-				err := tx.Where("LOWER(name) = ?", key).First(&existing).Error
-				if err == nil {
-					accID = existing.Id
-				} else if !errors.Is(err, gorm.ErrRecordNotFound) {
+				matches, err := accountsWithNameKeyTx(tx, key, 0)
+				if err != nil {
 					return err
+				}
+				if len(matches) > 1 {
+					ids := make([]int, len(matches))
+					for i, m := range matches {
+						ids[i] = m.Id
+					}
+					return common.NewError("account name", name, "is ambiguous: matches", formatAccountIDList(ids)+"; rename one account first")
+				}
+				if len(matches) == 1 {
+					accID = matches[0].Id
 				} else {
 					tr := item.Account.TrafficReset
 					if tr == "" {

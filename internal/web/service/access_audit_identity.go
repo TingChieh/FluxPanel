@@ -2,6 +2,7 @@ package service
 
 import (
 	"errors"
+	"fmt"
 	"sort"
 	"strconv"
 	"strings"
@@ -22,6 +23,9 @@ const auditRawIdentityPrefix = "raw/"
 
 // ErrAuditAlertNotFound reports that the requested alert ID no longer exists.
 var ErrAuditAlertNotFound = errors.New("audit alert not found; please reload alerts")
+
+// ErrAuditIdentityAmbiguous reports a name query matching several accounts.
+var ErrAuditIdentityAmbiguous = errors.New("audit identity is ambiguous")
 
 type auditIdentityKey struct {
 	accountID int
@@ -110,11 +114,13 @@ func resolveCanonicalAuditIdentityTx(tx *gorm.DB, email string) string {
 	return display
 }
 
+// ambiguousAuditAccountID marks a folded child email shared by several accounts.
+const ambiguousAuditAccountID = -1
+
 // auditIdentityMap caches raw-email <-> stable ClientAccount ID resolution.
 type auditIdentityMap struct {
 	accountNameByID    map[int]string
-	accountIDByName    map[string]int
-	accountIDByLower   map[string]int
+	accountIDsByKey    map[string][]int
 	accountIDByEmail   map[string]int
 	accountIDByLowMail map[string]int
 	membersByAccountID map[int][]string
@@ -128,8 +134,7 @@ func loadAuditIdentityMap(tx *gorm.DB) (*auditIdentityMap, error) {
 func loadAuditIdentities(tx *gorm.DB, includeTrustCandidates bool) (*auditIdentityMap, error) {
 	m := &auditIdentityMap{
 		accountNameByID:    make(map[int]string),
-		accountIDByName:    make(map[string]int),
-		accountIDByLower:   make(map[string]int),
+		accountIDsByKey:    make(map[string][]int),
 		accountIDByEmail:   make(map[string]int),
 		accountIDByLowMail: make(map[string]int),
 		membersByAccountID: make(map[int][]string),
@@ -144,7 +149,7 @@ func loadAuditIdentities(tx *gorm.DB, includeTrustCandidates bool) (*auditIdenti
 		Id   int
 		Name string
 	}
-	if err := tx.Model(&model.ClientAccount{}).Select("id", "name").Scan(&accounts).Error; err != nil {
+	if err := tx.Model(&model.ClientAccount{}).Select("id", "name").Order("id ASC").Scan(&accounts).Error; err != nil {
 		return nil, err
 	}
 	for _, acc := range accounts {
@@ -152,8 +157,8 @@ func loadAuditIdentities(tx *gorm.DB, includeTrustCandidates bool) (*auditIdenti
 			continue
 		}
 		m.accountNameByID[acc.Id] = acc.Name
-		m.accountIDByName[acc.Name] = acc.Id
-		m.accountIDByLower[auditIdentityFold(acc.Name)] = acc.Id
+		key := accountNameKey(acc.Name)
+		m.accountIDsByKey[key] = append(m.accountIDsByKey[key], acc.Id)
 		if includeTrustCandidates {
 			m.addTrustCandidate(acc.Name, acc.Id)
 		}
@@ -187,7 +192,12 @@ func loadAuditIdentities(tx *gorm.DB, includeTrustCandidates bool) (*auditIdenti
 			continue
 		}
 		m.accountIDByEmail[r.Email] = r.AccountID
-		m.accountIDByLowMail[auditIdentityFold(r.Email)] = r.AccountID
+		folded := auditIdentityFold(r.Email)
+		if prev, seen := m.accountIDByLowMail[folded]; seen && prev != r.AccountID {
+			m.accountIDByLowMail[folded] = ambiguousAuditAccountID
+		} else {
+			m.accountIDByLowMail[folded] = r.AccountID
+		}
 		if seenByAcc[r.AccountID] == nil {
 			seenByAcc[r.AccountID] = make(map[string]struct{})
 		}
@@ -212,7 +222,7 @@ func (m *auditIdentityMap) resolveRawKey(email string) (auditIdentityKey, string
 		if accID, ok := m.accountIDByEmail[email]; ok {
 			return auditIdentityKey{accountID: accID}, m.accountNameByID[accID]
 		}
-		if accID, ok := m.accountIDByLowMail[auditIdentityFold(email)]; ok {
+		if accID, ok := m.accountIDByLowMail[auditIdentityFold(email)]; ok && accID != ambiguousAuditAccountID {
 			return auditIdentityKey{accountID: accID}, m.accountNameByID[accID]
 		}
 	}
@@ -220,31 +230,34 @@ func (m *auditIdentityMap) resolveRawKey(email string) (auditIdentityKey, string
 }
 
 // resolveQueryKey resolves a user-supplied query (account/<id>, raw/<email>, account name, or raw email).
-func (m *auditIdentityMap) resolveQueryKey(identity string) (auditIdentityKey, string) {
+// A name shared by several accounts' canonical key fails closed instead of picking one.
+func (m *auditIdentityMap) resolveQueryKey(identity string) (auditIdentityKey, string, error) {
 	identity = strings.TrimSpace(identity)
 	if identity == "" {
-		return auditIdentityKey{}, ""
+		return auditIdentityKey{}, "", nil
 	}
 	if accID, ok := parseAuditAccountID(identity); ok {
 		if m != nil {
 			if name, exists := m.accountNameByID[accID]; exists {
-				return auditIdentityKey{accountID: accID}, name
+				return auditIdentityKey{accountID: accID}, name, nil
 			}
 		}
-		return auditIdentityKey{accountID: accID}, identity
+		return auditIdentityKey{accountID: accID}, identity, nil
 	}
 	if raw, ok := parseAuditRawIdentity(identity); ok {
-		return auditIdentityKey{rawLower: auditIdentityFold(raw)}, raw
+		return auditIdentityKey{rawLower: auditIdentityFold(raw)}, raw, nil
 	}
 	if m != nil {
-		if accID, ok := m.accountIDByName[identity]; ok {
-			return auditIdentityKey{accountID: accID}, m.accountNameByID[accID]
-		}
-		if accID, ok := m.accountIDByLower[auditIdentityFold(identity)]; ok {
-			return auditIdentityKey{accountID: accID}, m.accountNameByID[accID]
+		switch ids := m.accountIDsByKey[accountNameKey(identity)]; len(ids) {
+		case 0:
+		case 1:
+			return auditIdentityKey{accountID: ids[0]}, m.accountNameByID[ids[0]], nil
+		default:
+			return auditIdentityKey{}, "", fmt.Errorf("%w: matches %s; query by account/<id>", ErrAuditIdentityAmbiguous, formatAccountIDList(ids))
 		}
 	}
-	return m.resolveRawKey(identity)
+	key, display := m.resolveRawKey(identity)
+	return key, display, nil
 }
 
 // resolvePersistedAlertKey maps access_audit_alerts.email back to its canonical identity key.
@@ -294,7 +307,7 @@ func (m *auditIdentityMap) addTrustCandidate(value string, id int) {
 
 func (m *auditIdentityMap) trustedAccountCandidate(folded string, legacyEntry bool) (id int, ambiguous bool) {
 	id = m.trustCandidates[folded]
-	if id < 0 {
+	if id < 0 || len(m.accountIDsByKey[accountNameKey(folded)]) > 1 {
 		return 0, true
 	}
 	// Older builds used "account:" as a name prefix, but it is valid in
@@ -303,7 +316,7 @@ func (m *auditIdentityMap) trustedAccountCandidate(folded string, legacyEntry bo
 	// existing account name unless both interpretations name the same account.
 	if suffix, legacyPrefix := strings.CutPrefix(folded, "account:"); legacyPrefix {
 		suffix = strings.TrimSpace(suffix)
-		_, hasSuffixAccount := m.accountIDByLower[suffix]
+		hasSuffixAccount := len(m.accountIDsByKey[accountNameKey(suffix)]) > 0
 		if (legacyEntry || hasSuffixAccount) && (id == 0 || !hasSuffixAccount || m.trustCandidates[suffix] != id) {
 			return 0, true
 		}

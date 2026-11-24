@@ -1603,3 +1603,105 @@ func TestAccessAuditSameNameAccountAndUnboundRawIdentityDisambiguation(t *testin
 		}
 	}
 }
+
+func seedSensitiveAuditHits(t *testing.T, svc *AccessAuditService, emails ...string) {
+	t.Helper()
+	cfg := svc.GetConfig()
+	cfg.SensitiveDomains = []string{"restricted.example"}
+	if err := svc.SaveConfig(cfg, false); err != nil {
+		t.Fatal(err)
+	}
+	var b strings.Builder
+	for i, email := range emails {
+		fmt.Fprintf(&b, "2026/11/19 10:00:%02d.000000 from tcp:198.51.100.%d:50001 accepted tcp:sub.restricted.example:443 [in-1 >> to-exit-a] email: %s\n", i+1, i+1, email)
+	}
+	ingestAuditLines(t, svc, b.String())
+}
+
+// Regression: Équipe/équipe both persisted (ASCII-only SQLite LOWER), and the
+// fuzzy name map kept the last one, so detail/alerts showed another account.
+func TestAccessAuditAmbiguousAccountNameFailsClosedForDetailAndAlerts(t *testing.T) {
+	initAuditTestDB(t)
+	first := seedAuditLogicalAccount(t, "Équipe", map[string]string{"eq-one": "to-exit-a"})
+	second := seedAuditLogicalAccount(t, "équipe", map[string]string{"eq-two": "to-exit-a"})
+	svc := &AccessAuditService{}
+	seedSensitiveAuditHits(t, svc, "eq-one", "eq-two", "eq-two")
+	wantMsg := fmt.Sprintf("%s: matches account/%d, account/%d; query by account/<id>", ErrAuditIdentityAmbiguous, first.Id, second.Id)
+
+	for _, query := range []string{"ÉQUIPE", "équipe", "Équipe", "E\u0301QUIPE"} {
+		detail, err := svc.GetClientDetail(query, "2026-11-19", 1, true, AuditAllSources)
+		if !errors.Is(err, ErrAuditIdentityAmbiguous) || !strings.HasSuffix(err.Error(), wantMsg) {
+			t.Fatalf("GetClientDetail(%q) err = %v, want %q", query, err, wantMsg)
+		}
+		if detail.TotalHits != 0 || len(detail.Alerts) != 0 || len(detail.MemberEmails) != 0 || detail.Identity != "" {
+			t.Fatalf("GetClientDetail(%q) leaked data: identity=%q hits=%d alerts=%d members=%v", query, detail.Identity, detail.TotalHits, len(detail.Alerts), detail.MemberEmails)
+		}
+		alerts, err := svc.GetAlerts("2026-11-19", query, false, 20)
+		if !errors.Is(err, ErrAuditIdentityAmbiguous) || len(alerts) != 0 {
+			t.Fatalf("GetAlerts(%q) = %+v (%v), want ambiguity error and no alerts", query, alerts, err)
+		}
+	}
+
+	for _, tc := range []struct {
+		acc     model.ClientAccount
+		member  string
+		hits    int64
+		display string
+	}{
+		{first, "eq-one", 1, "Équipe"},
+		{second, "eq-two", 2, "équipe"},
+	} {
+		stable := fmt.Sprintf("account/%d", tc.acc.Id)
+		detail, err := svc.GetClientDetail(stable, "2026-11-19", 1, true, AuditAllSources)
+		if err != nil {
+			t.Fatalf("GetClientDetail(%s): %v", stable, err)
+		}
+		if detail.Identity != stable || detail.Email != tc.display || detail.TotalHits != tc.hits ||
+			!slices.Equal(detail.MemberEmails, []string{tc.member}) || len(detail.Alerts) != 1 || detail.Alerts[0].Identity != stable {
+			t.Fatalf("GetClientDetail(%s) = identity:%q email:%q hits:%d members:%v alerts:%+v", stable, detail.Identity, detail.Email, detail.TotalHits, detail.MemberEmails, detail.Alerts)
+		}
+		alerts, err := svc.GetAlerts("2026-11-19", stable, false, 20)
+		if err != nil || len(alerts) != 1 || alerts[0].Identity != stable || alerts[0].Email != tc.display {
+			t.Fatalf("GetAlerts(%s) = %+v (%v), want only its own alert", stable, alerts, err)
+		}
+	}
+}
+
+// Regression: two accounts' children whose emails differ only by Unicode case
+// were merged in the lowered-email map, so a case-variant query picked one.
+func TestAccessAuditAmbiguousChildEmailCaseVariantDoesNotResolveToEitherAccount(t *testing.T) {
+	initAuditTestDB(t)
+	seedAuditLogicalAccount(t, "acct-upper", map[string]string{"Élan": "to-exit-a"})
+	seedAuditLogicalAccount(t, "acct-lower", map[string]string{"élan": "to-exit-a"})
+	svc := &AccessAuditService{}
+	seedSensitiveAuditHits(t, svc, "Élan", "élan")
+
+	detail, err := svc.GetClientDetail("ÉLAN", "2026-11-19", 1, true, AuditAllSources)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if detail.Identity != "raw/élan" || detail.TotalHits != 0 || len(detail.Alerts) != 0 || len(detail.MemberEmails) != 0 {
+		t.Fatalf("GetClientDetail(ÉLAN) = identity:%q hits:%d alerts:%d members:%v, want unbound raw identity with no data", detail.Identity, detail.TotalHits, len(detail.Alerts), detail.MemberEmails)
+	}
+	exact, err := svc.GetClientDetail("élan", "2026-11-19", 1, true, AuditAllSources)
+	if err != nil || exact.Email != "acct-lower" || exact.TotalHits != 1 {
+		t.Fatalf("GetClientDetail(élan exact) = email:%q hits:%d (%v), want acct-lower with 1 hit", exact.Email, exact.TotalHits, err)
+	}
+}
+
+// Regression: a name trust entry was bound by exact Go lower-case to one of two
+// NFC/NFD-confusable accounts instead of staying inert.
+func TestAccessAuditTrustedNameMatchingConfusableAccountsStaysInert(t *testing.T) {
+	initAuditTestDB(t)
+	seedAuditLogicalAccount(t, "\u00c9quipe", nil)
+	seedAuditLogicalAccount(t, "E\u0301quipe", nil)
+	svc := &AccessAuditService{}
+	cfg := svc.GetConfig()
+	cfg.TrustedClients = []string{"\u00e9quipe"}
+	if err := svc.SaveConfig(cfg, false); err != nil {
+		t.Fatal(err)
+	}
+	if got := svc.GetConfig().TrustedClients; !slices.Equal(got, []string{"\u00e9quipe"}) {
+		t.Fatalf("TrustedClients = %q, want the unresolved name entry, not an account/<id>", got)
+	}
+}
