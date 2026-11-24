@@ -159,7 +159,7 @@ func (s *AccessAuditService) TrustAlert(id uint, scope string) error {
 		if !sharing {
 			return ErrAuditTrustScope
 		}
-		cfg.TrustedClients = append(cfg.TrustedClients, alert.Email)
+		cfg.TrustedClients = append(cfg.TrustedClients, resolveCanonicalAuditIdentityTx(db, alert.Email))
 	case AuditTrustTarget, AuditTrustHost:
 		if sharing {
 			return ErrAuditTrustScope

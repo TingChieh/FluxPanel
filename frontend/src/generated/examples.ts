@@ -212,6 +212,10 @@ export const EXAMPLES: Record<string, unknown> = {
           {
             "category": "ai_dev",
             "domain": "api.github.com",
+            "emails": [
+              "alice__exit-a",
+              "alice__exit-b"
+            ],
             "firstSeen": 1763510000,
             "hitCount": 120,
             "lastSeen": 1763540000,
@@ -219,6 +223,10 @@ export const EXAMPLES: Record<string, unknown> = {
               0
             ],
             "outbound": "direct",
+            "outbounds": [
+              "to-exit-a",
+              "to-exit-b"
+            ],
             "port": 443,
             "riskLevel": 0,
             "ruleHit": ""
@@ -229,11 +237,19 @@ export const EXAMPLES: Record<string, unknown> = {
     "email": "alice",
     "hideNoise": true,
     "maxConcurrentSubnets": 1,
+    "memberEmails": [
+      "alice",
+      "alice__exit-a"
+    ],
     "noiseHits": 300,
     "sourceIps": [
       {
         "activeCount": 2,
         "activeHours": 1536,
+        "emails": [
+          "alice__exit-a",
+          "alice__exit-b"
+        ],
         "firstSeen": 1763510000,
         "hitCount": 300,
         "lastSeen": 1763540000,
@@ -248,6 +264,10 @@ export const EXAMPLES: Record<string, unknown> = {
   "AuditClientIPView": {
     "activeCount": 2,
     "activeHours": 1536,
+    "emails": [
+      "alice__exit-a",
+      "alice__exit-b"
+    ],
     "firstSeen": 1763510000,
     "hitCount": 300,
     "lastSeen": 1763540000,
@@ -356,6 +376,10 @@ export const EXAMPLES: Record<string, unknown> = {
       {
         "category": "ai_dev",
         "domain": "api.github.com",
+        "emails": [
+          "alice__exit-a",
+          "alice__exit-b"
+        ],
         "firstSeen": 1763510000,
         "hitCount": 120,
         "lastSeen": 1763540000,
@@ -363,6 +387,10 @@ export const EXAMPLES: Record<string, unknown> = {
           0
         ],
         "outbound": "direct",
+        "outbounds": [
+          "to-exit-a",
+          "to-exit-b"
+        ],
         "port": 443,
         "riskLevel": 0,
         "ruleHit": ""
@@ -440,6 +468,10 @@ export const EXAMPLES: Record<string, unknown> = {
   "AuditSubdomainItem": {
     "category": "ai_dev",
     "domain": "api.github.com",
+    "emails": [
+      "alice__exit-a",
+      "alice__exit-b"
+    ],
     "firstSeen": 1763510000,
     "hitCount": 120,
     "lastSeen": 1763540000,
@@ -447,6 +479,10 @@ export const EXAMPLES: Record<string, unknown> = {
       0
     ],
     "outbound": "direct",
+    "outbounds": [
+      "to-exit-a",
+      "to-exit-b"
+    ],
     "port": 443,
     "riskLevel": 0,
     "ruleHit": ""
@@ -1379,6 +1415,187 @@ export const EXAMPLES: Record<string, unknown> = {
     "Tag": "inbound-443",
     "Up": 1048576
   },
+  "TrafficAccountChildItem": {
+    "clientId": 12,
+    "downSpeed": 262144,
+    "email": "alice__exit-a",
+    "enable": true,
+    "inboundIds": [
+      1
+    ],
+    "isLegacy": false,
+    "landingTag": "to-exit-a",
+    "online": true,
+    "periodDown": 1073741824,
+    "periodTotal": 1342177280,
+    "periodUp": 268435456,
+    "quotaDown": 4294967296,
+    "quotaTotal": 5368709120,
+    "quotaUp": 1073741824,
+    "upSpeed": 32768
+  },
+  "TrafficAccountDetailResponse": {
+    "accountId": 1,
+    "anchor": "2026-11-20",
+    "bucketUnit": "hour",
+    "children": [
+      {
+        "clientId": 12,
+        "downSpeed": 262144,
+        "email": "alice__exit-a",
+        "enable": true,
+        "inboundIds": [
+          1
+        ],
+        "isLegacy": false,
+        "landingTag": "to-exit-a",
+        "online": true,
+        "periodDown": 1073741824,
+        "periodTotal": 1342177280,
+        "periodUp": 268435456,
+        "quotaDown": 4294967296,
+        "quotaTotal": 5368709120,
+        "quotaUp": 1073741824,
+        "upSpeed": 32768
+      }
+    ],
+    "comment": "Primary account",
+    "downSpeed": 524288,
+    "enable": true,
+    "group": "vip",
+    "hasUnattributedHistory": false,
+    "landingSeries": [
+      {
+        "isLegacy": false,
+        "label": "exit-a",
+        "series": [
+          {
+            "down": 1073741824,
+            "future": false,
+            "label": "14:00",
+            "timestamp": 1763625600,
+            "total": 1342177280,
+            "up": 268435456
+          }
+        ],
+        "tag": "to-exit-a"
+      }
+    ],
+    "landings": [
+      {
+        "assigned": true,
+        "down": 1073741824,
+        "downSpeed": 262144,
+        "label": "exit-a",
+        "online": true,
+        "sharePct": 50,
+        "tag": "to-exit-a",
+        "total": 1342177280,
+        "up": 268435456,
+        "upSpeed": 32768
+      }
+    ],
+    "legacyDown": 0,
+    "legacyTotal": 0,
+    "legacyUp": 0,
+    "name": "alice",
+    "nodes": [
+      {
+        "deleted": false,
+        "down": 1073741824,
+        "nodeId": 1,
+        "nodeName": "HK-01",
+        "sharePct": 60,
+        "status": "online",
+        "total": 1342177280,
+        "up": 268435456
+      }
+    ],
+    "online": true,
+    "period": "day",
+    "quota": {
+      "depleted": false,
+      "expired": false,
+      "expiryTime": 1735689600000,
+      "remaining": 5368709120,
+      "reset": 0,
+      "resetCount": 0,
+      "resetDay": 0,
+      "resetMax": 0,
+      "resetWeekday": 0,
+      "totalGB": 10737418240,
+      "trafficReset": "never",
+      "trafficResetDay": 1,
+      "usedDown": 4294967296,
+      "usedTotal": 5368709120,
+      "usedUp": 1073741824
+    },
+    "rangeEnd": "2026-11-20",
+    "rangeStart": "2026-11-20",
+    "series": [
+      {
+        "down": 1073741824,
+        "future": false,
+        "label": "14:00",
+        "timestamp": 1763625600,
+        "total": 1342177280,
+        "up": 268435456
+      }
+    ],
+    "summary": {
+      "changePct": 20,
+      "prevTotal": 5368709120,
+      "total": 6442450944,
+      "totalDown": 5368709120,
+      "totalUp": 1073741824
+    },
+    "upSpeed": 65536
+  },
+  "TrafficAccountLandingItem": {
+    "accountId": 1,
+    "byLanding": {},
+    "down": 1073741824,
+    "downSpeed": 524288,
+    "enable": true,
+    "legacyDown": 0,
+    "legacyTotal": 0,
+    "legacyUp": 0,
+    "name": "alice",
+    "nodes": [
+      {
+        "deleted": false,
+        "down": 1073741824,
+        "nodeId": 1,
+        "nodeName": "HK-01",
+        "sharePct": 60,
+        "status": "online",
+        "total": 1342177280,
+        "up": 268435456
+      }
+    ],
+    "online": true,
+    "sharePct": 25,
+    "total": 1342177280,
+    "up": 268435456,
+    "upSpeed": 65536
+  },
+  "TrafficAccountQuotaSummary": {
+    "depleted": false,
+    "expired": false,
+    "expiryTime": 1735689600000,
+    "remaining": 5368709120,
+    "reset": 0,
+    "resetCount": 0,
+    "resetDay": 0,
+    "resetMax": 0,
+    "resetWeekday": 0,
+    "totalGB": 10737418240,
+    "trafficReset": "never",
+    "trafficResetDay": 1,
+    "usedDown": 4294967296,
+    "usedTotal": 5368709120,
+    "usedUp": 1073741824
+  },
   "TrafficClientBreakdownItem": {
     "deleted": false,
     "down": 1073741824,
@@ -1478,6 +1695,95 @@ export const EXAMPLES: Record<string, unknown> = {
     "pageSize": 25,
     "periodTotal": 6442450944,
     "total": 38
+  },
+  "TrafficLandingBreakdownItem": {
+    "assigned": true,
+    "down": 1073741824,
+    "downSpeed": 262144,
+    "label": "exit-a",
+    "online": true,
+    "sharePct": 50,
+    "tag": "to-exit-a",
+    "total": 1342177280,
+    "up": 268435456,
+    "upSpeed": 32768
+  },
+  "TrafficLandingCell": {
+    "assigned": true,
+    "down": 1073741824,
+    "sharePct": 50,
+    "total": 1342177280,
+    "up": 268435456
+  },
+  "TrafficLandingColumn": {
+    "down": 2147483648,
+    "label": "exit-a",
+    "sharePct": 50,
+    "tag": "to-exit-a",
+    "total": 2684354560,
+    "up": 536870912
+  },
+  "TrafficLandingSeries": {
+    "isLegacy": false,
+    "label": "exit-a",
+    "series": [
+      {
+        "down": 1073741824,
+        "future": false,
+        "label": "14:00",
+        "timestamp": 1763625600,
+        "total": 1342177280,
+        "up": 268435456
+      }
+    ],
+    "tag": "to-exit-a"
+  },
+  "TrafficLandingsResponse": {
+    "hasUnattributedHistory": false,
+    "items": [
+      {
+        "accountId": 1,
+        "byLanding": {},
+        "down": 1073741824,
+        "downSpeed": 524288,
+        "enable": true,
+        "legacyDown": 0,
+        "legacyTotal": 0,
+        "legacyUp": 0,
+        "name": "alice",
+        "nodes": [
+          {
+            "deleted": false,
+            "down": 1073741824,
+            "nodeId": 1,
+            "nodeName": "HK-01",
+            "sharePct": 60,
+            "status": "online",
+            "total": 1342177280,
+            "up": 268435456
+          }
+        ],
+        "online": true,
+        "sharePct": 25,
+        "total": 1342177280,
+        "up": 268435456,
+        "upSpeed": 65536
+      }
+    ],
+    "landings": [
+      {
+        "down": 2147483648,
+        "label": "exit-a",
+        "sharePct": 50,
+        "tag": "to-exit-a",
+        "total": 2684354560,
+        "up": 536870912
+      }
+    ],
+    "page": 1,
+    "pageSize": 25,
+    "periodTotal": 5368709120,
+    "total": 8
   },
   "TrafficNodeBreakdownItem": {
     "deleted": false,

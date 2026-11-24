@@ -218,6 +218,7 @@ export const AuditClientDetailResponseSchema = z.object({
   email: z.string(),
   hideNoise: z.boolean(),
   maxConcurrentSubnets: z.number().int(),
+  memberEmails: z.array(z.string()).optional(),
   noiseHits: z.number().int(),
   sourceIps: z.array(z.lazy(() => AuditClientIPViewSchema)),
   totalHits: z.number().int(),
@@ -228,6 +229,7 @@ export type AuditClientDetailResponse = z.infer<typeof AuditClientDetailResponse
 export const AuditClientIPViewSchema = z.object({
   activeCount: z.number().int(),
   activeHours: z.number().int(),
+  emails: z.array(z.string()).optional(),
   firstSeen: z.number().int(),
   hitCount: z.number().int(),
   lastSeen: z.number().int(),
@@ -371,11 +373,13 @@ export type AuditSourceSummary = z.infer<typeof AuditSourceSummarySchema>;
 export const AuditSubdomainItemSchema = z.object({
   category: z.string(),
   domain: z.string(),
+  emails: z.array(z.string()).optional(),
   firstSeen: z.number().int(),
   hitCount: z.number().int(),
   lastSeen: z.number().int(),
   nodeIds: z.array(z.number().int()),
   outbound: z.string(),
+  outbounds: z.array(z.string()).optional(),
   port: z.number().int(),
   riskLevel: z.number().int(),
   ruleHit: z.string(),
@@ -1235,6 +1239,91 @@ export const TrafficSchema = z.object({
 });
 export type Traffic = z.infer<typeof TrafficSchema>;
 
+export const TrafficAccountChildItemSchema = z.object({
+  clientId: z.number().int(),
+  downSpeed: z.number().int(),
+  email: z.string(),
+  enable: z.boolean(),
+  inboundIds: z.array(z.number().int()),
+  isLegacy: z.boolean(),
+  landingTag: z.string(),
+  online: z.boolean(),
+  periodDown: z.number().int(),
+  periodTotal: z.number().int(),
+  periodUp: z.number().int(),
+  quotaDown: z.number().int(),
+  quotaTotal: z.number().int(),
+  quotaUp: z.number().int(),
+  upSpeed: z.number().int(),
+});
+export type TrafficAccountChildItem = z.infer<typeof TrafficAccountChildItemSchema>;
+
+export const TrafficAccountDetailResponseSchema = z.object({
+  accountId: z.number().int(),
+  anchor: z.string(),
+  bucketUnit: z.string(),
+  children: z.array(z.lazy(() => TrafficAccountChildItemSchema)),
+  comment: z.string(),
+  downSpeed: z.number().int(),
+  enable: z.boolean(),
+  group: z.string(),
+  hasUnattributedHistory: z.boolean(),
+  landingSeries: z.array(z.lazy(() => TrafficLandingSeriesSchema)),
+  landings: z.array(z.lazy(() => TrafficLandingBreakdownItemSchema)),
+  legacyDown: z.number().int(),
+  legacyTotal: z.number().int(),
+  legacyUp: z.number().int(),
+  name: z.string(),
+  nodes: z.array(z.lazy(() => TrafficNodeBreakdownItemSchema)),
+  online: z.boolean(),
+  period: z.string(),
+  quota: z.lazy(() => TrafficAccountQuotaSummarySchema),
+  rangeEnd: z.string(),
+  rangeStart: z.string(),
+  series: z.array(z.lazy(() => TrafficSeriesPointSchema)),
+  summary: z.lazy(() => TrafficSummaryMetricsSchema),
+  upSpeed: z.number().int(),
+});
+export type TrafficAccountDetailResponse = z.infer<typeof TrafficAccountDetailResponseSchema>;
+
+export const TrafficAccountLandingItemSchema = z.object({
+  accountId: z.number().int(),
+  byLanding: z.record(z.string(), z.lazy(() => TrafficLandingCellSchema)),
+  down: z.number().int(),
+  downSpeed: z.number().int(),
+  enable: z.boolean(),
+  legacyDown: z.number().int(),
+  legacyTotal: z.number().int(),
+  legacyUp: z.number().int(),
+  name: z.string(),
+  nodes: z.array(z.lazy(() => TrafficNodeBreakdownItemSchema)),
+  online: z.boolean(),
+  sharePct: z.number(),
+  total: z.number().int(),
+  up: z.number().int(),
+  upSpeed: z.number().int(),
+});
+export type TrafficAccountLandingItem = z.infer<typeof TrafficAccountLandingItemSchema>;
+
+export const TrafficAccountQuotaSummarySchema = z.object({
+  depleted: z.boolean(),
+  expired: z.boolean(),
+  expiryTime: z.number().int(),
+  remaining: z.number().int(),
+  reset: z.number().int(),
+  resetCount: z.number().int(),
+  resetDay: z.number().int(),
+  resetMax: z.number().int(),
+  resetWeekday: z.number().int(),
+  totalGB: z.number().int(),
+  trafficReset: z.string(),
+  trafficResetDay: z.number().int(),
+  usedDown: z.number().int(),
+  usedTotal: z.number().int(),
+  usedUp: z.number().int(),
+});
+export type TrafficAccountQuotaSummary = z.infer<typeof TrafficAccountQuotaSummarySchema>;
+
 export const TrafficClientBreakdownItemSchema = z.object({
   deleted: z.boolean(),
   down: z.number().int(),
@@ -1281,6 +1370,58 @@ export const TrafficClientsPageResponseSchema = z.object({
   total: z.number().int(),
 });
 export type TrafficClientsPageResponse = z.infer<typeof TrafficClientsPageResponseSchema>;
+
+export const TrafficLandingBreakdownItemSchema = z.object({
+  assigned: z.boolean(),
+  down: z.number().int(),
+  downSpeed: z.number().int(),
+  label: z.string(),
+  online: z.boolean(),
+  sharePct: z.number(),
+  tag: z.string(),
+  total: z.number().int(),
+  up: z.number().int(),
+  upSpeed: z.number().int(),
+});
+export type TrafficLandingBreakdownItem = z.infer<typeof TrafficLandingBreakdownItemSchema>;
+
+export const TrafficLandingCellSchema = z.object({
+  assigned: z.boolean(),
+  down: z.number().int(),
+  sharePct: z.number(),
+  total: z.number().int(),
+  up: z.number().int(),
+});
+export type TrafficLandingCell = z.infer<typeof TrafficLandingCellSchema>;
+
+export const TrafficLandingColumnSchema = z.object({
+  down: z.number().int(),
+  label: z.string(),
+  sharePct: z.number(),
+  tag: z.string(),
+  total: z.number().int(),
+  up: z.number().int(),
+});
+export type TrafficLandingColumn = z.infer<typeof TrafficLandingColumnSchema>;
+
+export const TrafficLandingSeriesSchema = z.object({
+  isLegacy: z.boolean(),
+  label: z.string(),
+  series: z.array(z.lazy(() => TrafficSeriesPointSchema)),
+  tag: z.string(),
+});
+export type TrafficLandingSeries = z.infer<typeof TrafficLandingSeriesSchema>;
+
+export const TrafficLandingsResponseSchema = z.object({
+  hasUnattributedHistory: z.boolean(),
+  items: z.array(z.lazy(() => TrafficAccountLandingItemSchema)),
+  landings: z.array(z.lazy(() => TrafficLandingColumnSchema)),
+  page: z.number().int(),
+  pageSize: z.number().int(),
+  periodTotal: z.number().int(),
+  total: z.number().int(),
+});
+export type TrafficLandingsResponse = z.infer<typeof TrafficLandingsResponseSchema>;
 
 export const TrafficNodeBreakdownItemSchema = z.object({
   deleted: z.boolean(),

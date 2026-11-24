@@ -1,0 +1,296 @@
+package service
+
+import (
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/TingChieh/FluxPanel/internal/database"
+	"github.com/TingChieh/FluxPanel/internal/database/model"
+	"github.com/TingChieh/FluxPanel/internal/web/entity"
+)
+
+func seedAuditLogicalAccount(t *testing.T, name string, children map[string]string) model.ClientAccount {
+	t.Helper()
+	db := database.GetDB()
+	acc := model.ClientAccount{Name: name, Enable: true}
+	if err := db.Create(&acc).Error; err != nil {
+		t.Fatalf("create account %s: %v", name, err)
+	}
+	for email, landing := range children {
+		rec := model.ClientRecord{
+			Email:      email,
+			UUID:       email + "-uuid",
+			SubID:      email + "-sub",
+			Enable:     true,
+			AccountID:  &acc.Id,
+			LandingTag: landing,
+		}
+		if err := db.Create(&rec).Error; err != nil {
+			t.Fatalf("create client %s: %v", email, err)
+		}
+	}
+	return acc
+}
+
+func TestResolveCanonicalAuditIdentity(t *testing.T) {
+	initAuditTestDB(t)
+	seedAuditLogicalAccount(t, "alice", map[string]string{
+		"alice":         "legacy",
+		"alice__exit-a": "to-exit-a",
+		"alice__exit-b": "to-exit-b",
+	})
+
+	if got := resolveCanonicalAuditIdentity("alice__exit-a"); got != "alice" {
+		t.Fatalf("resolveCanonicalAuditIdentity(alice__exit-a) = %q, want alice", got)
+	}
+	if got := resolveCanonicalAuditIdentity("alice"); got != "alice" {
+		t.Fatalf("resolveCanonicalAuditIdentity(alice) = %q, want alice", got)
+	}
+	if got := resolveCanonicalAuditIdentity("unbound-user"); got != "unbound-user" {
+		t.Fatalf("resolveCanonicalAuditIdentity(unbound-user) = %q, want unbound-user", got)
+	}
+}
+
+func TestAccessAuditMergesLandingsIntoLogicalUserSummaryAndDetailWithEvidence(t *testing.T) {
+	initAuditTestDB(t)
+	seedAuditLogicalAccount(t, "alice", map[string]string{
+		"alice":         "legacy",
+		"alice__exit-a": "to-exit-a",
+		"alice__exit-b": "to-exit-b",
+		"alice__exit-c": "to-exit-c",
+	})
+
+	svc := &AccessAuditService{}
+	lines := "" +
+		"2026/11/19 10:00:01.000000 from tcp:198.51.100.10:50001 accepted tcp:api.github.com:443 [in-1 >> to-exit-a] email: alice__exit-a\n" +
+		"2026/11/19 10:00:02.000000 from tcp:198.51.100.10:50002 accepted tcp:api.github.com:443 [in-2 >> to-exit-b] email: alice__exit-b\n" +
+		"2026/11/19 10:00:03.000000 from tcp:198.51.100.10:50003 accepted tcp:youtube.com:443 [in-3 >> to-exit-c] email: alice__exit-c\n" +
+		"2026/11/19 10:00:04.000000 from tcp:203.0.113.5:50004 accepted tcp:github.com:443 [in-1 >> direct] email: solo\n"
+	ingestAuditLines(t, svc, lines)
+
+	// Summary must merge alice's 3 landings into 1 row alongside unbound solo.
+	summary, err := svc.GetSummary("2026-11-19", 1, AuditAllSources)
+	if err != nil {
+		t.Fatalf("GetSummary: %v", err)
+	}
+	if summary.ActiveClients != 2 || len(summary.Clients) != 2 {
+		t.Fatalf("summary clients = %+v, want 2 (alice merged + solo)", summary.Clients)
+	}
+	if summary.Clients[0].Email != "alice" || summary.Clients[0].TotalHits != 3 || summary.Clients[0].UniqueRootDomains != 2 {
+		t.Fatalf("alice summary = %+v, want email=alice hits=3 rootDomains=2", summary.Clients[0])
+	}
+	if len(summary.Sources) == 0 || summary.Sources[0].ActiveClients != 2 {
+		t.Fatalf("local source activeClients = %+v, want 2 logical users", summary.Sources)
+	}
+
+	// Detail queried by either logical name or raw child email returns merged detail + original evidence.
+	for _, query := range []string{"alice", "alice__exit-a"} {
+		detail, err := svc.GetClientDetail(query, "2026-11-19", 1, true, AuditAllSources)
+		if err != nil {
+			t.Fatalf("GetClientDetail(%q): %v", query, err)
+		}
+		if detail.Email != "alice" || detail.TotalHits != 3 {
+			t.Fatalf("detail(%q) = email:%s hits:%d, want alice / 3", query, detail.Email, detail.TotalHits)
+		}
+		var ghSub *AuditSubdomainItem
+		for i := range detail.Domains {
+			if detail.Domains[i].RootDomain == "github.com" && len(detail.Domains[i].Subdomains) == 1 {
+				ghSub = &detail.Domains[i].Subdomains[0]
+			}
+		}
+		if ghSub == nil || ghSub.HitCount != 2 {
+			t.Fatalf("github subdomain for %q = %+v, want 1 row with HitCount=2", query, detail.Domains)
+		}
+		if !slices.Equal(ghSub.Emails, []string{"alice__exit-a", "alice__exit-b"}) {
+			t.Fatalf("github subdomain emails = %v, want [alice__exit-a alice__exit-b]", ghSub.Emails)
+		}
+		if !slices.Equal(ghSub.Outbounds, []string{"to-exit-a", "to-exit-b"}) {
+			t.Fatalf("github subdomain outbounds = %v, want [to-exit-a to-exit-b]", ghSub.Outbounds)
+		}
+		if len(detail.SourceIPs) != 1 || detail.SourceIPs[0].HitCount != 3 ||
+			!slices.Equal(detail.SourceIPs[0].Emails, []string{"alice__exit-a", "alice__exit-b", "alice__exit-c"}) {
+			t.Fatalf("sourceIPs = %+v, want merged 3 hits preserving all 3 raw emails", detail.SourceIPs)
+		}
+	}
+
+	// Raw DB rows must remain untouched with original email and outbound evidence.
+	var rawRows []model.AccessAuditDaily
+	if err := database.GetDB().Where("date = ? AND domain = ?", "2026-11-19", "api.github.com").Order("email ASC").Find(&rawRows).Error; err != nil {
+		t.Fatal(err)
+	}
+	if len(rawRows) != 2 || rawRows[0].Email != "alice__exit-a" || rawRows[0].Outbound != "to-exit-a" ||
+		rawRows[1].Email != "alice__exit-b" || rawRows[1].Outbound != "to-exit-b" {
+		t.Fatalf("raw DB rows lost evidence: %+v", rawRows)
+	}
+}
+
+func TestAccessAuditSharingDetectionMergesAcrossLandingsAndNodes(t *testing.T) {
+	initAuditTestDB(t)
+	seedAuditLogicalAccount(t, "alice", map[string]string{
+		"alice__exit-a": "to-exit-a",
+		"alice__exit-b": "to-exit-b",
+		"alice__exit-c": "to-exit-c",
+	})
+	seedAuditLogicalAccount(t, "bob", map[string]string{
+		"bob__exit-a": "to-exit-a",
+		"bob__exit-b": "to-exit-b",
+		"bob__exit-c": "to-exit-c",
+	})
+
+	svc := &AccessAuditService{}
+	var b strings.Builder
+	// alice: 3 distinct public networks split across 3 different landings in the same 10m windows -> MUST alert under "alice".
+	for _, min := range []int{2, 12} {
+		writeBurst(&b, "2026/11/19", 15, min, 3, "198.51.100.1", "alice__exit-a")
+		writeBurst(&b, "2026/11/19", 15, min, 3, "203.0.113.2", "alice__exit-b")
+		writeBurst(&b, "2026/11/19", 15, min, 3, "192.0.2.3", "alice__exit-c")
+	}
+	// bob: 1 single public network switching across all 3 landings -> MUST NOT alert.
+	for _, min := range []int{2, 12} {
+		writeBurst(&b, "2026/11/19", 15, min, 3, "198.51.100.10", "bob__exit-a")
+		writeBurst(&b, "2026/11/19", 15, min, 3, "198.51.100.20", "bob__exit-b")
+		writeBurst(&b, "2026/11/19", 15, min, 3, "198.51.100.30", "bob__exit-c")
+	}
+	ingestAuditLines(t, svc, b.String())
+
+	aliceAlerts, err := svc.GetAlerts("2026-11-19", "alice", false, 20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(aliceAlerts) != 1 || aliceAlerts[0].Email != "alice" || aliceAlerts[0].AlertType != AuditAlertAccountSharing || aliceAlerts[0].HitCount != 3 {
+		t.Fatalf("alice alerts = %+v, want 1 account_sharing alert for canonical alice with HitCount=3", aliceAlerts)
+	}
+	if got := sharingAlertsFor(t, svc, "2026-11-19", "bob"); len(got) != 0 {
+		t.Fatalf("bob single-network across 3 landings raised false alert: %v", got)
+	}
+
+	// Cross-node merge: charlie has 2 networks locally on exit-a/exit-b + 3rd network imported from node 1 on exit-c.
+	seedAuditLogicalAccount(t, "charlie", map[string]string{
+		"charlie__exit-a": "to-exit-a",
+		"charlie__exit-b": "to-exit-b",
+		"charlie__exit-c": "to-exit-c",
+	})
+	var cb strings.Builder
+	for _, min := range []int{2, 12} {
+		writeBurst(&cb, "2026/11/19", 16, min, 3, "198.51.100.5", "charlie__exit-a")
+		writeBurst(&cb, "2026/11/19", 16, min, 3, "203.0.113.5", "charlie__exit-b")
+	}
+	ingestAuditLines(t, svc, cb.String())
+	if got := sharingAlertsFor(t, svc, "2026-11-19", "charlie"); len(got) != 0 {
+		t.Fatalf("precondition: 2 networks must not alert yet: %v", got)
+	}
+	var slots auditSlotMask
+	slots.set(16*auditSlotsPerHr + 0)
+	slots.set(16*auditSlotsPerHr + 1)
+	loc := auditLocation()
+	ts1 := time.Date(2026, 11, 19, 16, 2, 0, 0, loc).Unix()
+	ts2 := time.Date(2026, 11, 19, 16, 12, 0, 0, loc).Unix()
+	exp := newAuditExportHeader(loc, "2026-11-19", "2026-11-19")
+	exp.IPs = []entity.AuditExportIP{{
+		Date: "2026-11-19", Email: "charlie__exit-c", SrcIP: "192.0.2.5", Subnet: "192.0.2.0/24",
+		HitCount: 6, FirstSeen: ts1, LastSeen: ts2, ActiveHours: 1 << 16, ActiveSlots: slots.encode(),
+	}}
+	if err := svc.ImportNodeExport(1, "2026-11-19", "2026-11-19", exp); err != nil {
+		t.Fatalf("ImportNodeExport: %v", err)
+	}
+	charlieAlerts, err := svc.GetAlerts("2026-11-19", "charlie", false, 20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(charlieAlerts) != 1 || charlieAlerts[0].Email != "charlie" || charlieAlerts[0].AlertType != AuditAlertAccountSharing {
+		t.Fatalf("cross-node charlie alerts = %+v, want 1 sharing alert under canonical charlie", charlieAlerts)
+	}
+}
+
+func TestAccessAuditTrustedClientsMatchesLogicalNameAndOriginalEmail(t *testing.T) {
+	t.Run("trusted original email suppresses sharing across bound landing children", func(t *testing.T) {
+		initAuditTestDB(t)
+		seedAuditLogicalAccount(t, "alice-logical", map[string]string{
+			"alice-legacy":  "legacy",
+			"alice__exit-a": "to-exit-a",
+			"alice__exit-b": "to-exit-b",
+			"alice__exit-c": "to-exit-c",
+		})
+		svc := &AccessAuditService{}
+		var b strings.Builder
+		for _, min := range []int{2, 12} {
+			writeBurst(&b, "2026/11/19", 15, min, 3, "198.51.100.1", "alice__exit-a")
+			writeBurst(&b, "2026/11/19", 15, min, 3, "203.0.113.2", "alice__exit-b")
+			writeBurst(&b, "2026/11/19", 15, min, 3, "192.0.2.3", "alice__exit-c")
+		}
+		ingestAuditLines(t, svc, b.String())
+		if got := sharingAlertsFor(t, svc, "2026-11-19", "alice-logical"); len(got) != 1 {
+			t.Fatalf("precondition: want 1 sharing alert, got %v", got)
+		}
+
+		// Trusting the original pre-migration email must exempt the whole logical account.
+		cfg := svc.GetConfig()
+		cfg.TrustedClients = []string{"ALICE-LEGACY"}
+		if err := svc.SaveConfig(cfg, true); err != nil {
+			t.Fatal(err)
+		}
+		if got := sharingAlertsFor(t, svc, "2026-11-19", "alice-logical"); len(got) != 0 {
+			t.Fatalf("trusted original email did not suppress sharing alerts: %v", got)
+		}
+	})
+
+	t.Run("trusted logical name and TrustAlert clear alerts across landings and dedupe sensitive alerts", func(t *testing.T) {
+		initAuditTestDB(t)
+		seedAuditLogicalAccount(t, "bob", map[string]string{
+			"bob__exit-a": "to-exit-a",
+			"bob__exit-b": "to-exit-b",
+			"bob__exit-c": "to-exit-c",
+		})
+		svc := &AccessAuditService{}
+		cfg := svc.GetConfig()
+		cfg.SensitiveDomains = []string{"restricted.example"}
+		if err := svc.SaveConfig(cfg, false); err != nil {
+			t.Fatal(err)
+		}
+
+		var b strings.Builder
+		for _, min := range []int{2, 12} {
+			writeBurst(&b, "2026/11/19", 15, min, 3, "198.51.100.1", "bob__exit-a")
+			writeBurst(&b, "2026/11/19", 15, min, 3, "203.0.113.2", "bob__exit-b")
+			writeBurst(&b, "2026/11/19", 15, min, 3, "192.0.2.3", "bob__exit-c")
+		}
+		b.WriteString("2026/11/19 15:05:01.000000 from tcp:198.51.100.1:50001 accepted tcp:sub.restricted.example:443 [in-1 >> to-exit-a] email: bob__exit-a\n")
+		b.WriteString("2026/11/19 15:05:02.000000 from tcp:198.51.100.1:50002 accepted tcp:sub.restricted.example:443 [in-2 >> to-exit-b] email: bob__exit-b\n")
+		ingestAuditLines(t, svc, b.String())
+
+		alerts, err := svc.GetAlerts("2026-11-19", "bob__exit-a", false, 20)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(alerts) != 2 {
+			t.Fatalf("alerts = %+v, want 2 (1 merged sensitive alert + 1 sharing alert)", alerts)
+		}
+		var sharingID uint
+		var sensitiveHits int64
+		for _, a := range alerts {
+			if a.Email != "bob" {
+				t.Fatalf("alert email = %q, want canonical bob", a.Email)
+			}
+			if a.AlertType == AuditAlertAccountSharing {
+				sharingID = a.Id
+			}
+			if a.AlertType == AuditAlertSensitiveDomain {
+				sensitiveHits = a.HitCount
+			}
+		}
+		if sensitiveHits != 2 {
+			t.Fatalf("merged sensitive alert HitCount = %d, want 2 across both landings", sensitiveHits)
+		}
+		if err := svc.TrustAlert(sharingID, AuditTrustClient); err != nil {
+			t.Fatalf("TrustAlert: %v", err)
+		}
+		if got := sharingAlertsFor(t, svc, "2026-11-19", "bob"); len(got) != 0 {
+			t.Fatalf("TrustAlert(client) did not clear sharing alert: %v", got)
+		}
+		if got := svc.GetConfig().TrustedClients; !slices.Equal(got, []string{"bob"}) {
+			t.Fatalf("TrustedClients = %v, want [bob]", got)
+		}
+	})
+}

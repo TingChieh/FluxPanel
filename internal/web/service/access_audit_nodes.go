@@ -262,22 +262,46 @@ func describeAuditSources(sources map[int]struct{}, names map[int]string) string
 	return strings.Join(labels, ", ")
 }
 
-// refreshAuditAlerts derives each client/day's alerts from the aggregate tables
+// refreshAuditAlerts derives each logical client/day's alerts from the aggregate tables
 // across every source and drops its unacknowledged alerts that no longer hold.
 func refreshAuditAlerts(tx *gorm.DB, pairs map[auditPair]struct{}, cfg AuditConfig, srcHints map[dailyAggKey]string) (map[auditAlertKey]struct{}, error) {
 	produced := make(map[auditAlertKey]struct{})
 	if len(pairs) == 0 {
 		return produced, nil
 	}
+	idMap, err := loadAuditIdentityMap(tx)
+	if err != nil {
+		return nil, err
+	}
+	canonPairs := make(map[auditPair]struct{}, len(pairs))
+	for p := range pairs {
+		canonPairs[auditPair{date: p.date, email: idMap.resolve(p.email)}] = struct{}{}
+	}
+	canonHints := make(map[dailyAggKey]string, len(srcHints))
+	for k, ip := range srcHints {
+		ck := dailyAggKey{date: k.date, email: idMap.resolve(k.email), domain: k.domain, port: k.port}
+		if ip != "" {
+			canonHints[ck] = ip
+		}
+	}
+
 	names, err := auditSourceNames(tx)
 	if err != nil {
 		return nil, err
 	}
-	for p := range pairs {
+	for p := range canonPairs {
+		memberEmails := idMap.queryEmails(p.email)
+		if len(memberEmails) == 0 {
+			continue
+		}
 		var rows []model.AccessAuditDaily
-		if err := tx.Where("date = ? AND email = ? AND risk_level > ? AND rule_hit <> ''", p.date, p.email, AuditRiskNone).
-			Find(&rows).Error; err != nil {
-			return nil, err
+		for _, batch := range chunkStrings(memberEmails, sqlInChunk) {
+			var page []model.AccessAuditDaily
+			if err := tx.Where("date = ? AND email IN ? AND risk_level > ? AND rule_hit <> ''", p.date, batch, AuditRiskNone).
+				Find(&page).Error; err != nil {
+				return nil, err
+			}
+			rows = append(rows, page...)
 		}
 		type targetAgg struct {
 			sample  model.AccessAuditDaily
@@ -287,19 +311,22 @@ func refreshAuditAlerts(tx *gorm.DB, pairs map[auditPair]struct{}, cfg AuditConf
 		}
 		groups := make(map[dailyAggKey]*targetAgg)
 		for _, r := range rows {
-			k := dailyAggKey{date: r.Date, email: r.Email, domain: r.Domain, port: r.Port}
+			k := dailyAggKey{date: r.Date, email: p.email, domain: r.Domain, port: r.Port}
 			g, ok := groups[k]
 			if !ok {
 				g = &targetAgg{sample: r, sources: make(map[int]struct{})}
 				groups[k] = g
 			}
 			g.hits += r.HitCount
+			if r.RiskLevel > g.sample.RiskLevel {
+				g.sample = r
+			}
 			g.last = max(g.last, r.LastSeen)
 			g.sources[r.NodeId] = struct{}{}
 		}
 		for k, g := range groups {
 			alert := newTargetAlert(k.date, k.email, k.domain, k.port, g.sample.Category, g.sample.RiskLevel,
-				g.sample.RuleHit, g.hits, g.last, srcHints[k])
+				g.sample.RuleHit, g.hits, g.last, canonHints[k])
 			alert.Detail += " via " + describeAuditSources(g.sources, names)
 			if err := upsertAuditAlert(tx, alert, false); err != nil {
 				return nil, err
@@ -307,7 +334,7 @@ func refreshAuditAlerts(tx *gorm.DB, pairs map[auditPair]struct{}, cfg AuditConf
 			produced[keyOfAlert(alert)] = struct{}{}
 		}
 
-		emitted, err := evaluateAccountSharing(tx, p.date, p.email, cfg)
+		emitted, err := evaluateAccountSharing(tx, p.date, p.email, cfg, idMap)
 		if err != nil {
 			return nil, err
 		}
@@ -316,8 +343,12 @@ func refreshAuditAlerts(tx *gorm.DB, pairs map[auditPair]struct{}, cfg AuditConf
 		}
 
 		var unacked []model.AccessAuditAlert
-		if err := tx.Where("date = ? AND email = ? AND acked = ?", p.date, p.email, false).Find(&unacked).Error; err != nil {
-			return nil, err
+		for _, batch := range chunkStrings(memberEmails, sqlInChunk) {
+			var page []model.AccessAuditAlert
+			if err := tx.Where("date = ? AND email IN ? AND acked = ?", p.date, batch, false).Find(&page).Error; err != nil {
+				return nil, err
+			}
+			unacked = append(unacked, page...)
 		}
 		var stale []uint
 		for _, a := range unacked {

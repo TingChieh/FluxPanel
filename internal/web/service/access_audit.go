@@ -136,16 +136,18 @@ type AuditCategoryStat struct {
 
 // AuditSubdomainItem shows one concrete host+port row under a collapsed root domain.
 type AuditSubdomainItem struct {
-	Domain    string `json:"domain" example:"api.github.com"`
-	Port      int    `json:"port" example:"443"`
-	Outbound  string `json:"outbound" example:"direct"`
-	Category  string `json:"category" example:"ai_dev"`
-	RiskLevel int    `json:"riskLevel" example:"0"`
-	RuleHit   string `json:"ruleHit" example:""`
-	HitCount  int64  `json:"hitCount" example:"120"`
-	FirstSeen int64  `json:"firstSeen" example:"1763510000"`
-	LastSeen  int64  `json:"lastSeen" example:"1763540000"`
-	NodeIds   []int  `json:"nodeIds"`
+	Domain    string   `json:"domain" example:"api.github.com"`
+	Port      int      `json:"port" example:"443"`
+	Outbound  string   `json:"outbound" example:"direct"`
+	Outbounds []string `json:"outbounds,omitempty" example:"[\"to-exit-a\",\"to-exit-b\"]"`
+	Emails    []string `json:"emails,omitempty" example:"[\"alice__exit-a\",\"alice__exit-b\"]"`
+	Category  string   `json:"category" example:"ai_dev"`
+	RiskLevel int      `json:"riskLevel" example:"0"`
+	RuleHit   string   `json:"ruleHit" example:""`
+	HitCount  int64    `json:"hitCount" example:"120"`
+	FirstSeen int64    `json:"firstSeen" example:"1763510000"`
+	LastSeen  int64    `json:"lastSeen" example:"1763540000"`
+	NodeIds   []int    `json:"nodeIds"`
 }
 
 // AuditDomainGroup collapses subdomains under one eTLD+1 root domain for readable inspection.
@@ -162,19 +164,21 @@ type AuditDomainGroup struct {
 
 // AuditClientIPView exposes one source IP and its 24-hour activity bitmap for sharing review.
 type AuditClientIPView struct {
-	SrcIP       string `json:"srcIp" example:"198.51.100.10"`
-	Subnet      string `json:"subnet" example:"198.51.100.0/24"`
-	HitCount    int64  `json:"hitCount" example:"300"`
-	FirstSeen   int64  `json:"firstSeen" example:"1763510000"`
-	LastSeen    int64  `json:"lastSeen" example:"1763540000"`
-	ActiveHours uint32 `json:"activeHours" example:"1536"`
-	ActiveCount int    `json:"activeCount" example:"2"`
-	NodeId      int    `json:"nodeId" example:"0"`
+	SrcIP       string   `json:"srcIp" example:"198.51.100.10"`
+	Subnet      string   `json:"subnet" example:"198.51.100.0/24"`
+	HitCount    int64    `json:"hitCount" example:"300"`
+	FirstSeen   int64    `json:"firstSeen" example:"1763510000"`
+	LastSeen    int64    `json:"lastSeen" example:"1763540000"`
+	ActiveHours uint32   `json:"activeHours" example:"1536"`
+	ActiveCount int      `json:"activeCount" example:"2"`
+	NodeId      int      `json:"nodeId" example:"0"`
+	Emails      []string `json:"emails,omitempty" example:"[\"alice__exit-a\",\"alice__exit-b\"]"`
 }
 
 // AuditClientDetailResponse provides a single client's domains, categories, IPs, and alerts.
 type AuditClientDetailResponse struct {
 	Email                string                   `json:"email" example:"alice"`
+	MemberEmails         []string                 `json:"memberEmails,omitempty" example:"[\"alice\",\"alice__exit-a\"]"`
 	Date                 string                   `json:"date" example:"2026-11-19"`
 	Days                 int                      `json:"days" example:"1"`
 	HideNoise            bool                     `json:"hideNoise" example:"true"`
@@ -1022,12 +1026,21 @@ func newTargetAlert(date, email, domain string, port int, category string, riskL
 
 // evaluateAccountSharing upserts the day's sharing alerts and returns them; Target stays
 // fixed per rule so a rising network count updates one row instead of adding another.
-func evaluateAccountSharing(tx *gorm.DB, dateStr, email string, cfg AuditConfig) ([]model.AccessAuditAlert, error) {
-	var ipRows []model.AccessAuditClientIP
-	if err := tx.Where("date = ? AND email = ?", dateStr, email).Find(&ipRows).Error; err != nil {
-		return nil, err
+func evaluateAccountSharing(tx *gorm.DB, dateStr, email string, cfg AuditConfig, idMap *auditIdentityMap) ([]model.AccessAuditAlert, error) {
+	canon := idMap.resolve(email)
+	memberEmails := idMap.queryEmails(canon)
+	if len(memberEmails) == 0 || idMap.isTrusted(cfg, canon, memberEmails...) {
+		return nil, nil
 	}
-	if len(ipRows) == 0 || isTrustedClient(cfg, email) {
+	var ipRows []model.AccessAuditClientIP
+	for _, batch := range chunkStrings(memberEmails, sqlInChunk) {
+		var page []model.AccessAuditClientIP
+		if err := tx.Where("date = ? AND email IN ?", dateStr, batch).Find(&page).Error; err != nil {
+			return nil, err
+		}
+		ipRows = append(ipRows, page...)
+	}
+	if len(ipRows) == 0 {
 		return nil, nil
 	}
 
@@ -1047,13 +1060,13 @@ func evaluateAccountSharing(tx *gorm.DB, dateStr, email string, cfg AuditConfig)
 
 	var emitted []model.AccessAuditAlert
 	if metrics.peakConcurrent >= cfg.MaxConcurrentSubnets && metrics.exceedingSlots >= cfg.MinConcurrentWindows {
-		if err := upgradeLegacyConcurrentAlert(tx, dateStr, email); err != nil {
+		if err := upgradeLegacyConcurrentAlert(tx, dateStr, canon); err != nil {
 			return nil, err
 		}
 		emitted = append(emitted, model.AccessAuditAlert{
 			CreatedAt: latestSeen,
 			Date:      dateStr,
-			Email:     email,
+			Email:     canon,
 			AlertType: AuditAlertAccountSharing,
 			Severity:  AuditRiskHigh,
 			RuleName:  auditRuleConcurrentSubnets,
@@ -1068,7 +1081,7 @@ func evaluateAccountSharing(tx *gorm.DB, dateStr, email string, cfg AuditConfig)
 		emitted = append(emitted, model.AccessAuditAlert{
 			CreatedAt: latestSeen,
 			Date:      dateStr,
-			Email:     email,
+			Email:     canon,
 			AlertType: AuditAlertAccountSharing,
 			Severity:  AuditRiskWarn,
 			RuleName:  auditRuleDailySubnets,
@@ -1160,6 +1173,11 @@ func (s *AccessAuditService) GetSummary(dateStr string, days int, nodeID int) (A
 		return resp, nil
 	}
 
+	idMap, err := loadAuditIdentityMap(db)
+	if err != nil {
+		return resp, err
+	}
+
 	var dailyRows []model.AccessAuditDaily
 	if err := db.Where("date >= ? AND date <= ?", startDate, endDate).Find(&dailyRows).Error; err != nil {
 		return resp, err
@@ -1175,7 +1193,7 @@ func (s *AccessAuditService) GetSummary(dateStr string, days int, nodeID int) (A
 		return resp, err
 	}
 
-	sources, err := summarizeAuditSources(db, dailyRows)
+	sources, err := summarizeAuditSources(db, dailyRows, idMap)
 	if err != nil {
 		return resp, err
 	}
@@ -1185,13 +1203,13 @@ func (s *AccessAuditService) GetSummary(dateStr string, days int, nodeID int) (A
 		ipRows = filterAuditRows(ipRows, func(r model.AccessAuditClientIP) bool { return r.NodeId == nodeID })
 		inSource := make(map[string]struct{})
 		for _, r := range dailyRows {
-			inSource[r.Email] = struct{}{}
+			inSource[idMap.resolve(r.Email)] = struct{}{}
 		}
 		for _, r := range ipRows {
-			inSource[r.Email] = struct{}{}
+			inSource[idMap.resolve(r.Email)] = struct{}{}
 		}
 		alertRows = filterAuditRows(alertRows, func(a model.AccessAuditAlert) bool {
-			_, ok := inSource[a.Email]
+			_, ok := inSource[idMap.resolve(a.Email)]
 			return ok
 		})
 	}
@@ -1218,7 +1236,8 @@ func (s *AccessAuditService) GetSummary(dateStr string, days int, nodeID int) (A
 	}
 
 	for _, r := range dailyRows {
-		a := getAcc(r.Email)
+		canon := idMap.resolve(r.Email)
+		a := getAcc(canon)
 		a.nodes[r.NodeId] = struct{}{}
 		a.summary.TotalHits += r.HitCount
 		resp.TotalHits += r.HitCount
@@ -1238,11 +1257,12 @@ func (s *AccessAuditService) GetSummary(dateStr string, days int, nodeID int) (A
 
 	ipsByClient := make(map[string][]model.AccessAuditClientIP)
 	for _, r := range ipRows {
-		getAcc(r.Email).nodes[r.NodeId] = struct{}{}
-		ipsByClient[r.Email] = append(ipsByClient[r.Email], r)
+		canon := idMap.resolve(r.Email)
+		getAcc(canon).nodes[r.NodeId] = struct{}{}
+		ipsByClient[canon] = append(ipsByClient[canon], r)
 	}
 
-	alertRows = dedupeLegacySharingAlerts(alertRows)
+	alertRows = dedupeCanonicalAuditAlerts(alertRows, idMap)
 	sharingSet := make(map[string]struct{})
 	concurrentSharingSet := make(map[string]struct{})
 	dailySharingSet := make(map[string]struct{})
@@ -1360,15 +1380,31 @@ func (s *AccessAuditService) GetClientDetail(email, dateStr string, days int, hi
 	if db == nil || email == "" {
 		return resp, nil
 	}
+	idMap, err := loadAuditIdentityMap(db)
+	if err != nil {
+		return resp, err
+	}
+	canon := idMap.resolve(email)
+	memberEmails := idMap.queryEmails(canon)
+	resp.Email = canon
+	if members := idMap.members(canon); len(members) > 0 {
+		resp.MemberEmails = members
+	}
 
 	var dailyRows []model.AccessAuditDaily
-	if err := db.Where("email = ? AND date >= ? AND date <= ?", email, startDate, endDate).Find(&dailyRows).Error; err != nil {
-		return resp, err
+	for _, batch := range chunkStrings(memberEmails, sqlInChunk) {
+		var page []model.AccessAuditDaily
+		if err := db.Where("email IN ? AND date >= ? AND date <= ?", batch, startDate, endDate).Find(&page).Error; err != nil {
+			return resp, err
+		}
+		dailyRows = append(dailyRows, page...)
 	}
 	if nodeID != AuditAllSources {
 		dailyRows = filterAuditRows(dailyRows, func(r model.AccessAuditDaily) bool { return r.NodeId == nodeID })
 	}
 	subNodes := make(map[string]map[int]struct{})
+	subEmails := make(map[string]map[string]struct{})
+	subOutbounds := make(map[string]map[string]struct{})
 
 	catHits := make(map[string]int64)
 	catDomains := make(map[string]map[string]struct{})
@@ -1422,6 +1458,18 @@ func (s *AccessAuditService) GetClientDetail(email, dateStr string, days int, hi
 			subNodes[subKey] = make(map[int]struct{})
 		}
 		subNodes[subKey][r.NodeId] = struct{}{}
+		if r.Email != "" {
+			if subEmails[subKey] == nil {
+				subEmails[subKey] = make(map[string]struct{})
+			}
+			subEmails[subKey][r.Email] = struct{}{}
+		}
+		if r.Outbound != "" {
+			if subOutbounds[subKey] == nil {
+				subOutbounds[subKey] = make(map[string]struct{})
+			}
+			subOutbounds[subKey][r.Outbound] = struct{}{}
+		}
 		if sub, exists := subByGroup[r.RootDomain][subKey]; exists {
 			sub.HitCount += r.HitCount
 			if r.RiskLevel > sub.RiskLevel {
@@ -1431,8 +1479,13 @@ func (s *AccessAuditService) GetClientDetail(email, dateStr string, days int, hi
 			if r.FirstSeen > 0 && (sub.FirstSeen == 0 || r.FirstSeen < sub.FirstSeen) {
 				sub.FirstSeen = r.FirstSeen
 			}
-			if r.LastSeen > sub.LastSeen {
+			if r.LastSeen >= sub.LastSeen {
+				if r.Outbound != "" {
+					sub.Outbound = r.Outbound
+				}
 				sub.LastSeen = r.LastSeen
+			} else if sub.Outbound == "" && r.Outbound != "" {
+				sub.Outbound = r.Outbound
 			}
 		} else {
 			subByGroup[r.RootDomain][subKey] = &AuditSubdomainItem{
@@ -1462,7 +1515,10 @@ func (s *AccessAuditService) GetClientDetail(email, dateStr string, days int, hi
 
 	for root, g := range groups {
 		for _, sub := range subByGroup[root] {
-			sub.NodeIds = sortedNodeIDs(subNodes[fmt.Sprintf("%s:%d", sub.Domain, sub.Port)])
+			sk := fmt.Sprintf("%s:%d", sub.Domain, sub.Port)
+			sub.NodeIds = sortedNodeIDs(subNodes[sk])
+			sub.Emails = sortedStringKeys(subEmails[sk])
+			sub.Outbounds = sortedStringKeys(subOutbounds[sk])
 			g.Subdomains = append(g.Subdomains, *sub)
 		}
 		sort.Slice(g.Subdomains, func(i, j int) bool {
@@ -1484,8 +1540,12 @@ func (s *AccessAuditService) GetClientDetail(email, dateStr string, days int, hi
 	})
 
 	var ipRows []model.AccessAuditClientIP
-	if err := db.Where("email = ? AND date >= ? AND date <= ?", email, startDate, endDate).Find(&ipRows).Error; err != nil {
-		return resp, err
+	for _, batch := range chunkStrings(memberEmails, sqlInChunk) {
+		var page []model.AccessAuditClientIP
+		if err := db.Where("email IN ? AND date >= ? AND date <= ?", batch, startDate, endDate).Find(&page).Error; err != nil {
+			return resp, err
+		}
+		ipRows = append(ipRows, page...)
 	}
 	if nodeID != AuditAllSources {
 		ipRows = filterAuditRows(ipRows, func(r model.AccessAuditClientIP) bool { return r.NodeId == nodeID })
@@ -1495,10 +1555,18 @@ func (s *AccessAuditService) GetClientDetail(email, dateStr string, days int, hi
 		nodeID int
 	}
 	mergedIPs := make(map[ipSourceKey]*AuditClientIPView)
+	ipEmails := make(map[ipSourceKey]map[string]struct{})
 	byDate := make(map[string][]model.AccessAuditClientIP)
 	for _, r := range ipRows {
 		byDate[r.Date] = append(byDate[r.Date], r)
-		if existing, ok := mergedIPs[ipSourceKey{srcIP: r.SrcIP, nodeID: r.NodeId}]; ok {
+		k := ipSourceKey{srcIP: r.SrcIP, nodeID: r.NodeId}
+		if r.Email != "" {
+			if ipEmails[k] == nil {
+				ipEmails[k] = make(map[string]struct{})
+			}
+			ipEmails[k][r.Email] = struct{}{}
+		}
+		if existing, ok := mergedIPs[k]; ok {
 			existing.HitCount += r.HitCount
 			existing.ActiveHours |= r.ActiveHours
 			if r.FirstSeen > 0 && (existing.FirstSeen == 0 || r.FirstSeen < existing.FirstSeen) {
@@ -1508,7 +1576,7 @@ func (s *AccessAuditService) GetClientDetail(email, dateStr string, days int, hi
 				existing.LastSeen = r.LastSeen
 			}
 		} else {
-			mergedIPs[ipSourceKey{srcIP: r.SrcIP, nodeID: r.NodeId}] = &AuditClientIPView{
+			mergedIPs[k] = &AuditClientIPView{
 				NodeId:      r.NodeId,
 				SrcIP:       r.SrcIP,
 				Subnet:      r.Subnet,
@@ -1519,8 +1587,9 @@ func (s *AccessAuditService) GetClientDetail(email, dateStr string, days int, hi
 			}
 		}
 	}
-	for _, v := range mergedIPs {
+	for k, v := range mergedIPs {
 		v.ActiveCount = bits.OnesCount32(v.ActiveHours)
+		v.Emails = sortedStringKeys(ipEmails[k])
 		resp.SourceIPs = append(resp.SourceIPs, *v)
 	}
 	sort.Slice(resp.SourceIPs, func(i, j int) bool {
@@ -1535,13 +1604,31 @@ func (s *AccessAuditService) GetClientDetail(email, dateStr string, days int, hi
 		}
 	}
 
-	if err := db.Where("email = ? AND date >= ? AND date <= ?", email, startDate, endDate).
-		Order("acked ASC, severity DESC, created_at DESC").
-		Limit(200).
-		Find(&resp.Alerts).Error; err != nil {
-		return resp, err
+	var alertRows []model.AccessAuditAlert
+	for _, batch := range chunkStrings(memberEmails, sqlInChunk) {
+		var page []model.AccessAuditAlert
+		if err := db.Where("email IN ? AND date >= ? AND date <= ?", batch, startDate, endDate).
+			Order("acked ASC, severity DESC, created_at DESC").
+			Limit(200).
+			Find(&page).Error; err != nil {
+			return resp, err
+		}
+		alertRows = append(alertRows, page...)
 	}
-	resp.Alerts = dedupeLegacySharingAlerts(resp.Alerts)
+	resp.Alerts = dedupeCanonicalAuditAlerts(alertRows, idMap)
+	sort.Slice(resp.Alerts, func(i, j int) bool {
+		ai, aj := resp.Alerts[i], resp.Alerts[j]
+		if ai.Acked != aj.Acked {
+			return !ai.Acked
+		}
+		if ai.Severity != aj.Severity {
+			return ai.Severity > aj.Severity
+		}
+		return ai.CreatedAt > aj.CreatedAt
+	})
+	if len(resp.Alerts) > 200 {
+		resp.Alerts = resp.Alerts[:200]
+	}
 	return resp, nil
 }
 
@@ -1554,12 +1641,21 @@ func (s *AccessAuditService) GetAlerts(dateStr, email string, onlyUnacked bool, 
 	if db == nil {
 		return []model.AccessAuditAlert{}, nil
 	}
+	idMap, err := loadAuditIdentityMap(db)
+	if err != nil {
+		return nil, err
+	}
 	q := db.Model(&model.AccessAuditAlert{})
 	if dateStr != "" {
 		q = q.Where("date = ?", dateStr)
 	}
 	if email != "" {
-		q = q.Where("email = ?", email)
+		memberEmails := idMap.queryEmails(email)
+		if len(memberEmails) > 0 {
+			q = q.Where("email IN ?", memberEmails)
+		} else {
+			q = q.Where("email = ?", email)
+		}
 	}
 	if onlyUnacked {
 		q = q.Where("acked = ?", false)
@@ -1568,7 +1664,7 @@ func (s *AccessAuditService) GetAlerts(dateStr, email string, onlyUnacked bool, 
 	if err := q.Order("acked ASC, severity DESC, created_at DESC").Limit(limit).Find(&alerts).Error; err != nil {
 		return nil, err
 	}
-	return slices.Clip(dedupeLegacySharingAlerts(alerts)), nil
+	return slices.Clip(dedupeCanonicalAuditAlerts(alerts, idMap)), nil
 }
 
 func (s *AccessAuditService) AckAlert(id uint) error {
@@ -1629,7 +1725,7 @@ func sortedNodeIDs(set map[int]struct{}) []int {
 
 // summarizeAuditSources lists this panel plus every node that is enabled or has
 // rows in the window, with hit totals and the latest pull outcome.
-func summarizeAuditSources(db *gorm.DB, dailyRows []model.AccessAuditDaily) ([]AuditSourceSummary, error) {
+func summarizeAuditSources(db *gorm.DB, dailyRows []model.AccessAuditDaily, idMap *auditIdentityMap) ([]AuditSourceSummary, error) {
 	hits := make(map[int]int64)
 	clients := make(map[int]map[string]struct{})
 	for _, r := range dailyRows {
@@ -1637,7 +1733,7 @@ func summarizeAuditSources(db *gorm.DB, dailyRows []model.AccessAuditDaily) ([]A
 		if clients[r.NodeId] == nil {
 			clients[r.NodeId] = make(map[string]struct{})
 		}
-		clients[r.NodeId][r.Email] = struct{}{}
+		clients[r.NodeId][idMap.resolve(r.Email)] = struct{}{}
 	}
 	var nodes []struct {
 		Id     int

@@ -29,14 +29,20 @@ func (tc *TrafficController) initRouter(g *gin.RouterGroup) {
 	g.GET("/clients", tc.clients)
 	g.GET("/client/:email", tc.clientDetail)
 	g.GET("/node/:id", tc.nodeDetail)
+	g.GET("/landings", tc.landings)
+	g.GET("/account/:id", tc.accountDetail)
 }
 
 func writeTrafficError(c *gin.Context, err error) {
+	writeTrafficErrorWithNotFound(c, err, "node not found")
+}
+
+func writeTrafficErrorWithNotFound(c *gin.Context, err error, notFoundMsg string) {
 	switch {
 	case errors.Is(err, service.ErrInvalidTrafficQuery):
 		c.JSON(http.StatusBadRequest, entity.Msg{Success: false, Msg: err.Error()})
 	case errors.Is(err, gorm.ErrRecordNotFound):
-		c.JSON(http.StatusNotFound, entity.Msg{Success: false, Msg: "node not found"})
+		c.JSON(http.StatusNotFound, entity.Msg{Success: false, Msg: notFoundMsg})
 	default:
 		jsonMsg(c, I18nWeb(c, "somethingWentWrong"), err)
 	}
@@ -110,6 +116,38 @@ func (tc *TrafficController) nodeDetail(c *gin.Context) {
 	res, err := tc.trafficService.GetNodeDetail(nodeID, period, anchor, search, page, pageSize)
 	if err != nil {
 		writeTrafficError(c, err)
+		return
+	}
+	jsonObj(c, res, nil)
+}
+
+func (tc *TrafficController) landings(c *gin.Context) {
+	period := c.DefaultQuery("period", "day")
+	anchor := c.Query("anchor")
+	search := c.Query("search")
+	sortBy := c.DefaultQuery("sort", "traffic")
+	activeOnly := c.Query("activeOnly") == "true"
+	page, pageSize := parsePageParams(c)
+
+	res, err := tc.trafficService.GetLandingsPage(period, anchor, search, sortBy, activeOnly, page, pageSize)
+	if err != nil {
+		writeTrafficError(c, err)
+		return
+	}
+	jsonObj(c, res, nil)
+}
+
+func (tc *TrafficController) accountDetail(c *gin.Context) {
+	accountID, err := strconv.Atoi(c.Param("id"))
+	if err != nil || accountID <= 0 {
+		writeTrafficError(c, service.ErrInvalidTrafficQuery)
+		return
+	}
+	period := c.DefaultQuery("period", "day")
+	anchor := c.Query("anchor")
+	res, err := tc.trafficService.GetAccountDetail(accountID, period, anchor)
+	if err != nil {
+		writeTrafficErrorWithNotFound(c, err, "account not found")
 		return
 	}
 	jsonObj(c, res, nil)
