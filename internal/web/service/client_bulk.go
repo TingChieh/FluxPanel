@@ -1228,6 +1228,46 @@ type BulkCreateReport struct {
 }
 
 func (s *ClientService) BulkCreate(inboundSvc *InboundService, payloads []ClientCreatePayload) (BulkCreateResult, bool, error) {
+	hasAttr := false
+	for i := range payloads {
+		if portableAccountName(payloads[i].Account) != "" || strings.TrimSpace(payloads[i].LandingTag) != "" {
+			hasAttr = true
+			break
+		}
+	}
+	if hasAttr {
+		if err := runSerializedTx(func(tx *gorm.DB) error {
+			var allEmails []string
+			if err := tx.Model(&model.ClientRecord{}).Pluck("email", &allEmails).Error; err != nil {
+				return err
+			}
+			existingLower := make(map[string]struct{}, len(allEmails))
+			for _, e := range allEmails {
+				existingLower[strings.ToLower(strings.TrimSpace(e))] = struct{}{}
+			}
+			seen := make(map[string]struct{}, len(payloads))
+			for i := range payloads {
+				email := strings.TrimSpace(payloads[i].Client.Email)
+				if email == "" || len(payloads[i].InboundIds) == 0 {
+					continue
+				}
+				le := strings.ToLower(email)
+				if _, exists := existingLower[le]; exists {
+					continue
+				}
+				if _, dup := seen[le]; dup {
+					continue
+				}
+				seen[le] = struct{}{}
+				if err := validateClientAttributionRestore(tx, email, nil, portableAccountName(payloads[i].Account), payloads[i].LandingTag); err != nil {
+					return err
+				}
+			}
+			return nil
+		}); err != nil {
+			return BulkCreateResult{}, false, err
+		}
+	}
 	result, _, needRestart, err := s.bulkCreate(inboundSvc, payloads)
 	return result, needRestart, err
 }

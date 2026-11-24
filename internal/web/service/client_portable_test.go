@@ -2,7 +2,10 @@ package service
 
 import (
 	"encoding/json"
+	"errors"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/TingChieh/FluxPanel/internal/database"
 	"github.com/TingChieh/FluxPanel/internal/database/model"
@@ -456,4 +459,471 @@ func TestImportClientsDuplicateEmailRestoresCreatedCopy(t *testing.T) {
 			}
 		})
 	}
+}
+
+func assertNoPartialImportState(t *testing.T, inboundSvc *InboundService, ibID int, clientEmails []string, accountNames []string) {
+	t.Helper()
+	db := database.GetDB()
+	for _, email := range clientEmails {
+		var cnt int64
+		if err := db.Model(&model.ClientRecord{}).Where("LOWER(email) = LOWER(?)", email).Count(&cnt).Error; err != nil {
+			t.Fatal(err)
+		}
+		if cnt != 0 {
+			t.Fatalf("partial ClientRecord left for %q: count=%d", email, cnt)
+		}
+		if err := db.Model(&xray.ClientTraffic{}).Where("email = ?", email).Count(&cnt).Error; err != nil {
+			t.Fatal(err)
+		}
+		if cnt != 0 {
+			t.Fatalf("partial ClientTraffic left for %q: count=%d", email, cnt)
+		}
+	}
+	for _, accName := range accountNames {
+		var cnt int64
+		if err := db.Model(&model.ClientAccount{}).Where("LOWER(name) = LOWER(?)", accName).Count(&cnt).Error; err != nil {
+			t.Fatal(err)
+		}
+		if cnt != 0 {
+			t.Fatalf("partial ClientAccount left for %q: count=%d", accName, cnt)
+		}
+	}
+	if ibID > 0 {
+		ib, err := inboundSvc.GetInbound(ibID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		clients, err := inboundSvc.GetClients(ib)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, c := range clients {
+			for _, email := range clientEmails {
+				if c.Email == email {
+					t.Fatalf("partial client %q left in inbound %d settings", email, ibID)
+				}
+			}
+		}
+		var linkCnt int64
+		if err := db.Model(&model.ClientInbound{}).Where("inbound_id = ?", ibID).Count(&linkCnt).Error; err != nil {
+			t.Fatal(err)
+		}
+		if linkCnt != 0 {
+			t.Fatalf("partial ClientInbound rows left for inbound %d: count=%d", ibID, linkCnt)
+		}
+	}
+}
+
+func TestImportClientsLandingHistoryGuard(t *testing.T) {
+	hour := time.Date(2026, 11, 20, 10, 0, 0, 0, time.UTC)
+
+	t.Run("rejects hourly, daily, and pending history with and without inbound with zero partial state", func(t *testing.T) {
+		historyKinds := []struct {
+			name string
+			seed func(t *testing.T, email string)
+		}{
+			{
+				name: "hourly",
+				seed: func(t *testing.T, email string) {
+					if err := database.GetDB().Create(&model.TrafficHourly{
+						HourBucket: hour.Unix(), NodeId: 0, Email: email, Up: 100, Down: 200,
+					}).Error; err != nil {
+						t.Fatal(err)
+					}
+				},
+			},
+			{
+				name: "daily",
+				seed: func(t *testing.T, email string) {
+					if err := database.GetDB().Create(&model.TrafficDaily{
+						Date: "2026-11-19", NodeId: 0, Email: email, Up: 150, Down: 250,
+					}).Error; err != nil {
+						t.Fatal(err)
+					}
+				},
+			},
+			{
+				name: "pending",
+				seed: func(t *testing.T, email string) {
+					RecordTrafficDelta(hour, 0, email, 75, 125)
+				},
+			},
+		}
+
+		for _, hk := range historyKinds {
+			for _, withInbound := range []bool{true, false} {
+				for _, legacyAccountOnly := range []bool{false, true} {
+					label := hk.name
+					if withInbound {
+						label += "/with-inbound"
+					} else {
+						label += "/orphan"
+					}
+					if legacyAccountOnly {
+						label += "/account-legacy"
+					} else {
+						label += "/concrete-landing"
+					}
+					t.Run(label, func(t *testing.T) {
+						setupBulkDB(t)
+						ResetTrafficLedgerForTest()
+						t.Cleanup(ResetTrafficLedgerForTest)
+
+						svc := &ClientService{}
+						inboundSvc := &InboundService{}
+						ib := mkInbound(t, 26100, model.VLESS, `{"clients":[]}`)
+
+						const targetEmail = "deleted-user@example"
+						const cleanEmail = "clean-companion@example"
+						hk.seed(t, targetEmail)
+
+						var ibIds []int
+						var cleanIbIds []int
+						if withInbound {
+							ibIds = []int{ib.Id}
+							cleanIbIds = []int{ib.Id}
+						}
+						landingTag := "to-exit-b"
+						if legacyAccountOnly {
+							landingTag = ""
+						}
+
+						items := []ClientCreatePayload{
+							{
+								Client: model.Client{
+									Email: cleanEmail, SubID: "sub-clean-1", Enable: true,
+									ID: "11111111-1111-1111-1111-111111111111",
+								},
+								InboundIds: cleanIbIds,
+								Traffic:    &ClientPortableTraffic{Up: 50, Down: 60},
+								Account:    &ClientAccountPortable{Name: "clean-acct", Enable: true},
+								LandingTag: "to-exit-a",
+							},
+							{
+								Client: model.Client{
+									Email: targetEmail, SubID: "sub-target-1", Enable: true,
+									ID: "22222222-2222-2222-2222-222222222222",
+								},
+								InboundIds: ibIds,
+								Traffic:    &ClientPortableTraffic{Up: 900, Down: 900},
+								Account:    &ClientAccountPortable{Name: "bob-acct", Enable: true},
+								LandingTag: landingTag,
+							},
+						}
+
+						_, _, err := svc.ImportClients(inboundSvc, items)
+						if !errors.Is(err, ErrLandingTagReassignmentWithHistory) {
+							t.Fatalf("ImportClients err = %v, want ErrLandingTagReassignmentWithHistory", err)
+						}
+
+						assertNoPartialImportState(t, inboundSvc, ib.Id, []string{cleanEmail, targetEmail}, []string{"clean-acct", "bob-acct"})
+						hasHist, hErr := clientHasTrafficHistory(database.GetDB(), targetEmail)
+						if hErr != nil || !hasHist {
+							t.Fatalf("residual history missing after rollback: hasHist=%v err=%v", hasHist, hErr)
+						}
+					})
+				}
+			}
+		}
+	})
+
+	t.Run("allows no-history happy path and no-attribution restores, and preserves live attributed clients", func(t *testing.T) {
+		setupBulkDB(t)
+		ResetTrafficLedgerForTest()
+		t.Cleanup(ResetTrafficLedgerForTest)
+
+		svc := &ClientService{}
+		inboundSvc := &InboundService{}
+		ib := mkInbound(t, 26101, model.VLESS, `{"clients":[]}`)
+
+		// 1) Deleted email with history restored WITHOUT account or landing attribution succeeds.
+		if err := database.GetDB().Create(&model.TrafficHourly{
+			HourBucket: hour.Unix(), NodeId: 0, Email: "unbound-hist@example", Up: 300, Down: 400,
+		}).Error; err != nil {
+			t.Fatal(err)
+		}
+		res, _, err := svc.ImportClients(inboundSvc, []ClientCreatePayload{
+			{
+				Client:     model.Client{Email: "unbound-hist@example", SubID: "sub-unbound-hist", Enable: true},
+				InboundIds: []int{ib.Id},
+			},
+			{
+				Client:     model.Client{Email: "fresh-attached@example", SubID: "sub-fresh-a", Enable: true},
+				InboundIds: []int{ib.Id},
+				Traffic:    &ClientPortableTraffic{Up: 11, Down: 22},
+				Account:    &ClientAccountPortable{Name: "alice", Enable: true},
+				LandingTag: "to-exit-a",
+			},
+			{
+				Client:     model.Client{Email: "fresh-orphan@example", SubID: "sub-fresh-o", Enable: false},
+				Traffic:    &ClientPortableTraffic{Up: 33, Down: 44},
+				Account:    &ClientAccountPortable{Name: "alice", Enable: true},
+				LandingTag: "to-exit-b",
+			},
+		})
+		if err != nil || res.Created != 3 {
+			t.Fatalf("ImportClients happy path = (%+v, %v), want created=3", res, err)
+		}
+
+		recA, err := svc.GetRecordByEmail(nil, "fresh-attached@example")
+		if err != nil || recA.AccountID == nil || recA.LandingTag != "to-exit-a" {
+			t.Fatalf("fresh-attached record = %+v (%v)", recA, err)
+		}
+		recO, err := svc.GetRecordByEmail(nil, "fresh-orphan@example")
+		if err != nil || recO.AccountID == nil || *recO.AccountID != *recA.AccountID || recO.LandingTag != "to-exit-b" || recO.Enable {
+			t.Fatalf("fresh-orphan record = %+v (%v)", recO, err)
+		}
+
+		// 2) Live attributed client with history re-imported with different attribution is skipped/reused
+		// without modifying its stored AccountID or LandingTag.
+		if err := database.GetDB().Create(&model.TrafficHourly{
+			HourBucket: hour.Unix(), NodeId: 0, Email: "fresh-attached@example", Up: 500, Down: 500,
+		}).Error; err != nil {
+			t.Fatal(err)
+		}
+		res2, _, err := svc.ImportClients(inboundSvc, []ClientCreatePayload{
+			{
+				Client:     model.Client{Email: "fresh-attached@example", SubID: "sub-fresh-a", Enable: true},
+				InboundIds: []int{ib.Id},
+				Account:    &ClientAccountPortable{Name: "evil-other", Enable: true},
+				LandingTag: "to-exit-z",
+			},
+			{
+				Client:     model.Client{Email: "fresh-orphan@example", SubID: "sub-fresh-o", Enable: false},
+				Account:    &ClientAccountPortable{Name: "evil-other", Enable: true},
+				LandingTag: "to-exit-z",
+			},
+		})
+		if err != nil {
+			t.Fatalf("re-import of existing live clients returned error: %v", err)
+		}
+		if len(res2.Skipped) != 1 {
+			t.Fatalf("expected orphan existing client to be skipped, got %+v", res2)
+		}
+		recAAfter, _ := svc.GetRecordByEmail(nil, "fresh-attached@example")
+		recOAfter, _ := svc.GetRecordByEmail(nil, "fresh-orphan@example")
+		if *recAAfter.AccountID != *recA.AccountID || recAAfter.LandingTag != "to-exit-a" {
+			t.Fatalf("existing attached attribution altered: %+v", recAAfter)
+		}
+		if *recOAfter.AccountID != *recO.AccountID || recOAfter.LandingTag != "to-exit-b" {
+			t.Fatalf("existing orphan attribution altered: %+v", recOAfter)
+		}
+	})
+}
+
+func TestImportClientsMidImportRaceAndRollback(t *testing.T) {
+	hour := time.Date(2026, 11, 20, 11, 0, 0, 0, time.UTC)
+
+	t.Run("mid-import pending traffic arrival triggers rollback of attached and orphan state", func(t *testing.T) {
+		setupBulkDB(t)
+		ResetTrafficLedgerForTest()
+		t.Cleanup(ResetTrafficLedgerForTest)
+
+		svc := &ClientService{}
+		inboundSvc := &InboundService{}
+		ib := mkInbound(t, 26102, model.VLESS, `{"clients":[]}`)
+
+		const attachedEmail = "race-attached@example"
+		const orphanEmail = "race-orphan@example"
+
+		testHookImportBeforeFinalTx = func() {
+			RecordTrafficDelta(hour, 0, attachedEmail, 100, 200)
+		}
+		t.Cleanup(func() { testHookImportBeforeFinalTx = nil })
+
+		items := []ClientCreatePayload{
+			{
+				Client: model.Client{
+					Email: attachedEmail, SubID: "sub-race-a", Enable: true,
+					ID: "33333333-3333-3333-3333-333333333333",
+				},
+				InboundIds: []int{ib.Id},
+				Traffic:    &ClientPortableTraffic{Up: 10, Down: 20},
+				Account:    &ClientAccountPortable{Name: "race-acct", Enable: true},
+				LandingTag: "to-exit-a",
+			},
+			{
+				Client: model.Client{
+					Email: orphanEmail, SubID: "sub-race-o", Enable: true,
+					ID: "44444444-4444-4444-4444-444444444444",
+				},
+				Traffic:    &ClientPortableTraffic{Up: 30, Down: 40},
+				Account:    &ClientAccountPortable{Name: "race-acct", Enable: true},
+				LandingTag: "to-exit-b",
+			},
+		}
+
+		_, _, err := svc.ImportClients(inboundSvc, items)
+		if !errors.Is(err, ErrLandingTagReassignmentWithHistory) {
+			t.Fatalf("ImportClients mid-race err = %v, want ErrLandingTagReassignmentWithHistory", err)
+		}
+		assertNoPartialImportState(t, inboundSvc, ib.Id, []string{attachedEmail, orphanEmail}, []string{"race-acct"})
+		hasHist, hErr := clientHasTrafficHistory(database.GetDB(), attachedEmail)
+		if hErr != nil || !hasHist {
+			t.Fatalf("concurrent traffic history lost after rollback: hasHist=%v err=%v", hasHist, hErr)
+		}
+	})
+
+	t.Run("concurrent ImportClients and traffic flush remain atomic under race detector", func(t *testing.T) {
+		setupBulkDB(t)
+		ResetTrafficLedgerForTest()
+		t.Cleanup(ResetTrafficLedgerForTest)
+		StartTrafficWriter()
+		t.Cleanup(StopTrafficWriter)
+
+		svc := &ClientService{}
+		inboundSvc := &InboundService{}
+		ib := mkInbound(t, 26103, model.VLESS, `{"clients":[]}`)
+
+		const email = "concurrent-import@example"
+		RecordTrafficDelta(hour, 0, email, 250, 350)
+
+		var wg sync.WaitGroup
+		var errA, errB error
+		start := make(chan struct{})
+		items := []ClientCreatePayload{{
+			Client: model.Client{
+				Email: email, SubID: "sub-conc-1", Enable: true,
+				ID: "55555555-5555-5555-5555-555555555555",
+			},
+			InboundIds: []int{ib.Id},
+			Account:    &ClientAccountPortable{Name: "conc-acct", Enable: true},
+			LandingTag: "to-exit-a",
+		}}
+
+		wg.Add(3)
+		go func() {
+			defer wg.Done()
+			<-start
+			_ = FlushTrafficLedger()
+		}()
+		go func() {
+			defer wg.Done()
+			<-start
+			_, _, errA = svc.ImportClients(inboundSvc, items)
+		}()
+		go func() {
+			defer wg.Done()
+			<-start
+			_, _, errB = svc.ImportClients(inboundSvc, items)
+		}()
+		close(start)
+		wg.Wait()
+
+		if !errors.Is(errA, ErrLandingTagReassignmentWithHistory) || !errors.Is(errB, ErrLandingTagReassignmentWithHistory) {
+			t.Fatalf("concurrent ImportClients errs = (%v, %v), want both ErrLandingTagReassignmentWithHistory", errA, errB)
+		}
+		assertNoPartialImportState(t, inboundSvc, ib.Id, []string{email}, []string{"conc-acct"})
+	})
+}
+
+func TestOtherClientEntryPointsHistoryGuard(t *testing.T) {
+	hour := time.Date(2026, 11, 20, 12, 0, 0, 0, time.UTC)
+
+	t.Run("Create and BulkCreate reject attributed restore with residual history", func(t *testing.T) {
+		setupBulkDB(t)
+		ResetTrafficLedgerForTest()
+		t.Cleanup(ResetTrafficLedgerForTest)
+
+		svc := &ClientService{}
+		inboundSvc := &InboundService{}
+		ib := mkInbound(t, 26104, model.VLESS, `{"clients":[]}`)
+
+		if err := database.GetDB().Create(&model.TrafficDaily{
+			Date: "2026-11-19", NodeId: 0, Email: "create-blocked@example", Up: 10, Down: 20,
+		}).Error; err != nil {
+			t.Fatal(err)
+		}
+
+		if _, err := svc.Create(inboundSvc, &ClientCreatePayload{
+			Client:     model.Client{Email: "create-blocked@example", SubID: "sub-cb-1", Enable: true},
+			InboundIds: []int{ib.Id},
+			LandingTag: "to-exit-a",
+		}); !errors.Is(err, ErrLandingTagReassignmentWithHistory) {
+			t.Fatalf("Create with LandingTag err = %v, want ErrLandingTagReassignmentWithHistory", err)
+		}
+		assertNoPartialImportState(t, inboundSvc, ib.Id, []string{"create-blocked@example"}, nil)
+
+		RecordTrafficDelta(hour, 0, "bulk-blocked@example", 5, 5)
+		if _, _, err := svc.BulkCreate(inboundSvc, []ClientCreatePayload{
+			{
+				Client:     model.Client{Email: "bulk-clean@example", SubID: "sub-bc-1", Enable: true},
+				InboundIds: []int{ib.Id},
+			},
+			{
+				Client:     model.Client{Email: "bulk-blocked@example", SubID: "sub-bb-1", Enable: true},
+				InboundIds: []int{ib.Id},
+				Account:    &ClientAccountPortable{Name: "acct-b", Enable: true},
+			},
+		}); !errors.Is(err, ErrLandingTagReassignmentWithHistory) {
+			t.Fatalf("BulkCreate with Account+pending err = %v, want ErrLandingTagReassignmentWithHistory", err)
+		}
+		assertNoPartialImportState(t, inboundSvc, ib.Id, []string{"bulk-clean@example", "bulk-blocked@example"}, nil)
+	})
+
+	t.Run("Update rename of attributed client rejects target email with residual history", func(t *testing.T) {
+		setupBulkDB(t)
+		ResetTrafficLedgerForTest()
+		t.Cleanup(ResetTrafficLedgerForTest)
+
+		svc := &ClientService{}
+		inboundSvc := &InboundService{}
+		accSvc := &AccountService{}
+		ib := mkInbound(t, 26105, model.VLESS, `{"clients":[]}`)
+
+		if _, err := svc.Create(inboundSvc, &ClientCreatePayload{
+			Client:     model.Client{Email: "src-attached@example", SubID: "sub-src-a", Enable: true, ID: "66666666-6666-6666-6666-666666666666"},
+			InboundIds: []int{ib.Id},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if err := database.GetDB().Create(&model.ClientRecord{
+			Email: "src-orphan@example", UUID: "77777777-7777-7777-7777-777777777777", SubID: "sub-src-o", Enable: true,
+		}).Error; err != nil {
+			t.Fatal(err)
+		}
+		acc, err := accSvc.Create(ClientAccountMutation{Name: "rename-acct"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := accSvc.BindClients(inboundSvc, svc, acc.Id, ClientAccountBindRequest{
+			Emails:     []string{"src-attached@example", "src-orphan@example"},
+			LandingTag: "to-exit-a",
+		}); err != nil {
+			t.Fatal(err)
+		}
+
+		if err := database.GetDB().Create(&model.TrafficHourly{
+			HourBucket: hour.Unix(), NodeId: 0, Email: "deleted-hist-target@example", Up: 99, Down: 101,
+		}).Error; err != nil {
+			t.Fatal(err)
+		}
+
+		attachedRec := lookupClientRecord(t, "src-attached@example")
+		attachedEdit := attachedRec.ToClient()
+		attachedEdit.Email = "deleted-hist-target@example"
+		if _, err := svc.Update(inboundSvc, attachedRec.Id, *attachedEdit); !errors.Is(err, ErrLandingTagReassignmentWithHistory) {
+			t.Fatalf("attached rename onto deleted history err = %v, want ErrLandingTagReassignmentWithHistory", err)
+		}
+		if _, err := svc.GetRecordByEmail(nil, "src-attached@example"); err != nil {
+			t.Fatalf("src-attached missing after rejected rename: %v", err)
+		}
+
+		orphanRec := lookupClientRecord(t, "src-orphan@example")
+		orphanEdit := orphanRec.ToClient()
+		orphanEdit.Email = "deleted-hist-target@example"
+		if _, err := svc.Update(inboundSvc, orphanRec.Id, *orphanEdit); !errors.Is(err, ErrLandingTagReassignmentWithHistory) {
+			t.Fatalf("orphan rename onto deleted history err = %v, want ErrLandingTagReassignmentWithHistory", err)
+		}
+		if _, err := svc.GetRecordByEmail(nil, "src-orphan@example"); err != nil {
+			t.Fatalf("src-orphan missing after rejected rename: %v", err)
+		}
+
+		// Clean target email without history remains allowed.
+		cleanEdit := attachedRec.ToClient()
+		cleanEdit.Email = "clean-renamed@example"
+		if _, err := svc.Update(inboundSvc, attachedRec.Id, *cleanEdit); err != nil {
+			t.Fatalf("clean rename failed: %v", err)
+		}
+	})
 }

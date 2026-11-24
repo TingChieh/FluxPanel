@@ -1,7 +1,9 @@
 package service
 
 import (
+	"errors"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -12,6 +14,15 @@ import (
 
 	"gorm.io/gorm"
 )
+
+// portableImportMu serializes portable client imports end-to-end (before any inbound
+// lock or serialized DB transaction) so concurrent imports cannot interleave partial
+// attached creates with history checks.
+var portableImportMu sync.Mutex
+
+// testHookImportBeforeFinalTx is a test-only seam invoked between attached client
+// creation and the final atomic import transaction.
+var testHookImportBeforeFinalTx func()
 
 // ClientPortableTraffic is the client_traffics snapshot carried in export/import.
 // model.Client only has the limit (totalGB); usage counters live in this table.
@@ -135,12 +146,16 @@ func (s *ClientService) ExportAll() ([]ClientCreatePayload, error) {
 }
 
 // ImportClients recreates exported clients; existing emails are Skipped.
-// Traffic is applied only for newly created emails so live counters stay intact (#5858).
+// Traffic and account/landing bindings are validated against residual history before
+// any write and applied atomically; on any rejection, newly created clients are rolled back.
 func (s *ClientService) ImportClients(inboundSvc *InboundService, items []ClientCreatePayload) (BulkCreateResult, bool, error) {
 	result := BulkCreateResult{}
 	if len(items) == 0 {
 		return result, false, nil
 	}
+
+	portableImportMu.Lock()
+	defer portableImportMu.Unlock()
 
 	attached := make([]ClientCreatePayload, 0, len(items))
 	attachedSrc := make([]int, 0, len(items))
@@ -155,7 +170,15 @@ func (s *ClientService) ImportClients(inboundSvc *InboundService, items []Client
 			orphanSrc = append(orphanSrc, i)
 		}
 	}
-	inserted := make([]int, 0, len(items))
+
+	var preExistingTrafficEmails map[string]struct{}
+	if err := runSerializedTx(func(tx *gorm.DB) error {
+		var err error
+		preExistingTrafficEmails, err = preflightPortableImportTx(tx, items, attached, orphans)
+		return err
+	}); err != nil {
+		return BulkCreateResult{}, false, err
+	}
 
 	skip := func(email, reason string) {
 		if strings.TrimSpace(email) == "" {
@@ -165,113 +188,261 @@ func (s *ClientService) ImportClients(inboundSvc *InboundService, items []Client
 	}
 
 	needRestart := false
+	attachedInsertedIdx := make([]int, 0, len(attached))
+	attachedInsertedEmails := make([]string, 0, len(attached))
 	if len(attached) > 0 {
 		sub, subInserted, nr, err := s.bulkCreate(inboundSvc, attached)
-		if err != nil {
-			return result, needRestart, err
-		}
 		needRestart = needRestart || nr
+		for _, j := range subInserted {
+			origIdx := attachedSrc[j]
+			attachedInsertedIdx = append(attachedInsertedIdx, origIdx)
+			if e := strings.TrimSpace(items[origIdx].Client.Email); e != "" {
+				attachedInsertedEmails = append(attachedInsertedEmails, e)
+			}
+		}
+		if err != nil {
+			if len(attachedInsertedEmails) > 0 {
+				rbRestart, _ := rollbackImportedAttachedClients(s, inboundSvc, attachedInsertedEmails, preExistingTrafficEmails)
+				needRestart = needRestart || rbRestart
+			}
+			return BulkCreateResult{}, needRestart, err
+		}
 		result.Created += sub.Created
 		result.Skipped = append(result.Skipped, sub.Skipped...)
-		for _, j := range subInserted {
-			inserted = append(inserted, attachedSrc[j])
-		}
 	}
 
-	db := database.GetDB()
-	for i := range orphans {
-		client := orphans[i].Client
-		email := strings.TrimSpace(client.Email)
-		if email == "" {
-			skip("", "client email is required")
-			continue
-		}
-		if verr := validateClientEmail(email); verr != nil {
-			skip(email, verr.Error())
-			continue
-		}
-		if verr := validateClientSubID(client.SubID); verr != nil {
-			skip(email, verr.Error())
-			continue
-		}
-		if verr := validateClientRenewal(client); verr != nil {
-			skip(email, verr.Error())
-			continue
-		}
-		if verr := validateClientResetMax(client.ResetMax); verr != nil {
-			skip(email, verr.Error())
-			continue
-		}
-		if verr := validateClientTrafficReset(client.TrafficReset, client.TrafficResetDay); verr != nil {
-			skip(email, verr.Error())
-			continue
-		}
+	if testHookImportBeforeFinalTx != nil {
+		testHookImportBeforeFinalTx()
+	}
 
-		// An existing record (in the DB or just created from the attached set
-		// above) always wins — import never clobbers a live client.
-		var taken int64
-		if err := db.Model(&model.ClientRecord{}).Where("email = ?", email).Count(&taken).Error; err != nil {
-			return result, needRestart, err
-		}
-		if taken > 0 {
-			skip(email, "email already in use: "+email)
-			continue
-		}
-
-		client.Email = email
-		if client.SubID == "" {
-			client.SubID = uuid.NewString()
-		}
-		if client.SubID != "" {
-			var subTaken int64
-			if err := db.Model(&model.ClientRecord{}).
-				Where("sub_id = ? AND email <> ?", client.SubID, email).
-				Count(&subTaken).Error; err != nil {
-				return result, needRestart, err
+	var orphanCreated int
+	var orphanSkipped []BulkCreateReport
+	var allInserted []int
+	if txErr := runSerializedTx(func(tx *gorm.DB) error {
+		for _, idx := range attachedInsertedIdx {
+			item := items[idx]
+			email := strings.TrimSpace(item.Client.Email)
+			if err := validateClientAttributionRestore(tx, email, nil, portableAccountName(item.Account), item.LandingTag); err != nil {
+				return err
 			}
-			if subTaken > 0 {
-				skip(email, "subId already in use: "+client.SubID)
+		}
+
+		orphanInserted := make([]int, 0, len(orphans))
+		orphanCreated = 0
+		orphanSkipped = nil
+		now := time.Now().UnixMilli()
+		for i := range orphans {
+			client := orphans[i].Client
+			email := strings.TrimSpace(client.Email)
+			if email == "" {
+				orphanSkipped = append(orphanSkipped, BulkCreateReport{Email: "(missing email)", Reason: "client email is required"})
 				continue
 			}
-		}
-		// Preserve exported enable so a disabled orphan stays disabled (#6478).
-		now := time.Now().UnixMilli()
-		if client.CreatedAt == 0 {
-			client.CreatedAt = now
-		}
-		client.UpdatedAt = now
-
-		rec := client.ToRecord()
-		if err := db.Create(rec).Error; err != nil {
-			skip(email, err.Error())
-			continue
-		}
-		// gorm default:true drops enable=false on Create — restate (#6478).
-		if !client.Enable {
-			if err := db.Model(&model.ClientRecord{}).Where("id = ?", rec.Id).
-				UpdateColumn("enable", false).Error; err != nil {
-				return result, needRestart, err
+			if verr := validateClientEmail(email); verr != nil {
+				orphanSkipped = append(orphanSkipped, BulkCreateReport{Email: email, Reason: verr.Error()})
+				continue
 			}
+			if verr := validateClientSubID(client.SubID); verr != nil {
+				orphanSkipped = append(orphanSkipped, BulkCreateReport{Email: email, Reason: verr.Error()})
+				continue
+			}
+			if verr := validateClientRenewal(client); verr != nil {
+				orphanSkipped = append(orphanSkipped, BulkCreateReport{Email: email, Reason: verr.Error()})
+				continue
+			}
+			if verr := validateClientResetMax(client.ResetMax); verr != nil {
+				orphanSkipped = append(orphanSkipped, BulkCreateReport{Email: email, Reason: verr.Error()})
+				continue
+			}
+			if verr := validateClientTrafficReset(client.TrafficReset, client.TrafficResetDay); verr != nil {
+				orphanSkipped = append(orphanSkipped, BulkCreateReport{Email: email, Reason: verr.Error()})
+				continue
+			}
+
+			// An existing record (in the DB or just created from the attached set
+			// above) always wins — import never clobbers a live client.
+			var taken int64
+			if err := tx.Model(&model.ClientRecord{}).Where("LOWER(email) = LOWER(?)", email).Count(&taken).Error; err != nil {
+				return err
+			}
+			if taken > 0 {
+				orphanSkipped = append(orphanSkipped, BulkCreateReport{Email: email, Reason: "email already in use: " + email})
+				continue
+			}
+
+			client.Email = email
+			if client.SubID == "" {
+				client.SubID = uuid.NewString()
+			}
+			if client.SubID != "" {
+				var subTaken int64
+				if err := tx.Model(&model.ClientRecord{}).
+					Where("sub_id = ? AND email <> ?", client.SubID, email).
+					Count(&subTaken).Error; err != nil {
+					return err
+				}
+				if subTaken > 0 {
+					orphanSkipped = append(orphanSkipped, BulkCreateReport{Email: email, Reason: "subId already in use: " + client.SubID})
+					continue
+				}
+			}
+
+			item := items[orphanSrc[i]]
+			if err := validateClientAttributionRestore(tx, email, nil, portableAccountName(item.Account), item.LandingTag); err != nil {
+				return err
+			}
+
+			// Preserve exported enable so a disabled orphan stays disabled (#6478).
+			if client.CreatedAt == 0 {
+				client.CreatedAt = now
+			}
+			client.UpdatedAt = now
+
+			rec := client.ToRecord()
+			if err := tx.Create(rec).Error; err != nil {
+				orphanSkipped = append(orphanSkipped, BulkCreateReport{Email: email, Reason: err.Error()})
+				continue
+			}
+			// gorm default:true drops enable=false on Create — restate (#6478).
+			if !client.Enable {
+				if err := tx.Model(&model.ClientRecord{}).Where("id = ?", rec.Id).
+					UpdateColumn("enable", false).Error; err != nil {
+					return err
+				}
+			}
+			if state := serializedTxOf(tx); state != nil {
+				state.createdClientEmails = append(state.createdClientEmails, email)
+			}
+			orphanCreated++
+			orphanInserted = append(orphanInserted, orphanSrc[i])
 		}
-		result.Created++
-		inserted = append(inserted, orphanSrc[i])
+
+		allInserted = make([]int, 0, len(attachedInsertedIdx)+len(orphanInserted))
+		allInserted = append(allInserted, attachedInsertedIdx...)
+		allInserted = append(allInserted, orphanInserted...)
+
+		return applyPortableAccountsTx(tx, items, allInserted)
+	}); txErr != nil {
+		if len(attachedInsertedEmails) > 0 {
+			rbRestart, _ := rollbackImportedAttachedClients(s, inboundSvc, attachedInsertedEmails, preExistingTrafficEmails)
+			needRestart = needRestart || rbRestart
+		}
+		return BulkCreateResult{}, needRestart, txErr
 	}
 
-	if err := applyPortableTraffics(inboundSvc, items, inserted); err != nil {
+	result.Created += orphanCreated
+	for _, sReport := range orphanSkipped {
+		skip(sReport.Email, sReport.Reason)
+	}
+	if err := applyPortableTraffics(inboundSvc, items, allInserted); err != nil {
 		return result, needRestart, err
 	}
-	if err := applyPortableAccounts(items, inserted); err != nil {
-		return result, needRestart, err
-	}
-
 	return result, needRestart, nil
 }
 
-func applyPortableAccounts(items []ClientCreatePayload, inserted []int) error {
+func preflightPortableImportTx(tx *gorm.DB, items, attached, orphans []ClientCreatePayload) (map[string]struct{}, error) {
+	var allEmails []string
+	if err := tx.Model(&model.ClientRecord{}).Pluck("email", &allEmails).Error; err != nil {
+		return nil, err
+	}
+	existingClientsLower := make(map[string]struct{}, len(allEmails))
+	for _, e := range allEmails {
+		existingClientsLower[strings.ToLower(strings.TrimSpace(e))] = struct{}{}
+	}
+
+	var trafficEmails []string
+	if err := tx.Model(&xray.ClientTraffic{}).Pluck("email", &trafficEmails).Error; err != nil {
+		return nil, err
+	}
+	preExistingTraffic := make(map[string]struct{}, len(trafficEmails))
+	for _, e := range trafficEmails {
+		preExistingTraffic[e] = struct{}{}
+	}
+
+	var subRows []struct {
+		Email string
+		SubID string
+	}
+	if err := tx.Model(&model.ClientRecord{}).Select("email, sub_id").Where("sub_id <> ''").Scan(&subRows).Error; err != nil {
+		return nil, err
+	}
+	existingSubOwner := make(map[string]string, len(subRows))
+	for _, r := range subRows {
+		existingSubOwner[r.SubID] = strings.ToLower(strings.TrimSpace(r.Email))
+	}
+
+	seenNewLower := make(map[string]struct{}, len(items))
+	seenSubID := make(map[string]string, len(items))
+
+	for _, batch := range [][]ClientCreatePayload{attached, orphans} {
+		for i := range batch {
+			client := batch[i].Client
+			email := strings.TrimSpace(client.Email)
+			if email == "" ||
+				validateClientEmail(email) != nil ||
+				validateClientSubID(client.SubID) != nil ||
+				validateClientRenewal(client) != nil ||
+				validateClientResetMax(client.ResetMax) != nil ||
+				validateClientTrafficReset(client.TrafficReset, client.TrafficResetDay) != nil {
+				continue
+			}
+			le := strings.ToLower(email)
+			if _, exists := existingClientsLower[le]; exists {
+				continue
+			}
+			if _, dup := seenNewLower[le]; dup {
+				continue
+			}
+			if client.SubID != "" {
+				if owner, taken := existingSubOwner[client.SubID]; taken && owner != le {
+					continue
+				}
+				if owner, taken := seenSubID[client.SubID]; taken && owner != le {
+					continue
+				}
+				seenSubID[client.SubID] = le
+			}
+			seenNewLower[le] = struct{}{}
+			if err := validateClientAttributionRestore(tx, email, nil, portableAccountName(batch[i].Account), batch[i].LandingTag); err != nil {
+				return nil, err
+			}
+		}
+	}
+
+	return preExistingTraffic, nil
+}
+
+func rollbackImportedAttachedClients(s *ClientService, inboundSvc *InboundService, emails []string, preExistingTraffic map[string]struct{}) (bool, error) {
+	if len(emails) == 0 {
+		return false, nil
+	}
+	_, needRestart, err := s.BulkDelete(inboundSvc, emails, true)
+	cleanZeroTraffic := make([]string, 0, len(emails))
+	for _, e := range emails {
+		if _, existed := preExistingTraffic[e]; !existed {
+			cleanZeroTraffic = append(cleanZeroTraffic, e)
+		}
+	}
+	if len(cleanZeroTraffic) > 0 {
+		if txErr := runSerializedTx(func(tx *gorm.DB) error {
+			for _, batch := range chunkStrings(cleanZeroTraffic, sqlInChunk) {
+				if e := tx.Where("email IN ? AND up = 0 AND down = 0", batch).Delete(&xray.ClientTraffic{}).Error; e != nil {
+					return e
+				}
+			}
+			return nil
+		}); txErr != nil && err == nil {
+			err = txErr
+		}
+	}
+	withdrawClientTombstones(emails...)
+	return needRestart, err
+}
+
+func applyPortableAccountsTx(tx *gorm.DB, items []ClientCreatePayload, inserted []int) error {
 	if len(inserted) == 0 {
 		return nil
 	}
-	db := database.GetDB()
 	accountIDByName := make(map[string]int)
 	now := time.Now().UnixMilli()
 	for _, idx := range inserted {
@@ -290,9 +461,11 @@ func applyPortableAccounts(items []ClientCreatePayload, inserted []int) error {
 			accID, ok := accountIDByName[key]
 			if !ok {
 				var existing model.ClientAccount
-				err := db.Where("LOWER(name) = ?", key).First(&existing).Error
+				err := tx.Where("LOWER(name) = ?", key).First(&existing).Error
 				if err == nil {
 					accID = existing.Id
+				} else if !errors.Is(err, gorm.ErrRecordNotFound) {
+					return err
 				} else {
 					tr := item.Account.TrafficReset
 					if tr == "" {
@@ -317,11 +490,11 @@ func applyPortableAccounts(items []ClientCreatePayload, inserted []int) error {
 						CreatedAt:       now,
 						UpdatedAt:       now,
 					}
-					if err := db.Create(&acc).Error; err != nil {
+					if err := tx.Create(&acc).Error; err != nil {
 						return err
 					}
 					if !item.Account.Enable {
-						if err := db.Model(&model.ClientAccount{}).Where("id = ?", acc.Id).
+						if err := tx.Model(&model.ClientAccount{}).Where("id = ?", acc.Id).
 							UpdateColumn("enable", false).Error; err != nil {
 							return err
 						}
@@ -335,7 +508,7 @@ func applyPortableAccounts(items []ClientCreatePayload, inserted []int) error {
 		if len(updates) == 0 {
 			continue
 		}
-		if err := db.Model(&model.ClientRecord{}).Where("email = ?", email).Updates(updates).Error; err != nil {
+		if err := tx.Model(&model.ClientRecord{}).Where("email = ?", email).Updates(updates).Error; err != nil {
 			return err
 		}
 	}
@@ -343,17 +516,24 @@ func applyPortableAccounts(items []ClientCreatePayload, inserted []int) error {
 }
 
 // applyPortableTraffics restores counters only for items that inserted a record,
-// in batched serialized transactions rather than one writer round-trip per client.
+// batched at 400 rows per serialized transaction so large imports do not hold one long lock.
 func applyPortableTraffics(inboundSvc *InboundService, items []ClientCreatePayload, inserted []int) error {
-	const batchSize = 400
 	withTraffic := make([]int, 0, len(inserted))
 	for _, i := range inserted {
 		if items[i].Traffic != nil {
 			withTraffic = append(withTraffic, i)
 		}
 	}
+	if len(withTraffic) == 0 {
+		return nil
+	}
+	const batchSize = 400
 	for start := 0; start < len(withTraffic); start += batchSize {
-		batch := withTraffic[start:min(start+batchSize, len(withTraffic))]
+		end := start + batchSize
+		if end > len(withTraffic) {
+			end = len(withTraffic)
+		}
+		batch := withTraffic[start:end]
 		if err := runSerializedTx(func(tx *gorm.DB) error {
 			emails := make([]string, 0, len(batch))
 			for _, i := range batch {

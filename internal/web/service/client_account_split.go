@@ -259,12 +259,18 @@ func (s *AccountService) SplitInboundClient(
 	if landingTag == "" {
 		landingTag = inferLandingTagForInboundTag(ib.Tag)
 	}
-	if landingTag != "" {
-		prevTargetLanding := ""
-		if targetExists {
-			prevTargetLanding = existingTarget.LandingTag
+	targetAccountMarker := ""
+	if accountID != nil {
+		targetAccountMarker = fmt.Sprintf("account/%d", *accountID)
+	}
+	if targetExists {
+		if landingTag != "" {
+			if err := validateLandingTagTransition(db, req.TargetEmail, existingTarget.LandingTag, landingTag); err != nil {
+				return nil, err
+			}
 		}
-		if err := validateLandingTagTransition(db, req.TargetEmail, prevTargetLanding, landingTag); err != nil {
+	} else {
+		if err := validateClientAttributionRestore(db, req.TargetEmail, nil, targetAccountMarker, landingTag); err != nil {
 			return nil, err
 		}
 	}
@@ -377,10 +383,8 @@ func (s *AccountService) SplitInboundClient(
 				return err
 			}
 		} else {
-			if landingTag != "" {
-				if err := validateLandingTagTransition(tx, req.TargetEmail, "", landingTag); err != nil {
-					return err
-				}
+			if err := validateClientAttributionRestore(tx, req.TargetEmail, nil, targetAccountMarker, landingTag); err != nil {
+				return err
 			}
 			rec := targetClient.ToRecord()
 			rec.AccountID = accountID

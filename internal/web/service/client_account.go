@@ -160,6 +160,83 @@ func validateLandingTagTransition(db *gorm.DB, email, prevTag, nextTag string) e
 	return nil
 }
 
+func portableAccountName(acc *ClientAccountPortable) string {
+	if acc == nil {
+		return ""
+	}
+	return strings.TrimSpace(acc.Name)
+}
+
+// validateClientAttributionRestore blocks restoring or attributing an email with residual
+// traffic history when the operation would assign or alter its account or concrete landing.
+func validateClientAttributionRestore(db *gorm.DB, email string, existing *model.ClientRecord, nextAccountName, nextLandingTag string) error {
+	email = strings.TrimSpace(email)
+	nextAccountName = strings.TrimSpace(nextAccountName)
+	nextLandingTag = strings.TrimSpace(nextLandingTag)
+	if email == "" {
+		return nil
+	}
+	if existing == nil {
+		if nextAccountName == "" && landingTagBucketKey(nextLandingTag) == "" {
+			return nil
+		}
+		hasHist, err := clientHasTrafficHistory(db, email)
+		if err != nil {
+			return err
+		}
+		if hasHist {
+			return fmt.Errorf("%w: %s (cannot restore email with historical traffic into account or landing attribution)", ErrLandingTagReassignmentWithHistory, email)
+		}
+		return nil
+	}
+	if nextLandingTag != "" {
+		if err := validateLandingTagTransition(db, email, existing.LandingTag, nextLandingTag); err != nil {
+			return err
+		}
+	}
+	if nextAccountName != "" {
+		sameAccount := false
+		if existing.AccountID != nil {
+			var acc model.ClientAccount
+			if err := db.Select("id", "name").First(&acc, *existing.AccountID).Error; err == nil {
+				sameAccount = strings.EqualFold(strings.TrimSpace(acc.Name), nextAccountName)
+			} else if !errors.Is(err, gorm.ErrRecordNotFound) {
+				return err
+			}
+		}
+		if !sameAccount {
+			hasHist, err := clientHasTrafficHistory(db, email)
+			if err != nil {
+				return err
+			}
+			if hasHist {
+				return fmt.Errorf("%w: %s (cannot reassign client with existing traffic history to another account)", ErrLandingTagReassignmentWithHistory, email)
+			}
+		}
+	}
+	return nil
+}
+
+// validateClientRenameTargetHistory rejects renaming an attributed client onto an email
+// that still has residual traffic history, preventing retroactive landing/account attribution.
+func validateClientRenameTargetHistory(db *gorm.DB, src *model.ClientRecord, newEmail string) error {
+	newEmail = strings.TrimSpace(newEmail)
+	if src == nil || newEmail == "" || src.Email == newEmail {
+		return nil
+	}
+	if src.AccountID == nil && landingTagBucketKey(src.LandingTag) == "" {
+		return nil
+	}
+	hasHist, err := clientHasTrafficHistory(db, newEmail)
+	if err != nil {
+		return err
+	}
+	if hasHist {
+		return fmt.Errorf("%w: %s (cannot rename attributed client onto email with existing traffic history)", ErrLandingTagReassignmentWithHistory, newEmail)
+	}
+	return nil
+}
+
 // AccountService manages logical user accounts and their shared lifecycle rules.
 type AccountService struct{}
 

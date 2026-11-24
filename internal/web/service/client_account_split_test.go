@@ -748,4 +748,16 @@ func TestSplitInboundClientRejectsReusingDeletedEmailWithTrafficHistory(t *testi
 	if !errors.Is(splitErr, ErrLandingTagReassignmentWithHistory) {
 		t.Fatalf("SplitInboundClient(deleted target with pending delta) err = %v, want ErrLandingTagReassignmentWithHistory", splitErr)
 	}
+
+	// Also verify splitting onto a deleted target with residual history into an account
+	// with empty LandingTag (legacy attribution) is rejected.
+	if _, err := accSvc.SplitInboundClient(inboundSvc, xraySvc, ClientAccountSplitRequest{
+		InboundId:   ibExitB.Id,
+		SourceEmail: "alice",
+		TargetEmail: "alice__exit-b",
+		AccountId:   &acc.Id,
+		LandingTag:  "",
+	}); !errors.Is(err, ErrLandingTagReassignmentWithHistory) {
+		t.Fatalf("SplitInboundClient(deleted target with hourly history and empty LandingTag) err = %v, want ErrLandingTagReassignmentWithHistory", err)
+	}
 }
