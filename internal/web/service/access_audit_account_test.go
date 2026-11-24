@@ -69,6 +69,9 @@ func TestAccessAuditTrustedClientsReconcile(t *testing.T) {
 	if err := db.Delete(&ambiguous).Error; err != nil {
 		t.Fatal(err)
 	}
+	if err := db.Where("email = ?", "AMBIGUOUS").Delete(&model.ClientRecord{}).Error; err != nil {
+		t.Fatal(err)
+	}
 	newAmbiguous := seedAuditLogicalAccount(t, "ambiguous", nil)
 	assertTrust(recreated.Id, false)
 	assertTrust(newAmbiguous.Id, false)
@@ -89,6 +92,7 @@ func TestAccessAuditTrustedClientsReconcile(t *testing.T) {
 	}
 	assertTrust(missing.Id, false)
 	assertTrust(recreated.Id, false)
+	assertTrust(newAmbiguous.Id, false)
 	cfg.TrustedClients = append(cfg.TrustedClients, "renamed")
 	if err := svc.SaveConfig(cfg, false); err != nil {
 		t.Fatal(err)
