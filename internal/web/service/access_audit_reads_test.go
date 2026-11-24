@@ -173,13 +173,17 @@ func TestGetAlertsGlobalLimitRanksMergedGroups(t *testing.T) {
 	db := database.GetDB()
 	alice := seedAuditLogicalAccount(t, "alice", map[string]string{"alice__exit-a": "a"})
 	seedAuditLogicalAccount(t, "bob", map[string]string{"bob__exit-a": "a", "bob__exit-b": "b"})
+	dave := seedAuditLogicalAccount(t, "dave", map[string]string{"dave__exit-a": "a"})
 	rows := []model.AccessAuditAlert{
-		// alice: an acked account/<id> row shadows the unacked raw child row.
+		// alice: an acked account/<id> row with an already-acked duplicate raw child stays acked.
 		{CreatedAt: 900, Date: "2026-11-19", Email: formatAuditAccountKey(alice.Id), AlertType: AuditAlertSensitiveDomain, Severity: AuditRiskHigh, RuleName: "r", Target: "a.example", HitCount: 1, Acked: true},
-		{CreatedAt: 900, Date: "2026-11-19", Email: "alice__exit-a", AlertType: AuditAlertSensitiveDomain, Severity: AuditRiskHigh, RuleName: "r", Target: "a.example", HitCount: 1},
+		{CreatedAt: 900, Date: "2026-11-19", Email: "alice__exit-a", AlertType: AuditAlertSensitiveDomain, Severity: AuditRiskHigh, RuleName: "r", Target: "a.example", HitCount: 1, Acked: true},
 		// bob: an acked sibling raises the unacked group to high severity.
 		{CreatedAt: 10, Date: "2026-11-18", Email: "bob__exit-a", AlertType: AuditAlertSensitiveDomain, Severity: AuditRiskWarn, RuleName: "r", Target: "b.example", HitCount: 1},
 		{CreatedAt: 10, Date: "2026-11-18", Email: "bob__exit-b", AlertType: AuditAlertSensitiveDomain, Severity: AuditRiskHigh, RuleName: "r", Target: "b.example", HitCount: 1, Acked: true},
+		// dave: an unacked pre-binding child row reopens the acked canonical row and surfaces in onlyUnacked.
+		{CreatedAt: 20, Date: "2026-11-18", Email: formatAuditAccountKey(dave.Id), AlertType: AuditAlertSensitiveDomain, Severity: AuditRiskHigh, RuleName: "r", Target: "d.example", HitCount: 2, Acked: true},
+		{CreatedAt: 15, Date: "2026-11-18", Email: "dave__exit-a", AlertType: AuditAlertSensitiveDomain, Severity: AuditRiskWarn, RuleName: "r", Target: "d.example", HitCount: 1, Acked: false},
 		{CreatedAt: 500, Date: "2026-11-19", Email: "carol", AlertType: AuditAlertSensitiveDomain, Severity: AuditRiskWarn, RuleName: "r", Target: "c.example", HitCount: 1},
 	}
 	if err := db.Create(&rows).Error; err != nil {
@@ -192,10 +196,11 @@ func TestGetAlertsGlobalLimitRanksMergedGroups(t *testing.T) {
 		limit       int
 		want        []string
 	}{
-		{name: "limit 1", limit: 1, want: []string{"b.example"}},
-		{name: "limit 2", limit: 2, want: []string{"b.example", "c.example"}},
-		{name: "all", limit: 10, want: []string{"b.example", "c.example", "a.example"}},
-		{name: "only unacked", onlyUnacked: true, limit: 10, want: []string{"b.example", "c.example"}},
+		{name: "limit 1", limit: 1, want: []string{"d.example"}},
+		{name: "limit 2", limit: 2, want: []string{"d.example", "b.example"}},
+		{name: "limit 3", limit: 3, want: []string{"d.example", "b.example", "c.example"}},
+		{name: "all", limit: 10, want: []string{"d.example", "b.example", "c.example", "a.example"}},
+		{name: "only unacked", onlyUnacked: true, limit: 10, want: []string{"d.example", "b.example", "c.example"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			alerts, err := svc.GetAlerts("", "", tc.onlyUnacked, tc.limit)
@@ -210,7 +215,10 @@ func TestGetAlertsGlobalLimitRanksMergedGroups(t *testing.T) {
 				t.Fatalf("targets = %v, want %v", got, tc.want)
 			}
 			if alerts[0].Severity != AuditRiskHigh || alerts[0].HitCount != 2 || alerts[0].Acked {
-				t.Fatalf("bob group = %+v, want unacked high severity with 2 hits", alerts[0])
+				t.Fatalf("dave group = %+v, want unacked high severity with canonical 2 hits", alerts[0])
+			}
+			if len(alerts) > 1 && (alerts[1].Severity != AuditRiskHigh || alerts[1].HitCount != 2 || alerts[1].Acked) {
+				t.Fatalf("bob group = %+v, want unacked high severity with 2 hits", alerts[1])
 			}
 		})
 	}
@@ -243,10 +251,14 @@ func TestGetAlertsReadsOneSnapshotUnderConcurrentAck(t *testing.T) {
 				{CreatedAt: 700, Date: "2026-11-19", Email: "dave", AlertType: AuditAlertSensitiveDomain, Severity: AuditRiskWarn, RuleName: "r", Target: "b.example", HitCount: 1},
 			}
 			if tc.shadowed {
-				alice := seedAuditLogicalAccount(t, "alice", map[string]string{"alice__exit-a": "a"})
+				// Two accounts linked by a shared folded member share one SQL partition whose
+				// aggregate bound (unacked, High, 900) outranks its Go-split groups (s1 acked,
+				// s2 unacked Warn/10), forcing loadMergedAuditAlerts onto a second keyset page.
+				s1 := seedAuditLogicalAccount(t, "alice", map[string]string{"shared-fold": "a"})
+				s2 := seedAuditLogicalAccount(t, "alice-alt", map[string]string{"SHARED-FOLD": "b"})
 				rows = append(rows,
-					model.AccessAuditAlert{CreatedAt: 900, Date: "2026-11-19", Email: formatAuditAccountKey(alice.Id), AlertType: AuditAlertSensitiveDomain, Severity: AuditRiskHigh, RuleName: "r", Target: "s.example", HitCount: 1, Acked: true},
-					model.AccessAuditAlert{CreatedAt: 900, Date: "2026-11-19", Email: "alice__exit-a", AlertType: AuditAlertSensitiveDomain, Severity: AuditRiskHigh, RuleName: "r", Target: "s.example", HitCount: 1},
+					model.AccessAuditAlert{CreatedAt: 900, Date: "2026-11-19", Email: formatAuditAccountKey(s1.Id), AlertType: AuditAlertSensitiveDomain, Severity: AuditRiskHigh, RuleName: "r", Target: "s.example", HitCount: 1, Acked: true},
+					model.AccessAuditAlert{CreatedAt: 10, Date: "2026-11-19", Email: formatAuditAccountKey(s2.Id), AlertType: AuditAlertSensitiveDomain, Severity: AuditRiskWarn, RuleName: "r", Target: "s.example", HitCount: 1},
 				)
 			}
 			if err := db.Create(&rows).Error; err != nil {
@@ -254,9 +266,14 @@ func TestGetAlertsReadsOneSnapshotUnderConcurrentAck(t *testing.T) {
 			}
 			a, b := rows[0], rows[1]
 			mutated := false
+			groupPages := 0
 			err := db.Callback().Query().After("gorm:query").Register("test:concurrent_ack", func(tx *gorm.DB) {
 				sql := tx.Statement.SQL.String()
-				if mutated || !strings.Contains(sql, auditAlertsTable) || !strings.Contains(sql, "GROUP BY") {
+				if !strings.Contains(sql, auditAlertsTable) || !strings.Contains(sql, "GROUP BY") {
+					return
+				}
+				groupPages++
+				if mutated {
 					return
 				}
 				mutated = true
@@ -280,6 +297,9 @@ func TestGetAlertsReadsOneSnapshotUnderConcurrentAck(t *testing.T) {
 			}
 			if !mutated {
 				t.Fatal("the concurrent ack never ran")
+			}
+			if tc.shadowed && groupPages < 2 {
+				t.Fatalf("expected multi-page keyset scan, got %d group query(ies)", groupPages)
 			}
 			before := "a.example acked=false sev=1"
 			after := "b.example acked=false sev=2"

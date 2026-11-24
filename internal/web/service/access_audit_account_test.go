@@ -1304,22 +1304,24 @@ func TestAccessAuditPendingFilterAndLimitAppliedAfterCanonicalMerge(t *testing.T
 	db := database.GetDB()
 	ts := time.Date(2026, 11, 19, 12, 0, 0, 0, auditLocation()).Unix()
 
+	// Case 1: Already-acknowledged duplicate legacy raw row coexisting with an acknowledged
+	// canonical row stays acknowledged without double-counting and does not leak into onlyUnacked.
 	canonAlert := model.AccessAuditAlert{
 		CreatedAt: ts + 20, Date: "2026-11-19", Email: fmt.Sprintf("account/%d", acc.Id),
 		AlertType: AuditAlertSensitiveDomain, Severity: AuditRiskHigh,
 		RuleName: "domain:restricted.example", Target: "sub.restricted.example:443",
 		HitCount: 3, Detail: "Canonical", Acked: true,
 	}
-	rawAlert := model.AccessAuditAlert{
+	ackedRawDup := model.AccessAuditAlert{
 		CreatedAt: ts + 10, Date: "2026-11-19", Email: "alice__exit-b",
 		AlertType: AuditAlertSensitiveDomain, Severity: AuditRiskHigh,
 		RuleName: "domain:restricted.example", Target: "sub.restricted.example:443",
-		HitCount: 1, Detail: "Raw", Acked: false,
+		HitCount: 1, Detail: "Raw", Acked: true,
 	}
 	if err := db.Create(&canonAlert).Error; err != nil {
 		t.Fatal(err)
 	}
-	if err := db.Create(&rawAlert).Error; err != nil {
+	if err := db.Create(&ackedRawDup).Error; err != nil {
 		t.Fatal(err)
 	}
 
@@ -1328,15 +1330,15 @@ func TestAccessAuditPendingFilterAndLimitAppliedAfterCanonicalMerge(t *testing.T
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(full) != 1 || full[0].Id != canonAlert.Id || !full[0].Acked {
-		t.Fatalf("full alerts = %+v, want only canonical acked ID %d", full, canonAlert.Id)
+	if len(full) != 1 || full[0].Id != canonAlert.Id || !full[0].Acked || full[0].HitCount != 3 {
+		t.Fatalf("full alerts = %+v, want only canonical acked ID %d with HitCount=3", full, canonAlert.Id)
 	}
 	pending, err := svc.GetAlerts("2026-11-19", "alice", true, 20)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(pending) != 0 {
-		t.Fatalf("pending alerts leaked unacked raw duplicate: %+v", pending)
+		t.Fatalf("pending alerts leaked acked raw duplicate: %+v", pending)
 	}
 
 	// Verify LIMIT applies after merging and ack filtering (acked rows must not starve pending rows).
@@ -1356,6 +1358,65 @@ func TestAccessAuditPendingFilterAndLimitAppliedAfterCanonicalMerge(t *testing.T
 	}
 	if len(limited) != 2 {
 		t.Fatalf("limited pending alerts len = %d, want 2: %+v", len(limited), limited)
+	}
+
+	// Case 2: A newly bound client's distinct pre-binding unacknowledged alert must NOT be
+	// hidden by the account's previously acknowledged canonical alert.
+	bob := seedAuditLogicalAccount(t, "bob", map[string]string{
+		"bob__exit-a": "to-exit-a",
+	})
+	if err := db.Create(&model.ClientRecord{
+		Email: "bob-prebind", UUID: "bob-prebind-uuid", SubID: "bob-prebind-sub", Enable: true,
+	}).Error; err != nil {
+		t.Fatal(err)
+	}
+	bobCanon := model.AccessAuditAlert{
+		CreatedAt: ts + 20, Date: "2026-11-19", Email: formatAuditAccountKey(bob.Id),
+		AlertType: AuditAlertSensitiveDomain, Severity: AuditRiskHigh,
+		RuleName: "domain:restricted.example", Target: "sub.restricted.example:443",
+		HitCount: 3, Detail: "Bob canonical", Acked: true,
+	}
+	bobPrebind := model.AccessAuditAlert{
+		CreatedAt: ts + 10, Date: "2026-11-19", Email: "bob-prebind",
+		AlertType: AuditAlertSensitiveDomain, Severity: AuditRiskHigh,
+		RuleName: "domain:restricted.example", Target: "sub.restricted.example:443",
+		HitCount: 1, Detail: "Bob pre-binding", Acked: false,
+	}
+	if err := db.Create(&bobCanon).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Create(&bobPrebind).Error; err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := (&AccountService{}).BindClients(nil, nil, bob.Id, ClientAccountBindRequest{
+		Emails: []string{"bob-prebind"},
+	}); err != nil {
+		t.Fatalf("BindClients(bob-prebind): %v", err)
+	}
+
+	bobFull, err := svc.GetAlerts("2026-11-19", "bob", false, 20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(bobFull) != 1 || bobFull[0].Id != bobCanon.Id || bobFull[0].Acked {
+		t.Fatalf("bob full alerts after binding = %+v, want 1 unacked canonical alert ID %d", bobFull, bobCanon.Id)
+	}
+	bobPending, err := svc.GetAlerts("2026-11-19", "bob", true, 20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(bobPending) != 1 || bobPending[0].Id != bobCanon.Id || bobPending[0].Acked {
+		t.Fatalf("bob pending alerts after binding = %+v, want 1 unacked canonical alert ID %d", bobPending, bobCanon.Id)
+	}
+	if err := svc.AckAlert(bobPending[0].Id); err != nil {
+		t.Fatalf("AckAlert(bob): %v", err)
+	}
+	bobPendingAfterAck, err := svc.GetAlerts("2026-11-19", "bob", true, 20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(bobPendingAfterAck) != 0 {
+		t.Fatalf("bob pending alerts after ack = %+v, want 0", bobPendingAfterAck)
 	}
 }
 
@@ -1826,4 +1887,300 @@ func TestAccessAuditAckAlertRejectsTargetRemovedAfterFirstRead(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestAccessAuditBindingNewChildPreservesPreBindingUnackedAlert(t *testing.T) {
+	const date = "2026-11-19"
+
+	setupSensitiveScenario := func(t *testing.T) (*AccessAuditService, model.ClientAccount, uint, uint) {
+		t.Helper()
+		initAuditTestDB(t)
+		db := database.GetDB()
+		svc := &AccessAuditService{}
+		cfg := svc.GetConfig()
+		cfg.SensitiveDomains = []string{"restricted.example"}
+		if err := svc.SaveConfig(cfg, false); err != nil {
+			t.Fatal(err)
+		}
+
+		acc := seedAuditLogicalAccount(t, "alice", map[string]string{
+			"alice__exit-a": "to-exit-a",
+		})
+		if err := db.Create(&model.ClientRecord{
+			Email: "child-b", UUID: "child-b-uuid", SubID: "child-b-sub", Enable: true,
+		}).Error; err != nil {
+			t.Fatal(err)
+		}
+
+		// Account A hits sensitive target and admin acknowledges its canonical alert.
+		ingestAuditLines(t, svc, "2026/11/19 10:00:01.000000 from tcp:198.51.100.1:50001 accepted tcp:sub.restricted.example:443 [in-1 >> to-exit-a] email: alice__exit-a\n")
+		aAlerts, err := svc.GetAlerts(date, "alice", false, 20)
+		if err != nil || len(aAlerts) != 1 || aAlerts[0].Acked {
+			t.Fatalf("alice initial alerts = %+v (%v), want 1 unacked canonical alert", aAlerts, err)
+		}
+		canonID := aAlerts[0].Id
+		if err := svc.AckAlert(canonID); err != nil {
+			t.Fatalf("AckAlert(canonID=%d): %v", canonID, err)
+		}
+
+		// Unbound client B independently hits the same sensitive target and stays unacknowledged.
+		ingestAuditLines(t, svc, "2026/11/19 10:01:00.000000 from tcp:203.0.113.2:50002 accepted tcp:sub.restricted.example:443 [in-1 >> direct] email: child-b\n")
+		bAlerts, err := svc.GetAlerts(date, "child-b", true, 20)
+		if err != nil || len(bAlerts) != 1 || bAlerts[0].Acked {
+			t.Fatalf("child-b pre-binding alerts = %+v (%v), want 1 unacked raw alert", bAlerts, err)
+		}
+		rawID := bAlerts[0].Id
+		return svc, acc, canonID, rawID
+	}
+
+	t.Run("sensitive target pre-binding unacked alert survives binding, reopenOnGrowth=false refresh, and ack", func(t *testing.T) {
+		svc, acc, canonID, rawID := setupSensitiveScenario(t)
+		db := database.GetDB()
+		wantIdentity := formatAuditAccountKey(acc.Id)
+
+		// Before binding: all alerts, onlyUnacked, and routine refresh keep A acked and B unacked.
+		allBefore, err := svc.GetAlerts(date, "", false, 20)
+		if err != nil || len(allBefore) != 2 {
+			t.Fatalf("all alerts before binding = %+v (%v), want 2", allBefore, err)
+		}
+		unackedBefore, err := svc.GetAlerts(date, "", true, 20)
+		if err != nil || len(unackedBefore) != 1 || unackedBefore[0].Id != rawID || unackedBefore[0].Acked {
+			t.Fatalf("onlyUnacked before binding = %+v (%v), want only child-b ID %d", unackedBefore, err, rawID)
+		}
+		ingestAuditLines(t, svc, ""+
+			"2026/11/19 10:02:00.000000 from tcp:198.51.100.1:50003 accepted tcp:github.com:443 [in-1 >> to-exit-a] email: alice__exit-a\n"+
+			"2026/11/19 10:02:01.000000 from tcp:203.0.113.2:50004 accepted tcp:github.com:443 [in-1 >> direct] email: child-b\n")
+		aAfterPreRefresh, err := svc.GetAlerts(date, "alice", false, 20)
+		if err != nil || len(aAfterPreRefresh) != 1 || !aAfterPreRefresh[0].Acked {
+			t.Fatalf("alice after pre-binding refresh = %+v (%v), want 1 acked", aAfterPreRefresh, err)
+		}
+		bAfterPreRefresh, err := svc.GetAlerts(date, "child-b", true, 20)
+		if err != nil || len(bAfterPreRefresh) != 1 || bAfterPreRefresh[0].Id != rawID || bAfterPreRefresh[0].Acked {
+			t.Fatalf("child-b after pre-binding refresh = %+v (%v), want 1 unacked ID %d", bAfterPreRefresh, err, rawID)
+		}
+
+		// Bind B to A.
+		if _, _, err := (&AccountService{}).BindClients(nil, nil, acc.Id, ClientAccountBindRequest{
+			Emails: []string{"child-b"},
+		}); err != nil {
+			t.Fatalf("BindClients(child-b): %v", err)
+		}
+
+		// Immediately after binding (before refresh): read paths must expose the unacked state.
+		allAfterBind, err := svc.GetAlerts(date, "alice", false, 20)
+		if err != nil || len(allAfterBind) != 1 || allAfterBind[0].Id != canonID || allAfterBind[0].Identity != wantIdentity || allAfterBind[0].Acked {
+			t.Fatalf("alice all alerts after binding = %+v (%v), want 1 unacked canonical alert ID %d", allAfterBind, err, canonID)
+		}
+		unackedAfterBind, err := svc.GetAlerts(date, "alice", true, 20)
+		if err != nil || len(unackedAfterBind) != 1 || unackedAfterBind[0].Id != canonID || unackedAfterBind[0].Acked {
+			t.Fatalf("alice onlyUnacked after binding = %+v (%v), want 1 unacked alert ID %d", unackedAfterBind, err, canonID)
+		}
+		globalUnackedAfterBind, err := svc.GetAlerts(date, "", true, 20)
+		if err != nil || len(globalUnackedAfterBind) != 1 || globalUnackedAfterBind[0].Id != canonID || globalUnackedAfterBind[0].Acked {
+			t.Fatalf("global onlyUnacked after binding = %+v (%v), want 1 unacked alert ID %d", globalUnackedAfterBind, err, canonID)
+		}
+		summaryAfterBind, err := svc.GetSummary(date, 1, AuditAllSources)
+		if err != nil || summaryAfterBind.UnackedAlerts != 1 {
+			t.Fatalf("summary after binding = %+v (%v), want UnackedAlerts=1", summaryAfterBind, err)
+		}
+		detailAfterBind, err := svc.GetClientDetail("alice", date, 1, true, AuditAllSources)
+		if err != nil || len(detailAfterBind.Alerts) != 1 || detailAfterBind.Alerts[0].Acked {
+			t.Fatalf("detail after binding = %+v (%v), want 1 unacked alert", detailAfterBind.Alerts, err)
+		}
+
+		// Routine refresh after binding (sensitive target uses reopenOnGrowth=false):
+		// B's unacknowledged pre-binding event must survive consolidation and remain unacked.
+		ingestAuditLines(t, svc, "2026/11/19 10:05:00.000000 from tcp:198.51.100.1:50005 accepted tcp:github.com:443 [in-1 >> to-exit-a] email: alice__exit-a\n")
+		var persisted []model.AccessAuditAlert
+		if err := db.Order("id ASC").Find(&persisted).Error; err != nil {
+			t.Fatal(err)
+		}
+		if len(persisted) != 1 || persisted[0].Id != canonID || persisted[0].Email != wantIdentity || persisted[0].HitCount != 2 || persisted[0].Acked {
+			t.Fatalf("persisted rows after post-binding refresh = %+v, want 1 unacked canonical row ID %d with HitCount=2", persisted, canonID)
+		}
+		unackedAfterRefresh, err := svc.GetAlerts(date, "alice", true, 20)
+		if err != nil || len(unackedAfterRefresh) != 1 || unackedAfterRefresh[0].Id != canonID || unackedAfterRefresh[0].HitCount != 2 || unackedAfterRefresh[0].Acked {
+			t.Fatalf("onlyUnacked after post-binding refresh = %+v (%v), want 1 unacked ID %d HitCount=2", unackedAfterRefresh, err, canonID)
+		}
+
+		// Ack the displayed alert and refresh again: stays acknowledged with no reappearance under a new ID.
+		if err := svc.AckAlert(unackedAfterRefresh[0].Id); err != nil {
+			t.Fatalf("AckAlert after refresh: %v", err)
+		}
+		ingestAuditLines(t, svc, "2026/11/19 10:06:00.000000 from tcp:203.0.113.2:50006 accepted tcp:github.com:443 [in-1 >> direct] email: child-b\n")
+		unackedFinal, err := svc.GetAlerts(date, "", true, 20)
+		if err != nil || len(unackedFinal) != 0 {
+			t.Fatalf("onlyUnacked after ack+refresh = %+v (%v), want 0", unackedFinal, err)
+		}
+		allFinal, err := svc.GetAlerts(date, "alice", false, 20)
+		if err != nil || len(allFinal) != 1 || allFinal[0].Id != canonID || !allFinal[0].Acked || allFinal[0].HitCount != 2 {
+			t.Fatalf("all alerts after ack+refresh = %+v (%v), want 1 acked ID %d HitCount=2", allFinal, err, canonID)
+		}
+	})
+
+	t.Run("ack immediately after binding acknowledges both A and B rows and refresh does not reopen", func(t *testing.T) {
+		svc, acc, canonID, rawID := setupSensitiveScenario(t)
+		db := database.GetDB()
+		if _, _, err := (&AccountService{}).BindClients(nil, nil, acc.Id, ClientAccountBindRequest{
+			Emails: []string{"child-b"},
+		}); err != nil {
+			t.Fatalf("BindClients(child-b): %v", err)
+		}
+
+		pending, err := svc.GetAlerts(date, "alice", true, 20)
+		if err != nil || len(pending) != 1 || pending[0].Id != canonID || pending[0].Acked {
+			t.Fatalf("pending immediately after binding = %+v (%v), want 1 unacked ID %d", pending, err, canonID)
+		}
+		if err := svc.AckAlert(pending[0].Id); err != nil {
+			t.Fatalf("AckAlert immediately after binding: %v", err)
+		}
+
+		// Both persisted rows (canonical A and pre-binding raw B) must be acknowledged.
+		var rows []model.AccessAuditAlert
+		if err := db.Where("id IN ?", []uint{canonID, rawID}).Order("id ASC").Find(&rows).Error; err != nil {
+			t.Fatal(err)
+		}
+		if len(rows) != 2 || !rows[0].Acked || !rows[1].Acked {
+			t.Fatalf("persisted rows after immediate AckAlert = %+v, want both %d and %d acked", rows, canonID, rawID)
+		}
+		if got, err := svc.GetAlerts(date, "", true, 20); err != nil || len(got) != 0 {
+			t.Fatalf("onlyUnacked after immediate AckAlert = %+v (%v), want 0", got, err)
+		}
+
+		// Subsequent routine refresh must consolidate into the canonical ID and stay acknowledged.
+		ingestAuditLines(t, svc, "2026/11/19 10:07:00.000000 from tcp:198.51.100.1:50007 accepted tcp:github.com:443 [in-1 >> to-exit-a] email: alice__exit-a\n")
+		var afterRefresh []model.AccessAuditAlert
+		if err := db.Order("id ASC").Find(&afterRefresh).Error; err != nil {
+			t.Fatal(err)
+		}
+		if len(afterRefresh) != 1 || afterRefresh[0].Id != canonID || !afterRefresh[0].Acked || afterRefresh[0].HitCount != 2 {
+			t.Fatalf("persisted rows after refresh = %+v, want single acked row ID %d HitCount=2", afterRefresh, canonID)
+		}
+		if got, err := svc.GetAlerts(date, "", true, 20); err != nil || len(got) != 0 {
+			t.Fatalf("onlyUnacked after refresh = %+v (%v), want 0", got, err)
+		}
+	})
+
+	t.Run("already-acknowledged duplicate legacy rows do not reopen on read or refresh", func(t *testing.T) {
+		initAuditTestDB(t)
+		db := database.GetDB()
+		svc := &AccessAuditService{}
+		cfg := svc.GetConfig()
+		cfg.SensitiveDomains = []string{"restricted.example"}
+		if err := svc.SaveConfig(cfg, false); err != nil {
+			t.Fatal(err)
+		}
+		seedAuditLogicalAccount(t, "alice", map[string]string{
+			"alice__exit-a": "to-exit-a",
+			"alice__exit-b": "to-exit-b",
+		})
+		ingestAuditLines(t, svc, ""+
+			"2026/11/19 10:00:01.000000 from tcp:198.51.100.1:50001 accepted tcp:sub.restricted.example:443 [in-1 >> to-exit-a] email: alice__exit-a\n"+
+			"2026/11/19 10:00:02.000000 from tcp:198.51.100.1:50002 accepted tcp:sub.restricted.example:443 [in-1 >> to-exit-b] email: alice__exit-b\n")
+		alerts, err := svc.GetAlerts(date, "alice", false, 20)
+		if err != nil || len(alerts) != 1 {
+			t.Fatalf("initial alerts = %+v (%v), want 1", alerts, err)
+		}
+		canonID := alerts[0].Id
+		if err := svc.AckAlert(canonID); err != nil {
+			t.Fatal(err)
+		}
+
+		// Seed an already-acknowledged duplicate legacy raw row alongside the acked canonical row.
+		if err := db.Create(&model.AccessAuditAlert{
+			CreatedAt: alerts[0].CreatedAt, Date: date, Email: "alice__exit-b",
+			AlertType: AuditAlertSensitiveDomain, Severity: AuditRiskHigh,
+			RuleName: alerts[0].RuleName, Target: alerts[0].Target,
+			HitCount: 1, Detail: "Legacy acked duplicate", Acked: true,
+		}).Error; err != nil {
+			t.Fatal(err)
+		}
+
+		if got, err := svc.GetAlerts(date, "alice", true, 20); err != nil || len(got) != 0 {
+			t.Fatalf("onlyUnacked before refresh = %+v (%v), want 0", got, err)
+		}
+		ingestAuditLines(t, svc, "2026/11/19 10:05:00.000000 from tcp:198.51.100.1:50003 accepted tcp:github.com:443 [in-1 >> to-exit-a] email: alice__exit-a\n")
+		if got, err := svc.GetAlerts(date, "alice", true, 20); err != nil || len(got) != 0 {
+			t.Fatalf("onlyUnacked after routine refresh = %+v (%v), want 0", got, err)
+		}
+		if err := svc.ReevaluateRules(); err != nil {
+			t.Fatalf("ReevaluateRules: %v", err)
+		}
+		allAfter, err := svc.GetAlerts(date, "alice", false, 20)
+		if err != nil || len(allAfter) != 1 || allAfter[0].Id != canonID || !allAfter[0].Acked || allAfter[0].HitCount != 2 {
+			t.Fatalf("alerts after ReevaluateRules = %+v (%v), want 1 acked ID %d HitCount=2", allAfter, err, canonID)
+		}
+	})
+
+	t.Run("account sharing pre-binding unacked alert survives binding and refresh without peak growth", func(t *testing.T) {
+		initAuditTestDB(t)
+		db := database.GetDB()
+		svc := &AccessAuditService{}
+		acc := seedAuditLogicalAccount(t, "alice", map[string]string{
+			"alice__exit-a": "to-exit-a",
+		})
+		if err := db.Create(&model.ClientRecord{
+			Email: "child-b", UUID: "child-b-share-uuid", SubID: "child-b-share-sub", Enable: true,
+		}).Error; err != nil {
+			t.Fatal(err)
+		}
+
+		// A triggers 3 concurrent subnets at 15:00-15:19 -> acked canonical sharing alert (HitCount=3).
+		var bA strings.Builder
+		for _, min := range []int{2, 12} {
+			writeBurst(&bA, "2026/11/19", 15, min, 3, "198.51.100.1", "alice__exit-a")
+			writeBurst(&bA, "2026/11/19", 15, min, 3, "203.0.113.2", "alice__exit-a")
+			writeBurst(&bA, "2026/11/19", 15, min, 3, "192.0.2.3", "alice__exit-a")
+		}
+		ingestAuditLines(t, svc, bA.String())
+		aShare, err := svc.GetAlerts(date, "alice", false, 20)
+		if err != nil || len(aShare) != 1 || aShare[0].HitCount != 3 {
+			t.Fatalf("alice initial sharing alerts = %+v (%v), want 1 alert with HitCount=3", aShare, err)
+		}
+		canonID := aShare[0].Id
+		if err := svc.AckAlert(canonID); err != nil {
+			t.Fatal(err)
+		}
+
+		// Unbound B independently triggers 3 concurrent subnets at 16:00-16:19 (same peak=3, non-overlapping hour).
+		var bB strings.Builder
+		for _, min := range []int{2, 12} {
+			writeBurst(&bB, "2026/11/19", 16, min, 3, "198.51.100.11", "child-b")
+			writeBurst(&bB, "2026/11/19", 16, min, 3, "203.0.113.12", "child-b")
+			writeBurst(&bB, "2026/11/19", 16, min, 3, "192.0.2.13", "child-b")
+		}
+		ingestAuditLines(t, svc, bB.String())
+
+		// Also verify legacy "same-hour subnets" pre-binding unacked target cannot be hidden on read.
+		if _, _, err := (&AccountService{}).BindClients(nil, nil, acc.Id, ClientAccountBindRequest{
+			Emails: []string{"child-b"},
+		}); err != nil {
+			t.Fatalf("BindClients(child-b): %v", err)
+		}
+
+		// Switch B's raw row target to legacy "same-hour subnets" briefly to verify read merge handles both targets.
+		if err := db.Model(&model.AccessAuditAlert{}).
+			Where("email = ? AND target = ?", "child-b", auditTargetConcurrentSubnets).
+			Update("target", auditTargetLegacyConcurrentSubnets).Error; err != nil {
+			t.Fatal(err)
+		}
+		unackedLegacyTarget, err := svc.GetAlerts(date, "alice", true, 20)
+		if err != nil || len(unackedLegacyTarget) != 1 || unackedLegacyTarget[0].Id != canonID || unackedLegacyTarget[0].Target != auditTargetConcurrentSubnets || unackedLegacyTarget[0].Acked {
+			t.Fatalf("onlyUnacked with legacy same-hour child = %+v (%v), want 1 unacked concurrent-subnets ID %d", unackedLegacyTarget, err, canonID)
+		}
+
+		// Refresh: peak stays 3 (not > maxPrevHits), yet B's unacked alert must survive consolidation.
+		ingestAuditLines(t, svc, "2026/11/19 17:00:00.000000 from tcp:198.51.100.1:50008 accepted tcp:github.com:443 [in-1 >> to-exit-a] email: alice__exit-a\n")
+		unackedAfterRefresh, err := svc.GetAlerts(date, "alice", true, 20)
+		if err != nil || len(unackedAfterRefresh) != 1 || unackedAfterRefresh[0].Id != canonID || unackedAfterRefresh[0].HitCount != 3 || unackedAfterRefresh[0].Acked {
+			t.Fatalf("sharing onlyUnacked after refresh = %+v (%v), want 1 unacked ID %d HitCount=3", unackedAfterRefresh, err, canonID)
+		}
+		if err := svc.AckAlert(canonID); err != nil {
+			t.Fatal(err)
+		}
+		ingestAuditLines(t, svc, "2026/11/19 17:01:00.000000 from tcp:203.0.113.12:50009 accepted tcp:github.com:443 [in-1 >> direct] email: child-b\n")
+		if got, err := svc.GetAlerts(date, "alice", true, 20); err != nil || len(got) != 0 {
+			t.Fatalf("sharing onlyUnacked after ack+refresh = %+v (%v), want 0", got, err)
+		}
+	})
 }

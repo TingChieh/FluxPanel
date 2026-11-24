@@ -435,48 +435,75 @@ func dedupeCanonicalAuditAlertsWithKeys(alerts []model.AccessAuditAlert, idMap *
 	}
 
 	byKey := make(map[canonicalAlertGroupKey]int, len(tagged))
-	isCanonOut := make([]bool, 0, len(tagged))
+	outRank := make([]int, 0, len(tagged))
 	out := make([]dedupedAuditAlert, 0, len(tagged))
 	for _, item := range tagged {
 		a := item.alert
+		groupTarget := a.Target
+		legacyConcurrent := false
 		if a.AlertType == AuditAlertAccountSharing && a.RuleName == auditRuleConcurrentSubnets && a.Target == auditTargetLegacyConcurrentSubnets {
 			if _, dup := hasCurrentConcurrent[canonicalDateKey{date: a.Date, identity: item.identity}]; dup {
-				continue
+				legacyConcurrent = true
+				groupTarget = auditTargetConcurrentSubnets
 			}
+		}
+		// Rank determines which persisted row represents the group's metadata/counts:
+		// canonical account/<id> > raw email, then current target > legacy concurrent target.
+		rank := 0
+		if item.canonical {
+			rank += 2
+		}
+		if !legacyConcurrent {
+			rank++
 		}
 		k := canonicalAlertGroupKey{
 			date:      a.Date,
 			identity:  item.identity,
 			alertType: a.AlertType,
 			ruleName:  a.RuleName,
-			target:    a.Target,
+			target:    groupTarget,
 		}
 		if idx, dup := byKey[k]; dup {
-			// An authoritative "account/<id>" row already sums all children; ignore coexisting raw rows.
-			if isCanonOut[idx] && !item.canonical {
-				continue
-			}
-			if !isCanonOut[idx] && item.canonical {
-				out[idx] = dedupedAuditAlert{alert: a, identity: item.identity}
-				isCanonOut[idx] = true
-				continue
-			}
 			cur := &out[idx].alert
-			if a.Severity > cur.Severity {
-				cur.Severity = a.Severity
+			switch {
+			case outRank[idx] > rank:
+				// Keep the higher-precedence row's identity/counts without double-counting,
+				// but never let a canonical ack hide an unacknowledged child row (for example,
+				// a newly bound client's pre-binding alert).
+				cur.Target = groupTarget
+				if a.Severity > cur.Severity {
+					cur.Severity = a.Severity
+				}
+				cur.CreatedAt = max(cur.CreatedAt, a.CreatedAt)
+				cur.Acked = cur.Acked && a.Acked
+			case outRank[idx] < rank:
+				merged := a
+				merged.Target = groupTarget
+				if cur.Severity > merged.Severity {
+					merged.Severity = cur.Severity
+				}
+				merged.CreatedAt = max(merged.CreatedAt, cur.CreatedAt)
+				merged.Acked = merged.Acked && cur.Acked
+				out[idx] = dedupedAuditAlert{alert: merged, identity: item.identity}
+				outRank[idx] = rank
+			default:
+				cur.Target = groupTarget
+				if a.Severity > cur.Severity {
+					cur.Severity = a.Severity
+				}
+				if a.AlertType == AuditAlertAccountSharing {
+					cur.HitCount = max(cur.HitCount, a.HitCount)
+				} else {
+					cur.HitCount += a.HitCount
+				}
+				cur.CreatedAt = max(cur.CreatedAt, a.CreatedAt)
+				cur.Acked = cur.Acked && a.Acked
 			}
-			if a.AlertType == AuditAlertAccountSharing {
-				cur.HitCount = max(cur.HitCount, a.HitCount)
-			} else {
-				cur.HitCount += a.HitCount
-			}
-			cur.CreatedAt = max(cur.CreatedAt, a.CreatedAt)
-			cur.Acked = cur.Acked && a.Acked
 			continue
 		}
 		byKey[k] = len(out)
 		out = append(out, dedupedAuditAlert{alert: a, identity: item.identity})
-		isCanonOut = append(isCanonOut, item.canonical)
+		outRank = append(outRank, rank)
 	}
 	sortDedupedAuditAlerts(out)
 	return out

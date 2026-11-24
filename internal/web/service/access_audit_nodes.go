@@ -312,6 +312,7 @@ func upsertCanonicalAuditAlert(tx *gorm.DB, idMap *auditIdentityMap, key auditId
 		for _, r := range legacyRows {
 			deleteIDs = append(deleteIDs, r.Id)
 			maxPrevHits = max(maxPrevHits, r.HitCount)
+			allAcked = allAcked && r.Acked
 		}
 		if len(deleteIDs) > 0 {
 			if err := tx.Where("id IN ?", deleteIDs).Delete(&model.AccessAuditAlert{}).Error; err != nil {
