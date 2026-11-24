@@ -2749,10 +2749,71 @@ export const sections: readonly Section[] = [
       },
       {
         method: 'GET',
-        path: '/panel/api/audit/client/:email',
+        path: '/panel/api/audit/client/*email',
         summary: 'Return categorized root domains, source IPs, and alerts for one client.',
         params: [
-          { name: 'email', in: 'path', type: 'string', desc: 'Client email identifier.' },
+          {
+            name: 'email',
+            in: 'path',
+            type: 'string',
+            desc: 'Stable audit identity (account/<id> or raw/<email>), logical account name, or raw client email.',
+          },
+          {
+            name: 'identity',
+            in: 'query',
+            type: 'string',
+            optional: true,
+            desc: 'Optional stable audit identity (account/<id> or raw/<email>); overrides the path parameter.',
+          },
+          {
+            name: 'date',
+            in: 'query',
+            type: 'string',
+            desc: 'End date in YYYY-MM-DD, in the panel time zone (defaults to today there).',
+          },
+          {
+            name: 'days',
+            in: 'query',
+            type: 'number',
+            desc: 'Window length in days (1-90, default 1).',
+          },
+          {
+            name: 'hideNoise',
+            in: 'query',
+            type: 'boolean',
+            desc: 'Hide system telemetry/CDN noise domains (default true).',
+          },
+          {
+            name: 'nodeId',
+            in: 'query',
+            type: 'number',
+            desc: 'Only rows from one source: 0 for this panel, a node id for that node (default: every source).',
+          },
+        ],
+        responseSchema: 'AuditClientDetailResponse',
+      },
+      {
+        method: 'GET',
+        path: '/panel/api/audit/client',
+        summary:
+          'Return categorized root domains, source IPs, and alerts for one client via query parameters.',
+        description:
+          'Query-parameter alias for /panel/api/audit/client/{email}. Recommended when querying stable identities with slashes (account/<id>, raw/<email>) or legacy dot-segment names.',
+        params: [
+          {
+            name: 'identity',
+            in: 'query',
+            type: 'string',
+            optional: true,
+            desc: 'Stable audit identity (account/<id> or raw/<email>); takes precedence over email.',
+          },
+          {
+            name: 'email',
+            in: 'query',
+            type: 'string',
+            optional: true,
+            desc: 'Client email, logical account name, or stable audit identity (account/<id> or raw/<email>).',
+          },
           {
             name: 'date',
             in: 'query',
@@ -2791,7 +2852,19 @@ export const sections: readonly Section[] = [
             type: 'string',
             desc: 'Optional date filter in YYYY-MM-DD.',
           },
-          { name: 'email', in: 'query', type: 'string', desc: 'Optional client email filter.' },
+          {
+            name: 'identity',
+            in: 'query',
+            type: 'string',
+            optional: true,
+            desc: 'Optional stable audit identity filter (account/<id> or raw/<email>); takes precedence over email.',
+          },
+          {
+            name: 'email',
+            in: 'query',
+            type: 'string',
+            desc: 'Optional client email, logical account name, or stable identity (account/<id> or raw/<email>) filter.',
+          },
           {
             name: 'onlyUnacked',
             in: 'query',

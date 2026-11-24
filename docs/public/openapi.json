@@ -55,6 +55,10 @@
           "id": {
             "type": "integer"
           },
+          "identity": {
+            "example": "account/1",
+            "type": "string"
+          },
           "ruleName": {
             "type": "string"
           },
@@ -796,6 +800,10 @@
             "example": true,
             "type": "boolean"
           },
+          "identity": {
+            "example": "account/1",
+            "type": "string"
+          },
           "maxConcurrentSubnets": {
             "example": 1,
             "type": "integer"
@@ -839,6 +847,7 @@
           "domains",
           "email",
           "hideNoise",
+          "identity",
           "maxConcurrentSubnets",
           "noiseHits",
           "sourceIps",
@@ -928,6 +937,10 @@
             "format": "int64",
             "type": "integer"
           },
+          "identity": {
+            "example": "account/1",
+            "type": "string"
+          },
           "lastSeen": {
             "example": 1763540000,
             "format": "int64",
@@ -985,6 +998,7 @@
           "dailySharingAlert",
           "email",
           "highRiskHits",
+          "identity",
           "lastSeen",
           "maxConcurrentSubnets",
           "nodeIds",
@@ -17777,6 +17791,7 @@
                         "dailySharingAlert": false,
                         "email": "alice",
                         "highRiskHits": 0,
+                        "identity": "account/1",
                         "lastSeen": 1763540000,
                         "maxConcurrentSubnets": 1,
                         "nodeIds": [
@@ -17831,7 +17846,16 @@
             "name": "email",
             "in": "path",
             "required": true,
-            "description": "Client email identifier.",
+            "description": "Stable audit identity (account/<id> or raw/<email>), logical account name, or raw client email.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "identity",
+            "in": "query",
+            "required": false,
+            "description": "Optional stable audit identity (account/<id> or raw/<email>); overrides the path parameter.",
             "schema": {
               "type": "string"
             }
@@ -17905,6 +17929,7 @@
                         "email": "",
                         "hitCount": 0,
                         "id": 0,
+                        "identity": "account/1",
                         "ruleName": "",
                         "severity": 0,
                         "srcIp": "",
@@ -17957,6 +17982,189 @@
                     ],
                     "email": "alice",
                     "hideNoise": true,
+                    "identity": "account/1",
+                    "maxConcurrentSubnets": 1,
+                    "memberEmails": [
+                      "alice",
+                      "alice__exit-a"
+                    ],
+                    "noiseHits": 300,
+                    "sourceIps": [
+                      {
+                        "activeCount": 2,
+                        "activeHours": 1536,
+                        "emails": [
+                          "alice__exit-a",
+                          "alice__exit-b"
+                        ],
+                        "firstSeen": 1763510000,
+                        "hitCount": 300,
+                        "lastSeen": 1763540000,
+                        "nodeId": 0,
+                        "srcIp": "198.51.100.10",
+                        "subnet": "198.51.100.0/24"
+                      }
+                    ],
+                    "totalHits": 1250,
+                    "uniqueSubnets": 1
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/panel/api/audit/client": {
+      "get": {
+        "tags": [
+          "Access Audit"
+        ],
+        "summary": "Return categorized root domains, source IPs, and alerts for one client via query parameters.",
+        "operationId": "get_panel_api_audit_client",
+        "description": "Query-parameter alias for /panel/api/audit/client/{email}. Recommended when querying stable identities with slashes (account/<id>, raw/<email>) or legacy dot-segment names.",
+        "parameters": [
+          {
+            "name": "identity",
+            "in": "query",
+            "required": false,
+            "description": "Stable audit identity (account/<id> or raw/<email>); takes precedence over email.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "email",
+            "in": "query",
+            "required": false,
+            "description": "Client email, logical account name, or stable audit identity (account/<id> or raw/<email>).",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "date",
+            "in": "query",
+            "required": true,
+            "description": "End date in YYYY-MM-DD, in the panel time zone (defaults to today there).",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "days",
+            "in": "query",
+            "required": true,
+            "description": "Window length in days (1-90, default 1).",
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "name": "hideNoise",
+            "in": "query",
+            "required": true,
+            "description": "Hide system telemetry/CDN noise domains (default true).",
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "name": "nodeId",
+            "in": "query",
+            "required": true,
+            "description": "Only rows from one source: 0 for this panel, a node id for that node (default: every source).",
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean"
+                    },
+                    "msg": {
+                      "type": "string"
+                    },
+                    "obj": {
+                      "$ref": "#/components/schemas/AuditClientDetailResponse"
+                    }
+                  }
+                },
+                "example": {
+                  "success": true,
+                  "obj": {
+                    "alerts": [
+                      {
+                        "acked": false,
+                        "alertType": "",
+                        "createdAt": 0,
+                        "date": "",
+                        "detail": "",
+                        "email": "",
+                        "hitCount": 0,
+                        "id": 0,
+                        "identity": "account/1",
+                        "ruleName": "",
+                        "severity": 0,
+                        "srcIp": "",
+                        "target": ""
+                      }
+                    ],
+                    "categories": [
+                      {
+                        "category": "ai_dev",
+                        "domainCount": 8,
+                        "hitCount": 420
+                      }
+                    ],
+                    "date": "2026-11-19",
+                    "days": 1,
+                    "domains": [
+                      {
+                        "category": "ai_dev",
+                        "firstSeen": 1763510000,
+                        "hitCount": 240,
+                        "lastSeen": 1763540000,
+                        "riskLevel": 0,
+                        "rootDomain": "github.com",
+                        "ruleHit": "",
+                        "subdomains": [
+                          {
+                            "category": "ai_dev",
+                            "domain": "api.github.com",
+                            "emails": [
+                              "alice__exit-a",
+                              "alice__exit-b"
+                            ],
+                            "firstSeen": 1763510000,
+                            "hitCount": 120,
+                            "lastSeen": 1763540000,
+                            "nodeIds": [
+                              0
+                            ],
+                            "outbound": "direct",
+                            "outbounds": [
+                              "to-exit-a",
+                              "to-exit-b"
+                            ],
+                            "port": 443,
+                            "riskLevel": 0,
+                            "ruleHit": ""
+                          }
+                        ]
+                      }
+                    ],
+                    "email": "alice",
+                    "hideNoise": true,
+                    "identity": "account/1",
                     "maxConcurrentSubnets": 1,
                     "memberEmails": [
                       "alice",
@@ -18007,10 +18215,19 @@
             }
           },
           {
+            "name": "identity",
+            "in": "query",
+            "required": false,
+            "description": "Optional stable audit identity filter (account/<id> or raw/<email>); takes precedence over email.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
             "name": "email",
             "in": "query",
             "required": true,
-            "description": "Optional client email filter.",
+            "description": "Optional client email, logical account name, or stable identity (account/<id> or raw/<email>) filter.",
             "schema": {
               "type": "string"
             }
@@ -18068,6 +18285,7 @@
                       "email": "",
                       "hitCount": 0,
                       "id": 0,
+                      "identity": "account/1",
                       "ruleName": "",
                       "severity": 0,
                       "srcIp": "",

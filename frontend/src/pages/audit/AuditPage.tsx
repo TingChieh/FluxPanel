@@ -189,10 +189,25 @@ export default function AuditPage() {
   const [alerts, setAlerts] = useState<AccessAuditAlert[]>([]);
   const [onlyUnacked, setOnlyUnacked] = useState(true);
 
-  const [selectedEmail, setSelectedEmail] = useState<string | null>(null);
+  const [selectedClient, setSelectedClient] = useState<{
+    identity: string;
+    displayEmail: string;
+  } | null>(null);
   const [hideNoise, setHideNoise] = useState(true);
   const [detailLoading, setDetailLoading] = useState(false);
   const [detail, setDetail] = useState<AuditClientDetailResponse | null>(null);
+
+  const openClientDetail = useCallback((identity: string, displayEmail: string) => {
+    setDetail(null);
+    setDetailLoading(true);
+    setSelectedClient({ identity, displayEmail });
+  }, []);
+
+  const closeClientDetail = useCallback(() => {
+    setSelectedClient(null);
+    setDetail(null);
+    setDetailLoading(false);
+  }, []);
 
   const [config, setConfig] = useState<AuditConfig>({
     enabled: true,
@@ -264,13 +279,14 @@ export default function AuditPage() {
   }, [fetchData, acceptSummary, t]);
 
   const refreshDetail = useCallback(
-    async (email: string, hide: boolean) => {
+    async (identity: string, hide: boolean) => {
       setDetailLoading(true);
       try {
         const query = queryWindow();
         query.set('hideNoise', hide ? 'true' : 'false');
+        query.set('identity', identity);
         const res = await HttpUtil.get<AuditClientDetailResponse>(
-          `/panel/api/audit/client/${encodeURIComponent(email)}?${query}`,
+          `/panel/api/audit/client?${query}`,
         );
         if (res?.success && res.obj) setDetail(res.obj);
       } finally {
@@ -317,19 +333,22 @@ export default function AuditPage() {
   }, [applyConfig]);
 
   useEffect(() => {
-    if (!selectedEmail) return;
+    if (!selectedClient) return;
     let active = true;
     const query = queryWindow();
     query.set('hideNoise', hideNoise ? 'true' : 'false');
-    void HttpUtil.get<AuditClientDetailResponse>(
-      `/panel/api/audit/client/${encodeURIComponent(selectedEmail)}?${query}`,
-    ).then((res) => {
-      if (active && res?.success && res.obj) setDetail(res.obj);
-    });
+    query.set('identity', selectedClient.identity);
+    void HttpUtil.get<AuditClientDetailResponse>(`/panel/api/audit/client?${query}`)
+      .then((res) => {
+        if (active && res?.success && res.obj) setDetail(res.obj);
+      })
+      .finally(() => {
+        if (active) setDetailLoading(false);
+      });
     return () => {
       active = false;
     };
-  }, [selectedEmail, hideNoise, queryWindow]);
+  }, [selectedClient, hideNoise, queryWindow]);
 
   const handleIngestNow = async () => {
     setIngesting(true);
@@ -347,7 +366,7 @@ export default function AuditPage() {
           messageApi.success(t('pages.audit.ingestedCount', { count }));
         }
         await refreshData();
-        if (selectedEmail) await refreshDetail(selectedEmail, hideNoise);
+        if (selectedClient) await refreshDetail(selectedClient.identity, hideNoise);
       }
     } finally {
       setIngesting(false);
@@ -358,7 +377,7 @@ export default function AuditPage() {
     const res = await HttpUtil.post(`/panel/api/audit/alerts/ack/${id}`);
     if (res?.success) {
       await refreshData();
-      if (selectedEmail) await refreshDetail(selectedEmail, hideNoise);
+      if (selectedClient) await refreshDetail(selectedClient.identity, hideNoise);
     }
   };
 
@@ -372,7 +391,7 @@ export default function AuditPage() {
     const cfgRes = await HttpUtil.get<AuditConfig>('/panel/api/audit/config');
     if (cfgRes?.success && cfgRes.obj) applyConfig(cfgRes.obj);
     await refreshData();
-    if (selectedEmail) await refreshDetail(selectedEmail, hideNoise);
+    if (selectedClient) await refreshDetail(selectedClient.identity, hideNoise);
   };
 
   const handleAckAll = async () => {
@@ -402,7 +421,7 @@ export default function AuditPage() {
       if (res?.success) {
         setConfig(nextCfg);
         await refreshData();
-        if (selectedEmail) await refreshDetail(selectedEmail, hideNoise);
+        if (selectedClient) await refreshDetail(selectedClient.identity, hideNoise);
       }
     } finally {
       setSavingConfig(false);
@@ -510,7 +529,7 @@ export default function AuditPage() {
         <Button
           size="small"
           icon={<EyeOutlined aria-hidden />}
-          onClick={() => setSelectedEmail(row.email)}
+          onClick={() => openClientDetail(row.identity || row.email, row.email)}
         >
           {t('pages.audit.columns.inspect')}
         </Button>
@@ -531,12 +550,12 @@ export default function AuditPage() {
       dataIndex: 'email',
       key: 'email',
       width: 130,
-      render: (email: string) => (
+      render: (email: string, row) => (
         <Button
           type="link"
           size="small"
           style={{ padding: 0 }}
-          onClick={() => setSelectedEmail(email)}
+          onClick={() => openClientDetail(row.identity || email, email)}
         >
           {email}
         </Button>
@@ -864,7 +883,7 @@ export default function AuditPage() {
                     label: t('pages.audit.tabs.overview'),
                     children: (
                       <Table<AuditClientSummary>
-                        rowKey="email"
+                        rowKey={(row) => row.identity || row.email}
                         size="small"
                         loading={loading}
                         columns={clientColumns}
@@ -1131,10 +1150,12 @@ export default function AuditPage() {
             </Card>
 
             <Drawer
-              open={!!selectedEmail}
-              onClose={() => setSelectedEmail(null)}
+              open={!!selectedClient}
+              onClose={closeClientDetail}
               size={880}
-              title={t('pages.audit.detail.title', { email: selectedEmail || '' })}
+              title={t('pages.audit.detail.title', {
+                email: detail?.email || selectedClient?.displayEmail || '',
+              })}
               extra={
                 <Space>
                   <Switch

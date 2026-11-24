@@ -29,6 +29,10 @@ export const SCHEMAS: Record<string, unknown> = {
       "id": {
         "type": "integer"
       },
+      "identity": {
+        "example": "account/1",
+        "type": "string"
+      },
       "ruleName": {
         "type": "string"
       },
@@ -770,6 +774,10 @@ export const SCHEMAS: Record<string, unknown> = {
         "example": true,
         "type": "boolean"
       },
+      "identity": {
+        "example": "account/1",
+        "type": "string"
+      },
       "maxConcurrentSubnets": {
         "example": 1,
         "type": "integer"
@@ -813,6 +821,7 @@ export const SCHEMAS: Record<string, unknown> = {
       "domains",
       "email",
       "hideNoise",
+      "identity",
       "maxConcurrentSubnets",
       "noiseHits",
       "sourceIps",
@@ -902,6 +911,10 @@ export const SCHEMAS: Record<string, unknown> = {
         "format": "int64",
         "type": "integer"
       },
+      "identity": {
+        "example": "account/1",
+        "type": "string"
+      },
       "lastSeen": {
         "example": 1763540000,
         "format": "int64",
@@ -959,6 +972,7 @@ export const SCHEMAS: Record<string, unknown> = {
       "dailySharingAlert",
       "email",
       "highRiskHits",
+      "identity",
       "lastSeen",
       "maxConcurrentSubnets",
       "nodeIds",

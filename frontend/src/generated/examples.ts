@@ -9,6 +9,7 @@ export const EXAMPLES: Record<string, unknown> = {
     "email": "",
     "hitCount": 0,
     "id": 0,
+    "identity": "account/1",
     "ruleName": "",
     "severity": 0,
     "srcIp": "",
@@ -184,6 +185,7 @@ export const EXAMPLES: Record<string, unknown> = {
         "email": "",
         "hitCount": 0,
         "id": 0,
+        "identity": "account/1",
         "ruleName": "",
         "severity": 0,
         "srcIp": "",
@@ -236,6 +238,7 @@ export const EXAMPLES: Record<string, unknown> = {
     ],
     "email": "alice",
     "hideNoise": true,
+    "identity": "account/1",
     "maxConcurrentSubnets": 1,
     "memberEmails": [
       "alice",
@@ -280,6 +283,7 @@ export const EXAMPLES: Record<string, unknown> = {
     "dailySharingAlert": false,
     "email": "alice",
     "highRiskHits": 0,
+    "identity": "account/1",
     "lastSeen": 1763540000,
     "maxConcurrentSubnets": 1,
     "nodeIds": [
@@ -495,6 +499,7 @@ export const EXAMPLES: Record<string, unknown> = {
         "dailySharingAlert": false,
         "email": "alice",
         "highRiskHits": 0,
+        "identity": "account/1",
         "lastSeen": 1763540000,
         "maxConcurrentSubnets": 1,
         "nodeIds": [

@@ -17,6 +17,7 @@ export interface AccessAuditAlert {
   email: string;
   hitCount: number;
   id: number;
+  identity?: string;
   ruleName: string;
   severity: number;
   srcIp: string;
@@ -195,6 +196,7 @@ export interface AuditClientDetailResponse {
   domains: AuditDomainGroup[];
   email: string;
   hideNoise: boolean;
+  identity: string;
   maxConcurrentSubnets: number;
   memberEmails?: string[];
   noiseHits: number;
@@ -220,6 +222,7 @@ export interface AuditClientSummary {
   dailySharingAlert: boolean;
   email: string;
   highRiskHits: number;
+  identity: string;
   lastSeen: number;
   maxConcurrentSubnets: number;
   nodeIds: number[];

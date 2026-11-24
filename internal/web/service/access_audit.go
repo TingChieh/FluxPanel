@@ -87,6 +87,7 @@ type AuditIngestResult struct {
 // AuditClientSummary summarizes one client's activity and risk signals over the queried window.
 type AuditClientSummary struct {
 	Email                  string   `json:"email" example:"alice"`
+	Identity               string   `json:"identity" example:"account/1"`
 	TotalHits              int64    `json:"totalHits" example:"1250"`
 	UniqueRootDomains      int      `json:"uniqueRootDomains" example:"38"`
 	UniqueIPs              int      `json:"uniqueIps" example:"2"`
@@ -179,6 +180,7 @@ type AuditClientIPView struct {
 // AuditClientDetailResponse provides a single client's domains, categories, IPs, and alerts.
 type AuditClientDetailResponse struct {
 	Email                string                   `json:"email" example:"alice"`
+	Identity             string                   `json:"identity" example:"account/1"`
 	MemberEmails         []string                 `json:"memberEmails,omitempty" example:"[\"alice\",\"alice__exit-a\"]"`
 	Date                 string                   `json:"date" example:"2026-11-19"`
 	Days                 int                      `json:"days" example:"1"`
@@ -1185,7 +1187,7 @@ func (s *AccessAuditService) GetSummary(dateStr string, days int, nodeID int) (A
 			return a
 		}
 		a := &clientAcc{
-			summary:       AuditClientSummary{Email: display, TopDomains: []string{}},
+			summary:       AuditClientSummary{Email: display, Identity: key.stableIdentity(), TopDomains: []string{}},
 			rootHits:      make(map[string]int64),
 			nonNoiseRoots: make(map[string]int64),
 			nodes:         make(map[int]struct{}),
@@ -1292,7 +1294,10 @@ func (s *AccessAuditService) GetSummary(dateStr string, days int, nodeID int) (A
 		if ci.TotalHits != cj.TotalHits {
 			return ci.TotalHits > cj.TotalHits
 		}
-		return ci.Email < cj.Email
+		if ci.Email != cj.Email {
+			return ci.Email < cj.Email
+		}
+		return ci.Identity < cj.Identity
 	})
 	resp.ActiveClients = len(resp.Clients)
 	return resp, nil
@@ -1347,6 +1352,8 @@ func (s *AccessAuditService) GetClientDetail(email, dateStr string, days int, hi
 	}
 	targetKey, display := idMap.resolveQueryKey(email)
 	resp.Email = display
+	resp.Identity = targetKey.stableIdentity()
+	_, isRawQuery := parseAuditRawIdentity(email)
 	if members := idMap.membersForKey(targetKey); len(members) > 0 {
 		resp.MemberEmails = members
 	}
@@ -1580,7 +1587,41 @@ func (s *AccessAuditService) GetClientDetail(email, dateStr string, days int, hi
 	if len(resp.Alerts) > 200 {
 		resp.Alerts = resp.Alerts[:200]
 	}
+	if isRawQuery && !targetKey.isAccount() {
+		if resolved := pickRawDisplayEmail(dailyRows, ipRows, resp.Alerts); resolved != "" {
+			resp.Email = resolved
+		}
+	}
 	return resp, nil
+}
+
+func pickRawDisplayEmail(dailyRows []model.AccessAuditDaily, ipRows []model.AccessAuditClientIP, alerts []model.AccessAuditAlert) string {
+	best := ""
+	consider := func(raw string) {
+		v := strings.TrimSpace(raw)
+		if v == "" {
+			return
+		}
+		if best == "" || v < best {
+			best = v
+		}
+	}
+	for _, r := range dailyRows {
+		consider(r.Email)
+	}
+	if best != "" {
+		return best
+	}
+	for _, r := range ipRows {
+		consider(r.Email)
+	}
+	if best != "" {
+		return best
+	}
+	for _, a := range alerts {
+		consider(a.Email)
+	}
+	return best
 }
 
 // GetAlerts queries recent audit alerts with optional date, client, and unacked filters.

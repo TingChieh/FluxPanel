@@ -1356,3 +1356,250 @@ func TestAccessAuditPendingFilterAndLimitAppliedAfterCanonicalMerge(t *testing.T
 		t.Fatalf("limited pending alerts len = %d, want 2: %+v", len(limited), limited)
 	}
 }
+
+func TestAccessAuditSameNameAccountAndUnboundRawIdentityDisambiguation(t *testing.T) {
+	initAuditTestDB(t)
+	db := database.GetDB()
+	svc := &AccessAuditService{}
+
+	cfg := svc.GetConfig()
+	cfg.SensitiveDomains = []string{"acct-secret.example", "raw-secret.example", "unicode-acct.example", "unicode-raw.example"}
+	if err := svc.SaveConfig(cfg, false); err != nil {
+		t.Fatal(err)
+	}
+
+	conflictAcc := seedAuditLogicalAccount(t, "conflict-user", map[string]string{
+		"conflict__exit-a": "to-exit-a",
+		"conflict__exit-b": "to-exit-b",
+		"conflict__exit-c": "to-exit-c",
+	})
+	if err := db.Create(&model.ClientRecord{
+		Email:  "conflict-user",
+		UUID:   "conflict-unbound-uuid-2",
+		SubID:  "conflict-unbound-sub-2",
+		Enable: true,
+	}).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	aliceAcc := seedAuditLogicalAccount(t, "alice", map[string]string{
+		"alice__exit-a": "to-exit-a",
+	})
+	if err := db.Create(&model.ClientRecord{
+		Email:  "bob",
+		UUID:   "bob-unbound-uuid",
+		SubID:  "bob-unbound-sub",
+		Enable: true,
+	}).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	unicodeAcc := seedAuditLogicalAccount(t, "équipe-conflict", map[string]string{
+		"eq__exit-a": "to-exit-a",
+	})
+	if err := db.Create(&model.ClientRecord{
+		Email:  "Équipe-Conflict",
+		UUID:   "unicode-unbound-uuid",
+		SubID:  "unicode-unbound-sub",
+		Enable: true,
+	}).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	var b strings.Builder
+	// Logical conflict-user: 2 sharing windows + acct-secret.example + acct-work.example (total 8 hits)
+	for _, min := range []int{2, 12} {
+		writeBurst(&b, "2026/11/19", 10, min, 3, "198.51.100.1", "conflict__exit-a")
+		writeBurst(&b, "2026/11/19", 10, min, 3, "203.0.113.2", "conflict__exit-b")
+		writeBurst(&b, "2026/11/19", 10, min, 3, "192.0.2.3", "conflict__exit-c")
+	}
+	b.WriteString("2026/11/19 10:15:00.000000 from tcp:198.51.100.1:50001 accepted tcp:acct-secret.example:443 [in-1 >> to-exit-a] email: conflict__exit-a\n")
+	b.WriteString("2026/11/19 10:15:01.000000 from tcp:198.51.100.1:50002 accepted tcp:acct-work.example:443 [in-1 >> to-exit-b] email: conflict__exit-b\n")
+
+	// Unbound raw conflict-user: 1 sharing subnet only + raw-secret.example + raw-only.example
+	b.WriteString("2026/11/19 11:00:01.000000 from tcp:198.51.100.99:50001 accepted tcp:raw-secret.example:443 [in-1 >> direct] email: conflict-user\n")
+	b.WriteString("2026/11/19 11:00:02.000000 from tcp:198.51.100.99:50002 accepted tcp:raw-only.example:443 [in-1 >> direct] email: conflict-user\n")
+	b.WriteString("2026/11/19 11:00:03.000000 from tcp:198.51.100.99:50003 accepted tcp:raw-only.example:443 [in-1 >> direct] email: conflict-user\n")
+
+	// Unambiguous alice (logical) and bob (unbound raw)
+	b.WriteString("2026/11/19 12:00:01.000000 from tcp:203.0.113.50:50001 accepted tcp:github.com:443 [in-1 >> to-exit-a] email: alice__exit-a\n")
+	b.WriteString("2026/11/19 12:00:02.000000 from tcp:203.0.113.51:50001 accepted tcp:openai.com:443 [in-1 >> direct] email: bob\n")
+
+	// Unicode colliding pair
+	b.WriteString("2026/11/19 13:00:01.000000 from tcp:192.0.2.50:50001 accepted tcp:unicode-acct.example:443 [in-1 >> to-exit-a] email: eq__exit-a\n")
+	b.WriteString("2026/11/19 13:00:02.000000 from tcp:192.0.2.51:50001 accepted tcp:unicode-raw.example:443 [in-1 >> direct] email: Équipe-Conflict\n")
+
+	ingestAuditLines(t, svc, b.String())
+
+	summary, err := svc.GetSummary("2026-11-19", 1, AuditAllSources)
+	if err != nil {
+		t.Fatalf("GetSummary: %v", err)
+	}
+	byIdentity := make(map[string]AuditClientSummary, len(summary.Clients))
+	var conflictRows []AuditClientSummary
+	for _, c := range summary.Clients {
+		if c.Identity == "" {
+			t.Fatalf("summary row missing Identity: %+v", c)
+		}
+		byIdentity[c.Identity] = c
+		if c.Email == "conflict-user" {
+			conflictRows = append(conflictRows, c)
+		}
+	}
+	if len(conflictRows) != 2 {
+		t.Fatalf("conflict-user summary rows = %+v, want 2 distinct rows", conflictRows)
+	}
+
+	wantAcctID := formatAuditAccountKey(conflictAcc.Id)
+	wantRawID := formatAuditRawKey("conflict-user")
+	acctSum, ok := byIdentity[wantAcctID]
+	if !ok {
+		t.Fatalf("missing logical conflict-user summary %q in %+v", wantAcctID, summary.Clients)
+	}
+	rawSum, ok := byIdentity[wantRawID]
+	if !ok {
+		t.Fatalf("missing unbound raw conflict-user summary %q in %+v", wantRawID, summary.Clients)
+	}
+	if acctSum.Email != "conflict-user" || rawSum.Email != "conflict-user" {
+		t.Fatalf("display emails = (%q, %q), want both conflict-user", acctSum.Email, rawSum.Email)
+	}
+	if acctSum.TotalHits != 20 || acctSum.HighRiskHits != 1 || !acctSum.SharingAlert {
+		t.Fatalf("logical conflict-user summary = %+v, want hits=20 highRisk=1 sharing=true", acctSum)
+	}
+	if rawSum.TotalHits != 3 || rawSum.HighRiskHits != 1 || rawSum.SharingAlert {
+		t.Fatalf("raw conflict-user summary = %+v, want hits=3 highRisk=1 sharing=false", rawSum)
+	}
+
+	// Detail by stable identity targets only the intended record.
+	acctDetail, err := svc.GetClientDetail(wantAcctID, "2026-11-19", 1, true, AuditAllSources)
+	if err != nil {
+		t.Fatalf("GetClientDetail(%s): %v", wantAcctID, err)
+	}
+	if acctDetail.Identity != wantAcctID || acctDetail.Email != "conflict-user" || acctDetail.TotalHits != 20 {
+		t.Fatalf("acctDetail = %+v", acctDetail)
+	}
+	if !slices.Contains(acctDetail.MemberEmails, "conflict__exit-a") {
+		t.Fatalf("acctDetail.MemberEmails = %v, want conflict__exit-a", acctDetail.MemberEmails)
+	}
+	if len(acctDetail.SourceIPs) != 3 {
+		t.Fatalf("acctDetail.SourceIPs = %+v, want 3 logical IPs", acctDetail.SourceIPs)
+	}
+	for _, g := range acctDetail.Domains {
+		if g.RootDomain == "raw-secret.example" || g.RootDomain == "raw-only.example" {
+			t.Fatalf("acctDetail leaked raw domain %q", g.RootDomain)
+		}
+	}
+
+	rawDetail, err := svc.GetClientDetail(wantRawID, "2026-11-19", 1, true, AuditAllSources)
+	if err != nil {
+		t.Fatalf("GetClientDetail(%s): %v", wantRawID, err)
+	}
+	if rawDetail.Identity != wantRawID || rawDetail.Email != "conflict-user" || rawDetail.TotalHits != 3 {
+		t.Fatalf("rawDetail = %+v", rawDetail)
+	}
+	if len(rawDetail.MemberEmails) != 0 {
+		t.Fatalf("rawDetail.MemberEmails = %v, want empty", rawDetail.MemberEmails)
+	}
+	if len(rawDetail.SourceIPs) != 1 || rawDetail.SourceIPs[0].SrcIP != "198.51.100.99" {
+		t.Fatalf("rawDetail.SourceIPs = %+v, want only 198.51.100.99", rawDetail.SourceIPs)
+	}
+	var sawRawOnly bool
+	for _, g := range rawDetail.Domains {
+		if g.RootDomain == "acct-secret.example" || g.RootDomain == "acct-work.example" {
+			t.Fatalf("rawDetail leaked logical account domain %q", g.RootDomain)
+		}
+		if g.RootDomain == "raw-only.example" {
+			sawRawOnly = true
+		}
+	}
+	if !sawRawOnly {
+		t.Fatalf("rawDetail missing raw-only.example: %+v", rawDetail.Domains)
+	}
+
+	// Alert filtering by stable identity returns only that record's alerts.
+	acctAlerts, err := svc.GetAlerts("2026-11-19", wantAcctID, false, 50)
+	if err != nil {
+		t.Fatalf("GetAlerts(%s): %v", wantAcctID, err)
+	}
+	if len(acctAlerts) != 2 {
+		t.Fatalf("acctAlerts len = %d, want 2: %+v", len(acctAlerts), acctAlerts)
+	}
+	for _, a := range acctAlerts {
+		if a.Identity != wantAcctID || a.Email != "conflict-user" {
+			t.Fatalf("acctAlert identity/email = %q/%q, want %q/conflict-user", a.Identity, a.Email, wantAcctID)
+		}
+		if strings.Contains(a.Target, "raw-secret.example") {
+			t.Fatalf("acctAlerts leaked raw alert: %+v", a)
+		}
+	}
+
+	rawAlerts, err := svc.GetAlerts("2026-11-19", wantRawID, false, 50)
+	if err != nil {
+		t.Fatalf("GetAlerts(%s): %v", wantRawID, err)
+	}
+	if len(rawAlerts) != 1 || rawAlerts[0].Identity != wantRawID || rawAlerts[0].Email != "conflict-user" || !strings.HasPrefix(rawAlerts[0].Target, "raw-secret.example") {
+		t.Fatalf("rawAlerts = %+v, want 1 raw-secret.example alert with identity %q", rawAlerts, wantRawID)
+	}
+
+	// Bare unambiguous account name & bare colliding name still resolve to the logical account;
+	// unambiguous unbound raw name resolves to raw/<email>.
+	aliceDetail, err := svc.GetClientDetail("alice", "2026-11-19", 1, true, AuditAllSources)
+	if err != nil || aliceDetail.Identity != formatAuditAccountKey(aliceAcc.Id) || aliceDetail.Email != "alice" {
+		t.Fatalf("aliceDetail = %+v (%v), want identity %s", aliceDetail, err, formatAuditAccountKey(aliceAcc.Id))
+	}
+	bareConflictDetail, err := svc.GetClientDetail("conflict-user", "2026-11-19", 1, true, AuditAllSources)
+	if err != nil || bareConflictDetail.Identity != wantAcctID {
+		t.Fatalf("bare conflict-user detail = %+v (%v), want %s", bareConflictDetail, err, wantAcctID)
+	}
+	bobDetail, err := svc.GetClientDetail("bob", "2026-11-19", 1, true, AuditAllSources)
+	if err != nil || bobDetail.Identity != formatAuditRawKey("bob") || bobDetail.Email != "bob" {
+		t.Fatalf("bobDetail = %+v (%v), want raw/bob", bobDetail, err)
+	}
+
+	// Unicode colliding pair: raw/équipe-conflict preserves display casing Équipe-Conflict.
+	unicodeRawID := formatAuditRawKey("équipe-conflict")
+	unicodeAcctID := formatAuditAccountKey(unicodeAcc.Id)
+	if byIdentity[unicodeAcctID].Email != "équipe-conflict" || byIdentity[unicodeRawID].Email != "Équipe-Conflict" {
+		t.Fatalf("unicode summaries = acct:%+v raw:%+v", byIdentity[unicodeAcctID], byIdentity[unicodeRawID])
+	}
+	unicodeRawDetail, err := svc.GetClientDetail(unicodeRawID, "2026-11-19", 1, true, AuditAllSources)
+	if err != nil || unicodeRawDetail.Identity != unicodeRawID || unicodeRawDetail.Email != "Équipe-Conflict" || len(unicodeRawDetail.Alerts) != 1 || !strings.HasPrefix(unicodeRawDetail.Alerts[0].Target, "unicode-raw.example") {
+		t.Fatalf("unicodeRawDetail = %+v (%v)", unicodeRawDetail, err)
+	}
+
+	// Deterministic summary ordering when metrics tie (account/ sorts before raw/ for identical display email).
+	if err := db.Where("1 = 1").Delete(&model.AccessAuditAlert{}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Where("1 = 1").Delete(&model.AccessAuditDaily{}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Where("1 = 1").Delete(&model.AccessAuditClientIP{}).Error; err != nil {
+		t.Fatal(err)
+	}
+	ingestAuditLines(t, svc, ""+
+		"2026/11/19 14:00:01.000000 from tcp:198.51.100.1:50001 accepted tcp:github.com:443 [in-1 >> direct] email: conflict-user\n"+
+		"2026/11/19 14:00:02.000000 from tcp:198.51.100.2:50001 accepted tcp:github.com:443 [in-1 >> to-exit-a] email: conflict__exit-a\n")
+	tied, err := svc.GetSummary("2026-11-19", 1, AuditAllSources)
+	if err != nil || len(tied.Clients) != 2 {
+		t.Fatalf("tied summary = %+v (%v), want 2", tied.Clients, err)
+	}
+	if tied.Clients[0].Identity != wantAcctID || tied.Clients[1].Identity != wantRawID {
+		t.Fatalf("tied summary order = [%s, %s], want [%s, %s]", tied.Clients[0].Identity, tied.Clients[1].Identity, wantAcctID, wantRawID)
+	}
+
+	// Old JSON response consumers still see expected legacy fields intact alongside additive identity.
+	rawJSON, err := json.Marshal(tied.Clients[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	var legacyMap map[string]any
+	if err := json.Unmarshal(rawJSON, &legacyMap); err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []string{"email", "identity", "totalHits", "uniqueRootDomains", "uniqueIps", "uniqueSubnets", "topDomains"} {
+		if _, exists := legacyMap[key]; !exists {
+			t.Fatalf("summary JSON missing field %q: %s", key, string(rawJSON))
+		}
+	}
+}

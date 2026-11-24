@@ -40,6 +40,7 @@ type AccessAuditAlert struct {
 	CreatedAt int64  `json:"createdAt" gorm:"not null;index"`
 	Date      string `json:"date" gorm:"size:10;not null;uniqueIndex:idx_audit_alert_key;index"`
 	Email     string `json:"email" gorm:"size:255;not null;uniqueIndex:idx_audit_alert_key;index"`
+	Identity  string `json:"identity,omitempty" gorm:"-" example:"account/1"`
 	AlertType string `json:"alertType" gorm:"size:32;not null;uniqueIndex:idx_audit_alert_key;index"`
 	Severity  int    `json:"severity" gorm:"not null;default:1;index"`
 	RuleName  string `json:"ruleName" gorm:"size:128;not null;uniqueIndex:idx_audit_alert_key"`

@@ -16,6 +16,10 @@ import (
 // ClientAccount ID; "/" is forbidden in client emails so raw emails never collide.
 const auditAccountIDPrefix = "account/"
 
+// auditRawIdentityPrefix scopes API identity keys and queries explicitly to
+// an unbound raw email; "/" is forbidden in client emails so raw emails never collide.
+const auditRawIdentityPrefix = "raw/"
+
 // ErrAuditAlertNotFound reports that the requested alert ID no longer exists.
 var ErrAuditAlertNotFound = errors.New("audit alert not found; please reload alerts")
 
@@ -28,12 +32,38 @@ func (k auditIdentityKey) isAccount() bool {
 	return k.accountID > 0
 }
 
+func (k auditIdentityKey) stableIdentity() string {
+	if k.isAccount() {
+		return formatAuditAccountKey(k.accountID)
+	}
+	if k.rawLower != "" {
+		return formatAuditRawKey(k.rawLower)
+	}
+	return ""
+}
+
 func auditIdentityFold(s string) string {
 	return strings.ToLower(strings.TrimSpace(s))
 }
 
 func formatAuditAccountKey(accountID int) string {
 	return auditAccountIDPrefix + strconv.Itoa(accountID)
+}
+
+func formatAuditRawKey(rawLower string) string {
+	return auditRawIdentityPrefix + rawLower
+}
+
+func parseAuditRawIdentity(v string) (string, bool) {
+	v = strings.TrimSpace(v)
+	if len(v) <= len(auditRawIdentityPrefix) || !strings.EqualFold(v[:len(auditRawIdentityPrefix)], auditRawIdentityPrefix) {
+		return "", false
+	}
+	raw := strings.TrimSpace(v[len(auditRawIdentityPrefix):])
+	if raw == "" {
+		return "", false
+	}
+	return raw, true
 }
 
 func parseAuditAccountID(v string) (int, bool) {
@@ -189,7 +219,7 @@ func (m *auditIdentityMap) resolveRawKey(email string) (auditIdentityKey, string
 	return auditIdentityKey{rawLower: auditIdentityFold(email)}, email
 }
 
-// resolveQueryKey resolves a user-supplied query (account/<id>, account name, or raw email).
+// resolveQueryKey resolves a user-supplied query (account/<id>, raw/<email>, account name, or raw email).
 func (m *auditIdentityMap) resolveQueryKey(identity string) (auditIdentityKey, string) {
 	identity = strings.TrimSpace(identity)
 	if identity == "" {
@@ -202,6 +232,9 @@ func (m *auditIdentityMap) resolveQueryKey(identity string) (auditIdentityKey, s
 			}
 		}
 		return auditIdentityKey{accountID: accID}, identity
+	}
+	if raw, ok := parseAuditRawIdentity(identity); ok {
+		return auditIdentityKey{rawLower: auditIdentityFold(raw)}, raw
 	}
 	if m != nil {
 		if accID, ok := m.accountIDByName[identity]; ok {
@@ -365,6 +398,7 @@ func dedupeCanonicalAuditAlertsWithKeys(alerts []model.AccessAuditAlert, idMap *
 	for i, a := range alerts {
 		key, display, isCanon := idMap.resolvePersistedAlertKey(a.Email)
 		a.Email = display
+		a.Identity = key.stableIdentity()
 		tagged[i] = taggedAlert{alert: a, identity: key, canonical: isCanon}
 		if a.AlertType == AuditAlertAccountSharing && a.RuleName == auditRuleConcurrentSubnets && a.Target == auditTargetConcurrentSubnets {
 			hasCurrentConcurrent[canonicalDateKey{date: a.Date, identity: key}] = struct{}{}
