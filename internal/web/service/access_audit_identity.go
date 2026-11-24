@@ -249,6 +249,9 @@ func (m *auditIdentityMap) membersForKey(key auditIdentityKey) []string {
 
 func (m *auditIdentityMap) addTrustCandidate(value string, id int) {
 	folded := auditIdentityFold(value)
+	if folded == "" {
+		return
+	}
 	if previous, exists := m.trustCandidates[folded]; exists && previous != id {
 		// A conflict stays ambiguous regardless of row order.
 		id = -1
@@ -262,10 +265,13 @@ func (m *auditIdentityMap) trustedAccountCandidate(folded string, legacyEntry bo
 		return 0, true
 	}
 	// Older builds used "account:" as a name prefix, but it is valid in
-	// literal client emails. Never interpret the suffix as a trust grant.
-	if suffix, legacyPrefix := strings.CutPrefix(folded, "account:"); legacyPrefix && id > 0 {
+	// literal client emails. Never interpret the suffix as a trust grant,
+	// and fail closed for legacy "account:" entries or collisions with an
+	// existing account name unless both interpretations name the same account.
+	if suffix, legacyPrefix := strings.CutPrefix(folded, "account:"); legacyPrefix {
+		suffix = strings.TrimSpace(suffix)
 		_, hasSuffixAccount := m.accountIDByLower[suffix]
-		if (legacyEntry || hasSuffixAccount) && (!hasSuffixAccount || m.trustCandidates[suffix] != id) {
+		if (legacyEntry || hasSuffixAccount) && (id == 0 || !hasSuffixAccount || m.trustCandidates[suffix] != id) {
 			return 0, true
 		}
 	}
@@ -279,6 +285,9 @@ func (m *auditIdentityMap) isTrustedKey(cfg AuditConfig, key auditIdentityKey) b
 	for _, entry := range cfg.TrustedClients {
 		if id, stable := parseAuditAccountID(entry); stable {
 			if key.accountID == id {
+				if m == nil {
+					return false
+				}
 				_, exists := m.accountNameByID[id]
 				return exists
 			}

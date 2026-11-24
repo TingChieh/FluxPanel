@@ -21,10 +21,11 @@ func TestAccessAuditTrustedClientsReconcile(t *testing.T) {
 	svc := &AccessAuditService{}
 	alice := seedAuditLogicalAccount(t, "alice", map[string]string{"alice@example.test": "legacy"})
 	emailOwner := seedAuditLogicalAccount(t, "email-owner", map[string]string{"other@example.test": "legacy"})
+	cased := seedAuditLogicalAccount(t, "cased", nil)
 	ambiguous := seedAuditLogicalAccount(t, "ambiguous", nil)
 	seedAuditLogicalAccount(t, "another", map[string]string{"AMBIGUOUS": "legacy"})
 	cfg := DefaultAuditConfig()
-	cfg.TrustedClients = []string{"ALICE", "alice@example.test", "other@example.test", "missing", "ambiguous", "account:alice"}
+	cfg.TrustedClients = []string{"ALICE", "alice@example.test", "other@example.test", fmt.Sprintf("ACCOUNT/%d", cased.Id), "missing", "ambiguous", "account:alice"}
 	raw, err := json.Marshal(cfg)
 	if err != nil {
 		t.Fatal(err)
@@ -32,7 +33,7 @@ func TestAccessAuditTrustedClientsReconcile(t *testing.T) {
 	if err := upsertSettingKV(db, auditConfigSettingKey, string(raw)); err != nil {
 		t.Fatal(err)
 	}
-	want := []string{formatAuditAccountKey(alice.Id), formatAuditAccountKey(emailOwner.Id), "missing", "ambiguous", "account:alice"}
+	want := []string{formatAuditAccountKey(alice.Id), formatAuditAccountKey(emailOwner.Id), formatAuditAccountKey(cased.Id), "missing", "ambiguous", "account:alice"}
 	if got := svc.GetConfig().TrustedClients; !slices.Equal(got, want) {
 		t.Fatalf("reconciled clients = %v, want %v", got, want)
 	}
@@ -56,7 +57,25 @@ func TestAccessAuditTrustedClientsReconcile(t *testing.T) {
 			t.Fatalf("trust for account %d = %v, want %v", accountID, got, want)
 		}
 	}
+	assertRawTrust := func(rawEmail string, want bool) {
+		t.Helper()
+		idMap, err := loadAuditIdentityMap(db)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := idMap.isTrustedKey(svc.GetConfig(), auditIdentityKey{rawLower: auditIdentityFold(rawEmail)}); got != want {
+			t.Fatalf("trust for raw %q = %v, want %v", rawEmail, got, want)
+		}
+	}
+	var nilIDMap *auditIdentityMap
+	if nilIDMap.isTrustedKey(svc.GetConfig(), auditIdentityKey{accountID: alice.Id}) {
+		t.Fatal("nil auditIdentityMap trusted an account key")
+	}
+	assertTrust(cased.Id, true)
 	assertTrust(ambiguous.Id, false)
+	assertRawTrust("missing", true)
+	assertRawTrust("ambiguous", false)
+	assertRawTrust("account:alice", false)
 	if err := db.Model(&alice).Update("name", "renamed").Error; err != nil {
 		t.Fatal(err)
 	}
@@ -76,6 +95,7 @@ func TestAccessAuditTrustedClientsReconcile(t *testing.T) {
 	assertTrust(recreated.Id, false)
 	assertTrust(newAmbiguous.Id, false)
 	assertTrust(missing.Id, false)
+	assertRawTrust("account:alice", false)
 
 	// API round trips carry only the public settings and must keep the raw-only decision.
 	cfg = svc.GetConfig()
@@ -93,6 +113,8 @@ func TestAccessAuditTrustedClientsReconcile(t *testing.T) {
 	assertTrust(missing.Id, false)
 	assertTrust(recreated.Id, false)
 	assertTrust(newAmbiguous.Id, false)
+	assertRawTrust("missing", true)
+	assertRawTrust("account:alice", false)
 	cfg.TrustedClients = append(cfg.TrustedClients, "renamed")
 	if err := svc.SaveConfig(cfg, false); err != nil {
 		t.Fatal(err)
@@ -101,94 +123,401 @@ func TestAccessAuditTrustedClientsReconcile(t *testing.T) {
 }
 
 func TestAccessAuditTrustedClientsConcurrentSaveAndReconcile(t *testing.T) {
-	initAuditTestDB(t)
-	db := database.GetDB()
-	svc := &AccessAuditService{}
-	alice := seedAuditLogicalAccount(t, "alice", map[string]string{"alice@example.test": "legacy"})
-	cfg := DefaultAuditConfig()
-	cfg.TrustedClients = []string{"alice", "ALICE@example.test"}
-	raw, err := json.Marshal(cfg)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := upsertSettingKV(db, auditConfigSettingKey, string(raw)); err != nil {
-		t.Fatal(err)
-	}
-	want := []string{formatAuditAccountKey(alice.Id)}
-	var wg sync.WaitGroup
-	start := make(chan struct{})
-	for range 8 {
+	t.Run("concurrent SaveConfig and GetConfig converge idempotently", func(t *testing.T) {
+		initAuditTestDB(t)
+		db := database.GetDB()
+		svc := &AccessAuditService{}
+		alice := seedAuditLogicalAccount(t, "alice", map[string]string{"alice@example.test": "legacy"})
+		cfg := DefaultAuditConfig()
+		cfg.TrustedClients = []string{"alice", "ALICE@example.test"}
+		raw, err := json.Marshal(cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := upsertSettingKV(db, auditConfigSettingKey, string(raw)); err != nil {
+			t.Fatal(err)
+		}
+		want := []string{formatAuditAccountKey(alice.Id)}
+		var wg sync.WaitGroup
+		start := make(chan struct{})
+		for range 8 {
+			wg.Go(func() {
+				<-start
+				if err := svc.SaveConfig(cfg, false); err != nil {
+					t.Error(err)
+				}
+			})
+			wg.Go(func() {
+				<-start
+				if got := svc.GetConfig().TrustedClients; !slices.Equal(got, want) {
+					t.Errorf("trusted clients = %v, want %v", got, want)
+				}
+			})
+		}
+		close(start)
+		wg.Wait()
+		var rows []model.Setting
+		if err := db.Where("`key` = ?", auditConfigSettingKey).Find(&rows).Error; err != nil {
+			t.Fatal(err)
+		}
+		if len(rows) != 1 {
+			t.Fatalf("config rows = %d, want 1", len(rows))
+		}
+		if err := svc.SaveConfig(svc.GetConfig(), false); err != nil {
+			t.Fatal(err)
+		}
+		var saved model.Setting
+		if err := db.First(&saved, rows[0].Id).Error; err != nil {
+			t.Fatal(err)
+		}
+		if saved.Value != rows[0].Value {
+			t.Fatalf("idempotent save changed stored config")
+		}
+	})
+
+	t.Run("concurrent GetConfig and TrustAlert remain race-free and idempotent", func(t *testing.T) {
+		initAuditTestDB(t)
+		db := database.GetDB()
+		svc := &AccessAuditService{}
+		alice := seedAuditLogicalAccount(t, "alice", map[string]string{"alice__exit-a": "to-exit-a"})
+		bob := seedAuditLogicalAccount(t, "bob", map[string]string{"bob__exit-a": "to-exit-a"})
+		carol := seedAuditLogicalAccount(t, "carol", map[string]string{"carol__exit-a": "to-exit-a"})
+		ingestAuditLines(t, svc, sharingLinesFor("bob__exit-a", "198.51.100.1", "203.0.113.2", "192.0.2.3")+
+			sharingLinesFor("carol__exit-a", "198.51.100.11", "203.0.113.12", "192.0.2.13"))
+		bobAlerts, err := svc.GetAlerts("2026-11-19", "bob", false, 10)
+		if err != nil || len(bobAlerts) != 1 {
+			t.Fatalf("bob alerts = %+v (%v), want 1", bobAlerts, err)
+		}
+		carolAlerts, err := svc.GetAlerts("2026-11-19", "carol", false, 10)
+		if err != nil || len(carolAlerts) != 1 {
+			t.Fatalf("carol alerts = %+v (%v), want 1", carolAlerts, err)
+		}
+
+		cfg := DefaultAuditConfig()
+		cfg.TrustedClients = []string{"ALICE"}
+		raw, err := json.Marshal(cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := upsertSettingKV(db, auditConfigSettingKey, string(raw)); err != nil {
+			t.Fatal(err)
+		}
+
+		var wg sync.WaitGroup
+		start := make(chan struct{})
+		for range 4 {
+			wg.Go(func() {
+				<-start
+				_ = svc.GetConfig()
+			})
+		}
 		wg.Go(func() {
 			<-start
-			if err := svc.SaveConfig(cfg, false); err != nil {
+			if err := svc.TrustAlert(bobAlerts[0].Id, AuditTrustClient); err != nil {
 				t.Error(err)
 			}
 		})
 		wg.Go(func() {
 			<-start
-			if got := svc.GetConfig().TrustedClients; !slices.Equal(got, want) {
-				t.Errorf("trusted clients = %v, want %v", got, want)
+			if err := svc.TrustAlert(carolAlerts[0].Id, AuditTrustClient); err != nil {
+				t.Error(err)
 			}
 		})
-	}
-	close(start)
-	wg.Wait()
-	var rows []model.Setting
-	if err := db.Where("`key` = ?", auditConfigSettingKey).Find(&rows).Error; err != nil {
-		t.Fatal(err)
-	}
-	if len(rows) != 1 {
-		t.Fatalf("config rows = %d, want 1", len(rows))
-	}
-	if err := svc.SaveConfig(svc.GetConfig(), false); err != nil {
-		t.Fatal(err)
-	}
-	var saved model.Setting
-	if err := db.First(&saved, rows[0].Id).Error; err != nil {
-		t.Fatal(err)
-	}
-	if saved.Value != rows[0].Value {
-		t.Fatalf("idempotent save changed stored config")
-	}
+		close(start)
+		wg.Wait()
+
+		got := svc.GetConfig().TrustedClients
+		wantBob := formatAuditAccountKey(bob.Id)
+		wantCarol := formatAuditAccountKey(carol.Id)
+		wantAlice := formatAuditAccountKey(alice.Id)
+		if len(got) != 3 || got[0] != wantAlice || !slices.Contains(got, wantBob) || !slices.Contains(got, wantCarol) {
+			t.Fatalf("unexpected TrustedClients after concurrent GetConfig+TrustAlert = %v", got)
+		}
+		if got := sharingAlertsFor(t, svc, "2026-11-19", "bob"); len(got) != 0 {
+			t.Fatalf("bob sharing alerts remained after TrustAlert: %v", got)
+		}
+		if got := sharingAlertsFor(t, svc, "2026-11-19", "carol"); len(got) != 0 {
+			t.Fatalf("carol sharing alerts remained after TrustAlert: %v", got)
+		}
+
+		var before model.Setting
+		if err := db.Where("`key` = ?", auditConfigSettingKey).First(&before).Error; err != nil {
+			t.Fatal(err)
+		}
+		if err := svc.SaveConfig(svc.GetConfig(), false); err != nil {
+			t.Fatalf("idempotent SaveConfig failed: %v", err)
+		}
+		var after model.Setting
+		if err := db.Where("`key` = ?", auditConfigSettingKey).First(&after).Error; err != nil {
+			t.Fatal(err)
+		}
+		if after.Value != before.Value {
+			t.Fatalf("idempotent save changed stored config: %s vs %s", before.Value, after.Value)
+		}
+	})
 }
 
 func TestAccessAuditTrustedClientsLegacyColonCollision(t *testing.T) {
+	t.Run("bound account: emails fail closed when colliding with account names", func(t *testing.T) {
+		initAuditTestDB(t)
+		db := database.GetDB()
+		svc := &AccessAuditService{}
+		alice := seedAuditLogicalAccount(t, "alice", map[string]string{"alice@example.test": "legacy"})
+		literal := seedAuditLogicalAccount(t, "literal", map[string]string{
+			"account:alice":          "legacy",
+			"account:deleted":        "legacy",
+			"account:raw@other.test": "legacy",
+		})
+		cfg := DefaultAuditConfig()
+		cfg.TrustedClients = []string{"account:alice", "account:deleted", "alice@example.test"}
+		raw, err := json.Marshal(cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := upsertSettingKV(db, auditConfigSettingKey, string(raw)); err != nil {
+			t.Fatal(err)
+		}
+		idMap, err := loadAuditIdentityMap(db)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cfg = svc.GetConfig()
+		want := []string{"account:alice", "account:deleted", formatAuditAccountKey(alice.Id)}
+		if !slices.Equal(cfg.TrustedClients, want) {
+			t.Fatalf("trusted clients = %v, want %v", cfg.TrustedClients, want)
+		}
+		if idMap.isTrustedKey(cfg, auditIdentityKey{accountID: literal.Id}) {
+			t.Fatal("legacy account: entry trusted an unrelated literal account")
+		}
+		if idMap.isTrustedKey(cfg, auditIdentityKey{rawLower: "account:alice"}) || idMap.isTrustedKey(cfg, auditIdentityKey{rawLower: "account:deleted"}) {
+			t.Fatal("legacy account: entry trusted raw literal keys despite collision")
+		}
+		cfg.TrustedClients = []string{"account:raw@other.test"}
+		if err := svc.SaveConfig(cfg, false); err != nil {
+			t.Fatal(err)
+		}
+		if got := svc.GetConfig().TrustedClients; !slices.Equal(got, []string{formatAuditAccountKey(literal.Id)}) {
+			t.Fatalf("explicit literal trust = %v, want account/%d", got, literal.Id)
+		}
+	})
+
+	t.Run("unbound account: legacy and colliding entries fail closed", func(t *testing.T) {
+		initAuditTestDB(t)
+		db := database.GetDB()
+		svc := &AccessAuditService{}
+		alice := seedAuditLogicalAccount(t, "alice", map[string]string{"alice__exit-a": "to-exit-a"})
+		cfg := DefaultAuditConfig()
+		cfg.TrustedClients = []string{"account:alice", "account:deleted"}
+		raw, err := json.Marshal(cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := upsertSettingKV(db, auditConfigSettingKey, string(raw)); err != nil {
+			t.Fatal(err)
+		}
+		gotCfg := svc.GetConfig()
+		idMap, err := loadAuditIdentityMap(db)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if idMap.isTrustedKey(gotCfg, auditIdentityKey{accountID: alice.Id}) {
+			t.Fatal("legacy account:alice trusted logical account alice")
+		}
+		if idMap.isTrustedKey(gotCfg, auditIdentityKey{rawLower: "account:alice"}) {
+			t.Fatal("legacy account:alice failed open for unbound raw client account:alice")
+		}
+		if idMap.isTrustedKey(gotCfg, auditIdentityKey{rawLower: "account:deleted"}) {
+			t.Fatal("legacy account:deleted failed open for unbound raw client account:deleted")
+		}
+		// Sharing traffic from unbound account:alice / account:deleted must still alert.
+		ingestAuditLines(t, svc, sharingLinesFor("account:alice", "198.51.100.1", "203.0.113.2", "192.0.2.3"))
+		ingestAuditLines(t, svc, sharingLinesFor("account:deleted", "198.51.100.11", "203.0.113.12", "192.0.2.13"))
+		if got := sharingAlertsFor(t, svc, "2026-11-19", "account:alice"); len(got) != 1 {
+			t.Fatalf("unbound account:alice sharing alerts = %v, want 1", got)
+		}
+		if got := sharingAlertsFor(t, svc, "2026-11-19", "account:deleted"); len(got) != 1 {
+			t.Fatalf("unbound account:deleted sharing alerts = %v, want 1", got)
+		}
+
+		// Manual SaveConfig of "account:alice" while logical account "alice" exists also fails closed,
+		// while a non-colliding unbound "account:unbound@other.test" retains literal unbound trust.
+		gotCfg.TrustedClients = []string{"account:alice", "account:unbound@other.test"}
+		if err := svc.SaveConfig(gotCfg, true); err != nil {
+			t.Fatal(err)
+		}
+		afterSave := svc.GetConfig()
+		if idMap.isTrustedKey(afterSave, auditIdentityKey{accountID: alice.Id}) {
+			t.Fatal("manual account:alice trusted logical account alice")
+		}
+		if idMap.isTrustedKey(afterSave, auditIdentityKey{rawLower: "account:alice"}) {
+			t.Fatal("manual account:alice failed open for unbound raw client account:alice")
+		}
+		if !idMap.isTrustedKey(afterSave, auditIdentityKey{rawLower: "account:unbound@other.test"}) {
+			t.Fatal("explicit non-colliding account:unbound@other.test lost literal unbound trust")
+		}
+	})
+}
+
+func TestAccessAuditLegacyTrustedClientEndToEndLifecycle(t *testing.T) {
 	initAuditTestDB(t)
 	db := database.GetDB()
 	svc := &AccessAuditService{}
-	alice := seedAuditLogicalAccount(t, "alice", map[string]string{"alice@example.test": "legacy"})
-	literal := seedAuditLogicalAccount(t, "literal", map[string]string{
-		"account:alice":          "legacy",
-		"account:deleted":        "legacy",
-		"account:raw@other.test": "legacy",
+
+	alice := seedAuditLogicalAccount(t, "alice", map[string]string{
+		"alice__exit-a": "to-exit-a",
+		"alice__exit-b": "to-exit-b",
+		"alice__exit-c": "to-exit-c",
 	})
-	cfg := DefaultAuditConfig()
-	cfg.TrustedClients = []string{"account:alice", "account:deleted", "alice@example.test"}
-	raw, err := json.Marshal(cfg)
+	emailOwner := seedAuditLogicalAccount(t, "email-owner", map[string]string{
+		"email-child@example.test": "legacy",
+		"email-owner__exit-b":      "to-exit-b",
+		"email-owner__exit-c":      "to-exit-c",
+	})
+	seedAuditLogicalAccount(t, "conflict-user", map[string]string{
+		"conflict__exit-a": "to-exit-a",
+		"conflict__exit-b": "to-exit-b",
+		"conflict__exit-c": "to-exit-c",
+	})
+	// Unbound client record whose email collides with logical account "conflict-user".
+	if err := db.Create(&model.ClientRecord{
+		Email:  "conflict-user",
+		UUID:   "conflict-unbound-uuid",
+		SubID:  "conflict-unbound-sub",
+		Enable: true,
+	}).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	legacyCfg := DefaultAuditConfig()
+	legacyCfg.TrustedClients = []string{"ALICE", "email-child@example.test", "missing-future", "conflict-user", "account:alice"}
+	raw, err := json.Marshal(legacyCfg)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if err := upsertSettingKV(db, auditConfigSettingKey, string(raw)); err != nil {
 		t.Fatal(err)
 	}
-	idMap, err := loadAuditIdentityMap(db)
-	if err != nil {
+
+	reconciled := svc.GetConfig()
+	want := []string{
+		formatAuditAccountKey(alice.Id),
+		formatAuditAccountKey(emailOwner.Id),
+		"missing-future",
+		"conflict-user",
+		"account:alice",
+	}
+	if !slices.Equal(reconciled.TrustedClients, want) {
+		t.Fatalf("reconciled TrustedClients = %v, want %v", reconciled.TrustedClients, want)
+	}
+
+	var b strings.Builder
+	for _, min := range []int{2, 12} {
+		writeBurst(&b, "2026/11/19", 14, min, 3, "198.51.100.1", "alice__exit-a")
+		writeBurst(&b, "2026/11/19", 14, min, 3, "203.0.113.2", "alice__exit-b")
+		writeBurst(&b, "2026/11/19", 14, min, 3, "192.0.2.3", "alice__exit-c")
+
+		writeBurst(&b, "2026/11/19", 14, min, 3, "198.51.100.11", "email-child@example.test")
+		writeBurst(&b, "2026/11/19", 14, min, 3, "203.0.113.12", "email-owner__exit-b")
+		writeBurst(&b, "2026/11/19", 14, min, 3, "192.0.2.13", "email-owner__exit-c")
+
+		writeBurst(&b, "2026/11/19", 14, min, 3, "198.51.100.21", "conflict__exit-a")
+		writeBurst(&b, "2026/11/19", 14, min, 3, "203.0.113.22", "conflict__exit-b")
+		writeBurst(&b, "2026/11/19", 14, min, 3, "192.0.2.23", "conflict__exit-c")
+
+		writeBurst(&b, "2026/11/19", 14, min, 3, "198.51.100.31", "conflict-user")
+		writeBurst(&b, "2026/11/19", 14, min, 3, "203.0.113.32", "conflict-user")
+		writeBurst(&b, "2026/11/19", 14, min, 3, "192.0.2.33", "conflict-user")
+
+		writeBurst(&b, "2026/11/19", 14, min, 3, "198.51.100.41", "account:alice")
+		writeBurst(&b, "2026/11/19", 14, min, 3, "203.0.113.42", "account:alice")
+		writeBurst(&b, "2026/11/19", 14, min, 3, "192.0.2.43", "account:alice")
+	}
+	ingestAuditLines(t, svc, b.String())
+
+	if got := sharingAlertsFor(t, svc, "2026-11-19", "alice"); len(got) != 0 {
+		t.Fatalf("trusted logical alice alerted: %v", got)
+	}
+	if got := sharingAlertsFor(t, svc, "2026-11-19", "email-owner"); len(got) != 0 {
+		t.Fatalf("trusted email-owner alerted: %v", got)
+	}
+	if got := sharingAlertsFor(t, svc, "2026-11-19", "conflict-user"); len(got) != 1 {
+		t.Fatalf("ambiguous logical conflict-user sharing alerts = %v, want 1", got)
+	}
+	if got := sharingAlertsFor(t, svc, "2026-11-19", "account:alice"); len(got) != 1 {
+		t.Fatalf("legacy account:alice unbound sharing alerts = %v, want 1", got)
+	}
+	// Verify unbound "conflict-user" client also has a raw sharing alert in DB.
+	var rawConflictAlerts []model.AccessAuditAlert
+	if err := db.Where("date = ? AND email = ? AND alert_type = ?", "2026-11-19", "conflict-user", AuditAlertAccountSharing).Find(&rawConflictAlerts).Error; err != nil {
 		t.Fatal(err)
 	}
-	cfg = svc.GetConfig()
-	want := []string{"account:alice", "account:deleted", formatAuditAccountKey(alice.Id)}
-	if !slices.Equal(cfg.TrustedClients, want) {
-		t.Fatalf("trusted clients = %v, want %v", cfg.TrustedClients, want)
+	if len(rawConflictAlerts) != 1 {
+		t.Fatalf("ambiguous unbound conflict-user raw alerts = %+v, want 1", rawConflictAlerts)
 	}
-	if idMap.isTrustedKey(cfg, auditIdentityKey{accountID: literal.Id}) {
-		t.Fatal("legacy account: entry trusted an unrelated literal account")
-	}
-	cfg.TrustedClients = []string{"account:raw@other.test"}
-	if err := svc.SaveConfig(cfg, false); err != nil {
+
+	// Rename alice -> alice-v2: trust must follow account ID.
+	if err := db.Model(&alice).Update("name", "alice-v2").Error; err != nil {
 		t.Fatal(err)
 	}
-	if got := svc.GetConfig().TrustedClients; !slices.Equal(got, []string{formatAuditAccountKey(literal.Id)}) {
-		t.Fatalf("explicit literal trust = %v, want account/%d", got, literal.Id)
+	var bRenamed strings.Builder
+	for _, min := range []int{2, 12} {
+		writeBurst(&bRenamed, "2026/11/19", 16, min, 3, "198.51.100.51", "alice__exit-a")
+		writeBurst(&bRenamed, "2026/11/19", 16, min, 3, "203.0.113.52", "alice__exit-b")
+		writeBurst(&bRenamed, "2026/11/19", 16, min, 3, "192.0.2.53", "alice__exit-c")
+	}
+	ingestAuditLines(t, svc, bRenamed.String())
+	if got := sharingAlertsFor(t, svc, "2026-11-19", "alice-v2"); len(got) != 0 {
+		t.Fatalf("renamed alice-v2 lost trust: %v", got)
+	}
+
+	// Delete original alice, recreate same-name "alice" AND create "missing-future":
+	// neither may inherit old trust.
+	if err := db.Delete(&alice).Error; err != nil {
+		t.Fatal(err)
+	}
+	recreated := seedAuditLogicalAccount(t, "alice", map[string]string{
+		"alice2__exit-a": "to-exit-a",
+		"alice2__exit-b": "to-exit-b",
+		"alice2__exit-c": "to-exit-c",
+	})
+	seedAuditLogicalAccount(t, "missing-future", map[string]string{
+		"future__exit-a": "to-exit-a",
+		"future__exit-b": "to-exit-b",
+		"future__exit-c": "to-exit-c",
+	})
+	var bRecreated strings.Builder
+	for _, min := range []int{2, 12} {
+		writeBurst(&bRecreated, "2026/11/19", 17, min, 3, "198.51.100.61", "alice2__exit-a")
+		writeBurst(&bRecreated, "2026/11/19", 17, min, 3, "203.0.113.62", "alice2__exit-b")
+		writeBurst(&bRecreated, "2026/11/19", 17, min, 3, "192.0.2.63", "alice2__exit-c")
+
+		writeBurst(&bRecreated, "2026/11/19", 17, min, 3, "198.51.100.71", "future__exit-a")
+		writeBurst(&bRecreated, "2026/11/19", 17, min, 3, "203.0.113.72", "future__exit-b")
+		writeBurst(&bRecreated, "2026/11/19", 17, min, 3, "192.0.2.73", "future__exit-c")
+	}
+	ingestAuditLines(t, svc, bRecreated.String())
+	if got := sharingAlertsFor(t, svc, "2026-11-19", "alice"); len(got) != 1 {
+		t.Fatalf("recreated alice inherited deleted account trust: %v", got)
+	}
+	if got := sharingAlertsFor(t, svc, "2026-11-19", "missing-future"); len(got) != 1 {
+		t.Fatalf("new missing-future account inherited unresolved trust: %v", got)
+	}
+
+	// Explicitly re-adding recreated "alice" resolves to its new account ID and clears its alert.
+	cfg := svc.GetConfig()
+	cfg.TrustedClients = append(cfg.TrustedClients, "alice")
+	if err := svc.SaveConfig(cfg, true); err != nil {
+		t.Fatal(err)
+	}
+	afterAdd := svc.GetConfig().TrustedClients
+	if !slices.Contains(afterAdd, formatAuditAccountKey(recreated.Id)) || slices.Contains(afterAdd, "alice") {
+		t.Fatalf("explicitly re-added alice = %v, want %s", afterAdd, formatAuditAccountKey(recreated.Id))
+	}
+	if got := sharingAlertsFor(t, svc, "2026-11-19", "alice"); len(got) != 0 {
+		t.Fatalf("recreated alice still alerted after explicit trust: %v", got)
+	}
+	if got := sharingAlertsFor(t, svc, "2026-11-19", "missing-future"); len(got) != 1 {
+		t.Fatalf("missing-future unexpectedly cleared: %v", got)
 	}
 }
 

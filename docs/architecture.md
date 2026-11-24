@@ -491,7 +491,7 @@ Access Audit resolves trusted client names and emails when saving settings or fi
 An unambiguous account match is stored as `account/<id>`, so renaming the account preserves trust and recreating it requires a new grant.
 Unresolved entries retain literal matching for unbound audit traffic. Ambiguous entries stay visible in settings with matching disabled.
 Both decisions survive later saves and account changes. To reconsider a literal entry, remove and save it before adding it again, or explicitly add the account ID.
-The old `account:` prefix shares syntax with valid client emails. Legacy reconciliation never grants trust based on the suffix alone.
+The old `account:` prefix shares syntax with valid client emails. Legacy `account:` entries and new `account:<name>` entries that collide with an existing account fail closed (staying visible with matching disabled) unless both interpretations resolve unambiguously to the same account ID.
 
 | Model                           | Table role                                | Notable fields                                                                                                                                                     |
 | ------------------------------- | ----------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ |

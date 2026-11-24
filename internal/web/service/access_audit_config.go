@@ -65,6 +65,21 @@ func (s *AccessAuditService) GetConfig() AuditConfig {
 
 func hasUnresolvedAuditTrust(cfg AuditConfig) bool {
 	for _, entry := range cfg.TrustedClients {
+		if id, stable := parseAuditAccountID(entry); stable {
+			if entry != formatAuditAccountKey(id) {
+				return true
+			}
+			continue
+		}
+		if _, decided := cfg.trustedClientRawMatches[auditIdentityFold(entry)]; !decided {
+			return true
+		}
+	}
+	return false
+}
+
+func needsTrustIdentityLookup(cfg AuditConfig) bool {
+	for _, entry := range cfg.TrustedClients {
 		if _, stable := parseAuditAccountID(entry); stable {
 			continue
 		}
@@ -79,7 +94,7 @@ func persistAuditConfig(tx *gorm.DB, cfg AuditConfig, previousEntries []string) 
 	cfg = normalizeAuditConfig(cfg)
 	var identities *auditIdentityMap
 	previous := make(map[string]struct{}, len(previousEntries))
-	if hasUnresolvedAuditTrust(cfg) {
+	if needsTrustIdentityLookup(cfg) {
 		var err error
 		identities, err = loadAuditIdentities(tx, true)
 		if err != nil {
