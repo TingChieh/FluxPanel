@@ -11,7 +11,6 @@ import (
 	"math/bits"
 	"net"
 	"os"
-	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -1361,9 +1360,21 @@ func (s *AccessAuditService) GetClientDetail(email, dateStr string, days int, hi
 		resp.MemberEmails = members
 	}
 
-	dailyQ := db.Where("date >= ? AND date <= ?", startDate, endDate)
-	if nodeID != AuditAllSources {
-		dailyQ = dailyQ.Where("node_id = ?", nodeID)
+	folds := idMap.foldedSpellingsForKey(targetKey)
+	inScope := func(table string) (*gorm.DB, error) {
+		emails, err := auditEmailSpellings(db, table, folds)
+		if err != nil {
+			return nil, err
+		}
+		q := db.Where("email IN ? AND date >= ? AND date <= ?", emails, startDate, endDate)
+		if nodeID != AuditAllSources {
+			q = q.Where("node_id = ?", nodeID)
+		}
+		return q, nil
+	}
+	dailyQ, err := inScope(auditDailiesTable)
+	if err != nil {
+		return resp, err
 	}
 	var allDailyRows []model.AccessAuditDaily
 	if err := dailyQ.Find(&allDailyRows).Error; err != nil {
@@ -1510,9 +1521,9 @@ func (s *AccessAuditService) GetClientDetail(email, dateStr string, days int, hi
 		return resp.Domains[i].RootDomain < resp.Domains[j].RootDomain
 	})
 
-	ipQ := db.Where("date >= ? AND date <= ?", startDate, endDate)
-	if nodeID != AuditAllSources {
-		ipQ = ipQ.Where("node_id = ?", nodeID)
+	ipQ, err := inScope(auditClientIPsTable)
+	if err != nil {
+		return resp, err
 	}
 	var allIPRows []model.AccessAuditClientIP
 	if err := ipQ.Find(&allIPRows).Error; err != nil {
@@ -1576,19 +1587,13 @@ func (s *AccessAuditService) GetClientDetail(email, dateStr string, days int, hi
 		}
 	}
 
-	var allAlertRows []model.AccessAuditAlert
-	if err := db.Where("date >= ? AND date <= ?", startDate, endDate).
-		Order("acked ASC, severity DESC, created_at DESC, id ASC").
-		Find(&allAlertRows).Error; err != nil {
+	alertEmails, err := auditEmailSpellings(db, auditAlertsTable, folds)
+	if err != nil {
 		return resp, err
 	}
-	alertRows := filterAuditRows(allAlertRows, func(a model.AccessAuditAlert) bool {
-		k, _, _ := idMap.resolvePersistedAlertKey(a.Email)
-		return k == targetKey
-	})
-	resp.Alerts = dedupeCanonicalAuditAlerts(alertRows, idMap)
-	if len(resp.Alerts) > 200 {
-		resp.Alerts = resp.Alerts[:200]
+	scope := auditAlertScope{startDate: startDate, endDate: endDate, identity: &targetKey, emails: alertEmails}
+	if resp.Alerts, err = loadMergedAuditAlerts(db, idMap, scope, false, 200); err != nil {
+		return resp, err
 	}
 	if isRawQuery && !targetKey.isAccount() {
 		if resolved := pickRawDisplayEmail(dailyRows, ipRows, resp.Alerts); resolved != "" {
@@ -1640,32 +1645,18 @@ func (s *AccessAuditService) GetAlerts(dateStr, email string, onlyUnacked bool, 
 	if err != nil {
 		return nil, err
 	}
-	q := db.Model(&model.AccessAuditAlert{})
-	if dateStr != "" {
-		q = q.Where("date = ?", dateStr)
-	}
-	var alerts []model.AccessAuditAlert
-	if err := q.Order("acked ASC, severity DESC, created_at DESC, id ASC").Find(&alerts).Error; err != nil {
-		return nil, err
-	}
+	scope := auditAlertScope{startDate: dateStr, endDate: dateStr}
 	if email != "" {
 		targetKey, _, err := idMap.resolveQueryKey(email)
 		if err != nil {
 			return nil, err
 		}
-		alerts = filterAuditRows(alerts, func(a model.AccessAuditAlert) bool {
-			k, _, _ := idMap.resolvePersistedAlertKey(a.Email)
-			return k == targetKey
-		})
+		if scope.emails, err = auditEmailSpellings(db, auditAlertsTable, idMap.foldedSpellingsForKey(targetKey)); err != nil {
+			return nil, err
+		}
+		scope.identity = &targetKey
 	}
-	merged := dedupeCanonicalAuditAlerts(alerts, idMap)
-	if onlyUnacked {
-		merged = filterAuditRows(merged, func(a model.AccessAuditAlert) bool { return !a.Acked })
-	}
-	if len(merged) > limit {
-		merged = merged[:limit]
-	}
-	return slices.Clip(merged), nil
+	return loadMergedAuditAlerts(db, idMap, scope, onlyUnacked, limit)
 }
 
 func (s *AccessAuditService) AckAlert(id uint) error {
