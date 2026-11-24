@@ -1,14 +1,22 @@
 package service
 
 import (
+	"database/sql"
 	"fmt"
+	"path/filepath"
+	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/TingChieh/FluxPanel/internal/database"
+	"github.com/TingChieh/FluxPanel/internal/database/dbtest"
 	"github.com/TingChieh/FluxPanel/internal/database/model"
 
+	"github.com/mattn/go-sqlite3"
+	"gorm.io/driver/sqlite"
 	"gorm.io/gorm"
+	"gorm.io/gorm/logger"
 )
 
 const auditReadNoiseRows = 2000
@@ -203,6 +211,295 @@ func TestGetAlertsGlobalLimitRanksMergedGroups(t *testing.T) {
 			}
 			if alerts[0].Severity != AuditRiskHigh || alerts[0].HitCount != 2 || alerts[0].Acked {
 				t.Fatalf("bob group = %+v, want unacked high severity with 2 hits", alerts[0])
+			}
+		})
+	}
+}
+
+func describeAlertRanks(alerts []model.AccessAuditAlert) string {
+	parts := make([]string, len(alerts))
+	for i, a := range alerts {
+		parts[i] = fmt.Sprintf("%s acked=%t sev=%d", a.Target, a.Acked, a.Severity)
+	}
+	return strings.Join(parts, "; ")
+}
+
+// An ack plus a promotion committed between the group-bound query and the row reads
+// must not surface the acked row nor push the promoted group behind the keyset cursor.
+func TestGetAlertsReadsOneSnapshotUnderConcurrentAck(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		onlyUnacked bool
+		shadowed    bool
+	}{
+		{name: "acked row between bound and detail read"},
+		{name: "promoted group behind keyset cursor", onlyUnacked: true, shadowed: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			initAuditTestDB(t)
+			db := database.GetDB()
+			rows := []model.AccessAuditAlert{
+				{CreatedAt: 800, Date: "2026-11-19", Email: "carol", AlertType: AuditAlertSensitiveDomain, Severity: AuditRiskWarn, RuleName: "r", Target: "a.example", HitCount: 1},
+				{CreatedAt: 700, Date: "2026-11-19", Email: "dave", AlertType: AuditAlertSensitiveDomain, Severity: AuditRiskWarn, RuleName: "r", Target: "b.example", HitCount: 1},
+			}
+			if tc.shadowed {
+				alice := seedAuditLogicalAccount(t, "alice", map[string]string{"alice__exit-a": "a"})
+				rows = append(rows,
+					model.AccessAuditAlert{CreatedAt: 900, Date: "2026-11-19", Email: formatAuditAccountKey(alice.Id), AlertType: AuditAlertSensitiveDomain, Severity: AuditRiskHigh, RuleName: "r", Target: "s.example", HitCount: 1, Acked: true},
+					model.AccessAuditAlert{CreatedAt: 900, Date: "2026-11-19", Email: "alice__exit-a", AlertType: AuditAlertSensitiveDomain, Severity: AuditRiskHigh, RuleName: "r", Target: "s.example", HitCount: 1},
+				)
+			}
+			if err := db.Create(&rows).Error; err != nil {
+				t.Fatal(err)
+			}
+			a, b := rows[0], rows[1]
+			mutated := false
+			err := db.Callback().Query().After("gorm:query").Register("test:concurrent_ack", func(tx *gorm.DB) {
+				sql := tx.Statement.SQL.String()
+				if mutated || !strings.Contains(sql, auditAlertsTable) || !strings.Contains(sql, "GROUP BY") {
+					return
+				}
+				mutated = true
+				if err := database.GetDB().Transaction(func(w *gorm.DB) error {
+					if err := w.Model(&model.AccessAuditAlert{}).Where("id = ?", a.Id).Update("acked", true).Error; err != nil {
+						return err
+					}
+					return w.Model(&model.AccessAuditAlert{}).Where("id = ?", b.Id).
+						Updates(map[string]any{"severity": AuditRiskHigh, "created_at": 950}).Error
+				}); err != nil {
+					t.Errorf("concurrent ack: %v", err)
+				}
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			alerts, err := (&AccessAuditService{}).GetAlerts("", "", tc.onlyUnacked, 1)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !mutated {
+				t.Fatal("the concurrent ack never ran")
+			}
+			before := "a.example acked=false sev=1"
+			after := "b.example acked=false sev=2"
+			if got := describeAlertRanks(alerts); got != before && got != after {
+				t.Fatalf("alerts = %q, want the pre-ack %q or post-ack %q snapshot", got, before, after)
+			}
+		})
+	}
+}
+
+// One hot target shared by thousands of identities must not expand every identity's rows.
+func TestGetAlertsGlobalLimitBoundsHotTarget(t *testing.T) {
+	for _, tc := range []struct{ name, format string }{
+		{name: "ascii identities", format: "user-%04d"},
+		{name: "non-ascii identities", format: "用户-%04d"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			initAuditTestDB(t)
+			alerts := make([]model.AccessAuditAlert, 0, auditReadNoiseRows)
+			for i := range auditReadNoiseRows {
+				alerts = append(alerts, model.AccessAuditAlert{
+					CreatedAt: int64(1000 + i), Date: "2026-11-19", Email: fmt.Sprintf(tc.format, i), AlertType: AuditAlertSensitiveDomain,
+					Severity: AuditRiskWarn, RuleName: "hot-rule", Target: "hot.example", HitCount: 1,
+				})
+			}
+			if err := database.GetDB().CreateInBatches(&alerts, 500).Error; err != nil {
+				t.Fatal(err)
+			}
+			read := countAuditRowsRead(t)
+
+			got, err := (&AccessAuditService{}).GetAlerts("2026-11-19", "", false, 1)
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := fmt.Sprintf(tc.format, auditReadNoiseRows-1)
+			if len(got) != 1 || got[0].Email != want || got[0].HitCount != 1 {
+				t.Fatalf("alerts = %+v, want only %s with 1 hit", got, want)
+			}
+			t.Logf("audit rows read: %d", *read)
+			if *read > 5 {
+				t.Fatalf("GetAlerts read %d audit rows for limit 1, want <= 5", *read)
+			}
+		})
+	}
+}
+
+// SQLite's lower() folds ASCII only; splitting JOSÉ from josé would rank the merged
+// group by its parts and return carol first.
+func TestGetAlertsGlobalLimitMergesUnicodeCaseVariants(t *testing.T) {
+	initAuditTestDB(t)
+	rows := []model.AccessAuditAlert{
+		{CreatedAt: 10, Date: "2026-11-19", Email: "JOSÉ", AlertType: AuditAlertSensitiveDomain, Severity: AuditRiskHigh, RuleName: "r", Target: "x.example", HitCount: 2, Acked: true},
+		{CreatedAt: 10, Date: "2026-11-19", Email: "josé", AlertType: AuditAlertSensitiveDomain, Severity: AuditRiskWarn, RuleName: "r", Target: "x.example", HitCount: 3},
+		{CreatedAt: 500, Date: "2026-11-19", Email: "carol", AlertType: AuditAlertSensitiveDomain, Severity: AuditRiskWarn, RuleName: "r", Target: "x.example", HitCount: 1},
+	}
+	if err := database.GetDB().Create(&rows).Error; err != nil {
+		t.Fatal(err)
+	}
+	got, err := (&AccessAuditService{}).GetAlerts("", "", false, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || got[0].Identity != "raw/josé" || got[0].Acked || got[0].Severity != AuditRiskHigh || got[0].HitCount != 5 {
+		t.Fatalf("alerts = %+v, want raw/josé unacked high with 5 hits", got)
+	}
+}
+
+var auditProbeVisits atomic.Int64
+
+// The probe driver shadows each audit table with a TEMP view whose filter counts every
+// row SQLite visits; simple views are flattened, so the real indexes still drive the plan.
+func init() {
+	sql.Register("sqlite3_audit_probe", &sqlite3.SQLiteDriver{ConnectHook: func(c *sqlite3.SQLiteConn) error {
+		if err := database.RegisterSQLiteFunctions(c); err != nil {
+			return err
+		}
+		if err := c.RegisterFunc("audit_probe_visit", func() bool { auditProbeVisits.Add(1); return true }, false); err != nil {
+			return err
+		}
+		for _, table := range []string{auditAlertsTable, auditDailiesTable, auditClientIPsTable} {
+			if _, err := c.Exec(fmt.Sprintf("CREATE TEMP VIEW %[1]s AS SELECT * FROM main.%[1]s WHERE audit_probe_visit()", table), nil); err != nil {
+				return err
+			}
+		}
+		return nil
+	}})
+}
+
+func openAuditProbeDB(t *testing.T, path string) *gorm.DB {
+	t.Helper()
+	probe, err := gorm.Open(sqlite.New(sqlite.Config{DriverName: "sqlite3_audit_probe", DSN: path}), &gorm.Config{Logger: logger.Discard})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sqlDB, err := probe.DB()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = sqlDB.Close() })
+	return probe
+}
+
+func TestAccessAuditIdentityReadsBoundSQLiteRowsVisited(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "x-ui.db")
+	dbtest.InitDB(t, path)
+	db := database.GetDB()
+	const date = "2026-11-19"
+	var alerts []model.AccessAuditAlert
+	var daily []model.AccessAuditDaily
+	var ips []model.AccessAuditClientIP
+	for i := range auditReadNoiseRows {
+		// Unrelated identities share the target's case-variant prefix or are non-ASCII.
+		email := []string{"用户-%04d", "zoë-%04d", "ZOË%04d", "noise-%04d"}[i%4]
+		email = fmt.Sprintf(email, i)
+		alerts = append(alerts, model.AccessAuditAlert{
+			CreatedAt: int64(1000 + i), Date: date, Email: email, AlertType: AuditAlertSensitiveDomain,
+			Severity: AuditRiskWarn, RuleName: "noise-rule", Target: "n.example", HitCount: 1,
+		})
+		daily = append(daily, model.AccessAuditDaily{Date: date, Email: email, RootDomain: "n.example", Domain: "n.example", Port: 443, Category: AuditCatOther, HitCount: 1})
+		ips = append(ips, model.AccessAuditClientIP{Date: date, Email: email, SrcIP: fmt.Sprintf("10.%d.%d.1", i/250, i%250), Subnet: "10.0.0.0/8", HitCount: 1})
+	}
+	for _, spelling := range []string{"ZOË", " zoë", "Zoë　"} {
+		alerts = append(alerts, model.AccessAuditAlert{
+			CreatedAt: 5000, Date: date, Email: spelling, AlertType: AuditAlertSensitiveDomain,
+			Severity: AuditRiskHigh, RuleName: "r", Target: "x.example", HitCount: 2,
+		})
+		daily = append(daily, model.AccessAuditDaily{Date: date, Email: spelling, RootDomain: "github.com", Domain: "github.com", Port: 443, Category: AuditCatAIDev, HitCount: 4})
+		ips = append(ips, model.AccessAuditClientIP{Date: date, Email: spelling, SrcIP: "198.51.100.7", Subnet: "198.51.100.0/24", HitCount: 1})
+	}
+	for _, rows := range []any{&alerts, &daily, &ips} {
+		if err := db.CreateInBatches(rows, 500).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	probe := openAuditProbeDB(t, path)
+	svc := &AccessAuditService{}
+	const maxVisits = 150
+
+	for _, query := range []string{"zoë", "noise-0003", "用户-0000"} {
+		t.Run("GetAlerts "+query, func(t *testing.T) {
+			auditProbeVisits.Store(0)
+			var got []model.AccessAuditAlert
+			err := database.ReadSnapshot(probe, func(tx *gorm.DB) (err error) {
+				got, err = readAuditAlerts(tx, "", query, false, 1)
+				return err
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(got) != 1 {
+				t.Fatalf("alerts = %+v, want 1 alert", got)
+			}
+			if query == "zoë" && got[0].HitCount != 6 {
+				t.Fatalf("zoë alert = %+v, want the three spellings merged into 6 hits", got[0])
+			}
+			visits := auditProbeVisits.Load()
+			t.Logf("SQLite audit rows visited (GetAlerts): %d", visits)
+			if visits > maxVisits {
+				t.Fatalf("GetAlerts visited %d audit rows in SQLite, want <= %d", visits, maxVisits)
+			}
+		})
+
+		t.Run("GetClientDetail "+query, func(t *testing.T) {
+			auditProbeVisits.Store(0)
+			var detail AuditClientDetailResponse
+			err := database.ReadSnapshot(probe, func(tx *gorm.DB) (err error) {
+				detail, err = svc.readClientDetail(tx, DefaultAuditConfig(), query, date, 1, false, AuditAllSources)
+				return err
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			wantHits, wantAlerts := int64(1), 1
+			if query == "zoë" {
+				wantHits, wantAlerts = 12, 1
+			}
+			if detail.TotalHits != wantHits || len(detail.Alerts) != wantAlerts {
+				t.Fatalf("detail hits=%d alerts=%+v, want %d hits and %d alert", detail.TotalHits, detail.Alerts, wantHits, wantAlerts)
+			}
+			if query == "zoë" && detail.Alerts[0].HitCount != 6 {
+				t.Fatalf("zoë alert = %+v, want the three spellings merged into 6 hits", detail.Alerts[0])
+			}
+			visits := auditProbeVisits.Load()
+			t.Logf("SQLite audit rows visited (GetClientDetail): %d", visits)
+			if visits > maxVisits {
+				t.Fatalf("GetClientDetail visited %d audit rows in SQLite, want <= %d", visits, maxVisits)
+			}
+		})
+	}
+}
+
+// The index walk must return exactly the stored spellings Go folds into each query.
+func TestAuditEmailSpellingsMatchesGoFold(t *testing.T) {
+	initAuditTestDB(t)
+	stored := []string{
+		"kim", "KIM", "Kim", "\tkim\n", "kim ", "　Kim ", "kimx", "ki", "k im",
+		"İstanbul", "istanbul", "ıstanbul", "ISTANBUL", "\xffkim", "�kim", "zoë", "ZOË", "zoe",
+	}
+	for i, email := range stored {
+		row := model.AccessAuditDaily{Date: "2026-11-19", Email: email, RootDomain: "x.example", Domain: fmt.Sprintf("d%d.example", i), Port: 443, HitCount: 1}
+		if err := database.GetDB().Create(&row).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, folds := range [][]string{{"kim"}, {"istanbul", "zoë"}, {"�kim"}, {"nobody"}} {
+		t.Run(strings.Join(folds, ","), func(t *testing.T) {
+			got, err := auditEmailSpellings(database.GetDB(), auditDailiesTable, folds)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var want []string
+			for _, email := range stored {
+				if slices.Contains(folds, auditIdentityFold(email)) {
+					want = append(want, email)
+				}
+			}
+			slices.Sort(got)
+			slices.Sort(want)
+			if !slices.Equal(got, want) {
+				t.Fatalf("spellings = %q, want %q", got, want)
 			}
 		})
 	}

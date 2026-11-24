@@ -473,6 +473,11 @@ describe('AuditPage', () => {
       renderAuditPage();
       const inspectButtons = await screen.findAllByRole('button', { name: /Inspect/ });
       expect(inspectButtons).toHaveLength(2);
+      const [acctClientRow, rawClientRow] = inspectButtons.map((btn) => btn.closest('tr'));
+      expect(acctClientRow?.textContent).toContain('#3');
+      expect(acctClientRow?.textContent).not.toContain('Unbound');
+      expect(rawClientRow?.textContent).toContain('Unbound');
+      expect(rawClientRow?.textContent).not.toContain('#3');
       expect(errorSpy.mock.calls.some((args) => String(args[0]).includes('same key'))).toBe(false);
 
       fireEvent.click(inspectButtons[1]);
@@ -505,6 +510,43 @@ describe('AuditPage', () => {
     } finally {
       errorSpy.mockRestore();
     }
+  });
+
+  // Both rows show the same name, target and severity; only the identity hint tells
+  // the admin which one Ack will acknowledge.
+  it('labels same-named alert rows by stable identity and acks the clicked row', async () => {
+    const sent: SentRequest[] = [];
+    stubAuditBackend(sent, [], [], {
+      alerts: [
+        { ...SSH_ALERT, id: 101, email: 'conflict-user', identity: 'account/3' },
+        { ...SSH_ALERT, id: 102, email: 'conflict-user', identity: 'raw/conflict-user' },
+      ],
+    });
+
+    renderAuditPage();
+    fireEvent.click(await screen.findByRole('tab', { name: /Security Alerts/ }));
+    const clientBtns = await screen.findAllByRole('button', { name: 'conflict-user' });
+    const [accountRow, rawRow] = clientBtns.map((btn) => btn.closest('tr'));
+    expect(accountRow?.textContent).toContain('#3');
+    expect(accountRow?.textContent).not.toContain('Unbound');
+    expect(rawRow?.textContent).toContain('Unbound');
+    expect(rawRow?.textContent).not.toContain('#3');
+
+    const rawAck = Array.from(rawRow?.querySelectorAll('button') ?? []).find((btn) =>
+      btn.textContent?.includes('Ack'),
+    );
+    if (!rawAck) throw new Error('raw row has no Ack button');
+    fireEvent.click(rawAck);
+    await waitFor(() => expect(sent).toHaveLength(1));
+    expect(sent[0].url).toBe('/panel/api/audit/alerts/ack/102');
+
+    const accountAck = Array.from(accountRow?.querySelectorAll('button') ?? []).find((btn) =>
+      btn.textContent?.includes('Ack'),
+    );
+    if (!accountAck) throw new Error('account row has no Ack button');
+    fireEvent.click(accountAck);
+    await waitFor(() => expect(sent).toHaveLength(2));
+    expect(sent[1].url).toBe('/panel/api/audit/alerts/ack/101');
   });
 
   it('falls back to email when legacy rows omit identity', async () => {

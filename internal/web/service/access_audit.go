@@ -1330,6 +1330,20 @@ func topKeysByCount(m map[string]int64, limit int) []string {
 // GetClientDetail returns categorized root domains, source IPs, and alerts for one
 // client; nodeID narrows domains and IPs to one source (AuditAllSources for all).
 func (s *AccessAuditService) GetClientDetail(email, dateStr string, days int, hideNoise bool, nodeID int) (AuditClientDetailResponse, error) {
+	db := database.GetDB()
+	if db == nil || email == "" {
+		return s.readClientDetail(nil, DefaultAuditConfig(), email, dateStr, days, hideNoise, nodeID)
+	}
+	cfg := s.GetConfig()
+	var resp AuditClientDetailResponse
+	err := database.ReadSnapshot(db, func(tx *gorm.DB) (err error) {
+		resp, err = s.readClientDetail(tx, cfg, email, dateStr, days, hideNoise, nodeID)
+		return err
+	})
+	return resp, err
+}
+
+func (s *AccessAuditService) readClientDetail(db *gorm.DB, cfg AuditConfig, email, dateStr string, days int, hideNoise bool, nodeID int) (AuditClientDetailResponse, error) {
 	endDate, startDate, clampedDays := resolveDateRange(dateStr, days)
 	resp := AuditClientDetailResponse{
 		Email:      email,
@@ -1341,7 +1355,6 @@ func (s *AccessAuditService) GetClientDetail(email, dateStr string, days int, hi
 		SourceIPs:  []AuditClientIPView{},
 		Alerts:     []model.AccessAuditAlert{},
 	}
-	db := database.GetDB()
 	if db == nil || email == "" {
 		return resp, nil
 	}
@@ -1578,7 +1591,6 @@ func (s *AccessAuditService) GetClientDetail(email, dateStr string, days int, hi
 	sort.Slice(resp.SourceIPs, func(i, j int) bool {
 		return resp.SourceIPs[i].HitCount > resp.SourceIPs[j].HitCount
 	})
-	cfg := s.GetConfig()
 	loc := auditLocation()
 	resp.UniqueSubnets = effectivePublicNetworkCount(ipRows)
 	for _, dayRows := range byDate {
@@ -1641,6 +1653,18 @@ func (s *AccessAuditService) GetAlerts(dateStr, email string, onlyUnacked bool, 
 	if db == nil {
 		return []model.AccessAuditAlert{}, nil
 	}
+	var alerts []model.AccessAuditAlert
+	err := database.ReadSnapshot(db, func(tx *gorm.DB) (err error) {
+		alerts, err = readAuditAlerts(tx, dateStr, email, onlyUnacked, limit)
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+	return alerts, nil
+}
+
+func readAuditAlerts(db *gorm.DB, dateStr, email string, onlyUnacked bool, limit int) ([]model.AccessAuditAlert, error) {
 	idMap, err := loadAuditIdentityMap(db)
 	if err != nil {
 		return nil, err

@@ -77,6 +77,13 @@ function formatTs(sec?: number): string {
   return d.toLocaleString();
 }
 
+// Same-named account and unbound rows otherwise look identical before Ack acts on one.
+function identityHint(t: TFunction, identity?: string): string | null {
+  if (identity?.startsWith('account/')) return `#${identity.slice('account/'.length)}`;
+  if (identity?.startsWith('raw/')) return t('pages.audit.columns.unboundIdentity');
+  return null;
+}
+
 function splitLines(text: string): string[] {
   return text
     .split('\n')
@@ -448,12 +455,22 @@ export default function AuditPage() {
       title: t('pages.audit.columns.client'),
       dataIndex: 'email',
       key: 'email',
-      render: (email: string, row) => (
-        <Space orientation="vertical" size={2}>
-          <Typography.Text strong>{email}</Typography.Text>
-          {sourceTags(row.nodeIds)}
-        </Space>
-      ),
+      render: (email: string, row) => {
+        const hint = identityHint(t, row.identity);
+        return (
+          <Space orientation="vertical" size={2}>
+            <Space size={4} wrap>
+              <Typography.Text strong>{email}</Typography.Text>
+              {hint && (
+                <Typography.Text type="secondary" style={{ fontSize: 12 }} title={row.identity}>
+                  {hint}
+                </Typography.Text>
+              )}
+            </Space>
+            {sourceTags(row.nodeIds)}
+          </Space>
+        );
+      },
     },
     {
       title: t('pages.audit.columns.riskStatus'),
@@ -550,16 +567,26 @@ export default function AuditPage() {
       dataIndex: 'email',
       key: 'email',
       width: 130,
-      render: (email: string, row) => (
-        <Button
-          type="link"
-          size="small"
-          style={{ padding: 0 }}
-          onClick={() => openClientDetail(row.identity || email, email)}
-        >
-          {email}
-        </Button>
-      ),
+      render: (email: string, row) => {
+        const hint = identityHint(t, row.identity);
+        return (
+          <Space size={4} wrap>
+            <Button
+              type="link"
+              size="small"
+              style={{ padding: 0 }}
+              onClick={() => openClientDetail(row.identity || email, email)}
+            >
+              {email}
+            </Button>
+            {hint && (
+              <Typography.Text type="secondary" style={{ fontSize: 12 }} title={row.identity}>
+                {hint}
+              </Typography.Text>
+            )}
+          </Space>
+        );
+      },
     },
     {
       title: t('pages.audit.columns.type'),

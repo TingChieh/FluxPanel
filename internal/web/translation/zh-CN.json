@@ -2004,6 +2004,7 @@
         "hits": "次数",
         "ack": "确认",
         "acked": "已确认",
+        "unboundIdentity": "未绑定",
         "domain": "域名",
         "category": "分类",
         "port": "端口",

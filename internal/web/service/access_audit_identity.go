@@ -46,8 +46,9 @@ func (k auditIdentityKey) stableIdentity() string {
 	return ""
 }
 
+// auditIdentityFold must stay the unicode_fold() SQL partitions group by.
 func auditIdentityFold(s string) string {
-	return strings.ToLower(strings.TrimSpace(s))
+	return database.FoldIdentity(s)
 }
 
 func formatAuditAccountKey(accountID int) string {
