@@ -219,12 +219,10 @@ func (s *ClientService) ImportClients(inboundSvc *InboundService, items []Client
 
 	var (
 		txResult         BulkCreateResult
-		allInserted      []int
 		postCommitPushes []committedInboundPush
 	)
 	if txErr := runSerializedTx(func(tx *gorm.DB) error {
 		txResult = BulkCreateResult{}
-		allInserted = nil
 		postCommitPushes = nil
 
 		skip := func(email, reason string) {
@@ -682,19 +680,19 @@ func (s *ClientService) ImportClients(inboundSvc *InboundService, items []Client
 			orphanInserted = append(orphanInserted, orphanSrc[i])
 		}
 
-		allInserted = make([]int, 0, len(attachedInsertedIdx)+len(orphanInserted))
+		allInserted := make([]int, 0, len(attachedInsertedIdx)+len(orphanInserted))
 		allInserted = append(allInserted, attachedInsertedIdx...)
 		allInserted = append(allInserted, orphanInserted...)
 
-		return applyPortableAccountsTx(tx, items, allInserted)
+		if err := applyPortableAccountsTx(tx, items, allInserted); err != nil {
+			return err
+		}
+		return applyPortableTrafficsTx(tx, inboundSvc, items, allInserted)
 	}); txErr != nil {
 		return BulkCreateResult{}, false, txErr
 	}
 
 	needRestart := pushCommittedInboundClients(inboundSvc, postCommitPushes)
-	if err := applyPortableTraffics(inboundSvc, items, allInserted); err != nil {
-		return txResult, needRestart, err
-	}
 	return txResult, needRestart, nil
 }
 
@@ -843,9 +841,9 @@ func applyPortableAccountsTx(tx *gorm.DB, items []ClientCreatePayload, inserted 
 	return nil
 }
 
-// applyPortableTraffics restores counters only for items that inserted a record,
-// batched at 400 rows per serialized transaction so large imports do not hold one long lock.
-func applyPortableTraffics(inboundSvc *InboundService, items []ClientCreatePayload, inserted []int) error {
+// applyPortableTrafficsTx restores counters only for items that inserted a record,
+// inside the single pre-commit serialized transaction so failures roll back atomically.
+func applyPortableTrafficsTx(tx *gorm.DB, inboundSvc *InboundService, items []ClientCreatePayload, inserted []int) error {
 	withTraffic := make([]int, 0, len(inserted))
 	for _, i := range inserted {
 		if items[i].Traffic != nil {
@@ -855,27 +853,14 @@ func applyPortableTraffics(inboundSvc *InboundService, items []ClientCreatePaylo
 	if len(withTraffic) == 0 {
 		return nil
 	}
-	const batchSize = 400
-	for start := 0; start < len(withTraffic); start += batchSize {
-		end := start + batchSize
-		if end > len(withTraffic) {
-			end = len(withTraffic)
-		}
-		batch := withTraffic[start:end]
-		if err := runSerializedTx(func(tx *gorm.DB) error {
-			emails := make([]string, 0, len(batch))
-			for _, i := range batch {
-				if err := applyPortableTraffic(tx, inboundSvc, items[i]); err != nil {
-					return err
-				}
-				emails = append(emails, strings.TrimSpace(items[i].Client.Email))
-			}
-			return adjustGroupBaselinesForRestoredTraffic(tx, emails)
-		}); err != nil {
+	emails := make([]string, 0, len(withTraffic))
+	for _, i := range withTraffic {
+		if err := applyPortableTraffic(tx, inboundSvc, items[i]); err != nil {
 			return err
 		}
+		emails = append(emails, strings.TrimSpace(items[i].Client.Email))
 	}
-	return nil
+	return adjustGroupBaselinesForRestoredTraffic(tx, emails)
 }
 
 // applyPortableTraffic writes the exported counters. Attached clients got their row

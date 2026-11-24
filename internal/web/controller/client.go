@@ -555,8 +555,8 @@ func (a *ClientController) importClients(c *gin.Context) {
 		return
 	}
 	result, needRestart, err := a.clientService.ImportClients(&a.inboundService, items)
-	// Flagged before the error check: a failed traffic restore still leaves the
-	// clients created before it committed, and those need the restart and refresh.
+	// Flagged before the error check: if a future path leaves partial commits before
+	// failing, callers still need restart/refresh signals; atomic rollbacks return false/0.
 	if needRestart {
 		a.xrayService.SetToNeedRestart()
 	}

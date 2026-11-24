@@ -1237,6 +1237,87 @@ func TestImportClientsFaultInjectionAtomicZeroResidue(t *testing.T) {
 		assertNoPartialImportState(t, inboundSvc, ib1.Id, []string{attachedEmail, orphanEmail}, []string{"sif-acct"})
 		assertNoPartialImportState(t, inboundSvc, ib2.Id, []string{attachedEmail, orphanEmail}, []string{"sif-acct"})
 	})
+
+	t.Run("traffic restore failure rolls back entire import before runtime push", func(t *testing.T) {
+		setupBulkDB(t)
+		spy := &recordingLocalRuntime{}
+		installRecordingRuntime(t, spy)
+
+		svc := &ClientService{}
+		inboundSvc := &InboundService{}
+		ib := mkInbound(t, 26125, model.VLESS, `{"clients":[]}`)
+		db := database.GetDB()
+		if err := db.Exec(`CREATE TRIGGER fail_portable_traffic_restore BEFORE UPDATE OF up ON client_traffics
+			BEGIN SELECT RAISE(ABORT, 'injected traffic restore failure'); END`).Error; err != nil {
+			t.Fatal(err)
+		}
+
+		const attachedEmail = "traffic-fail-attached@example"
+		const orphanEmail = "traffic-fail-orphan@example"
+		res, needRestart, err := svc.ImportClients(inboundSvc, []ClientCreatePayload{
+			{
+				Client:     model.Client{Email: attachedEmail, SubID: "sub-tfa", Enable: true, ID: "16161616-1616-1616-1616-161616161616"},
+				InboundIds: []int{ib.Id},
+				Traffic:    &ClientPortableTraffic{Up: 100, Down: 200},
+				Account:    &ClientAccountPortable{Name: "tf-acct", Enable: true},
+				LandingTag: "to-exit-a",
+			},
+			{
+				Client:     model.Client{Email: orphanEmail, SubID: "sub-tfo", Enable: true, ID: "16161616-1616-1616-1616-161616161617"},
+				Traffic:    &ClientPortableTraffic{Up: 300, Down: 400},
+				Account:    &ClientAccountPortable{Name: "tf-acct", Enable: true},
+				LandingTag: "to-exit-b",
+			},
+		})
+		if err == nil {
+			t.Fatal("ImportClients succeeded despite injected traffic restore failure")
+		}
+		if res.Created != 0 || needRestart {
+			t.Fatalf("ImportClients = (%+v, needRestart=%v), want Created=0 needRestart=false", res, needRestart)
+		}
+		if ops := spy.snapshotOps(); len(ops) != 0 {
+			t.Fatalf("rolled-back import pushed runtime ops: %+v", ops)
+		}
+		assertNoPartialImportState(t, inboundSvc, ib.Id, []string{attachedEmail, orphanEmail}, []string{"tf-acct"})
+	})
+
+	t.Run("success pushes attached client to live runtime without restart while AddUser error flags restart", func(t *testing.T) {
+		setupBulkDB(t)
+		spy := &recordingLocalRuntime{}
+		installRecordingRuntime(t, spy)
+
+		svc := &ClientService{}
+		inboundSvc := &InboundService{}
+		ib := mkInbound(t, 26126, model.VLESS, `{"clients":[]}`)
+
+		const okEmail = "rt-ok@example"
+		res, needRestart, err := svc.ImportClients(inboundSvc, []ClientCreatePayload{{
+			Client:     model.Client{Email: okEmail, SubID: "sub-rt-ok", Enable: true, ID: "17171717-1717-1717-1717-171717171717"},
+			InboundIds: []int{ib.Id},
+			Traffic:    &ClientPortableTraffic{Up: 77, Down: 88},
+		}})
+		if err != nil || res.Created != 1 || needRestart {
+			t.Fatalf("ImportClients success = (%+v, needRestart=%v, err=%v), want Created=1 needRestart=false nil err", res, needRestart, err)
+		}
+		if ops := spy.snapshotOps(); len(ops) != 1 || ops[0].op != "AddUser" || ops[0].email != okEmail {
+			t.Fatalf("runtime ops = %+v, want single AddUser for %s", ops, okEmail)
+		}
+
+		const failEmail = "rt-fail@example"
+		spy.failAddEmail = failEmail
+		res2, needRestart2, err2 := svc.ImportClients(inboundSvc, []ClientCreatePayload{{
+			Client:     model.Client{Email: failEmail, SubID: "sub-rt-fail", Enable: true, ID: "17171717-1717-1717-1717-171717171718"},
+			InboundIds: []int{ib.Id},
+			Traffic:    &ClientPortableTraffic{Up: 99, Down: 111},
+		}})
+		if err2 != nil || res2.Created != 1 || !needRestart2 {
+			t.Fatalf("ImportClients AddUser error = (%+v, needRestart=%v, err=%v), want Created=1 needRestart=true nil err", res2, needRestart2, err2)
+		}
+		var traf xray.ClientTraffic
+		if err := database.GetDB().Where("email = ?", failEmail).First(&traf).Error; err != nil || traf.Up != 99 || traf.Down != 111 {
+			t.Fatalf("committed traffic = (%+v, %v), want up=99 down=111", traf, err)
+		}
+	})
 }
 
 func TestImportClientsConcurrentInboundDeleteDuringRejection(t *testing.T) {
