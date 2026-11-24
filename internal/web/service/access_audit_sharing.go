@@ -281,30 +281,6 @@ func upgradeLegacyConcurrentAlert(tx *gorm.DB, dateStr, email string) error {
 		Update("target", auditTargetConcurrentSubnets).Error
 }
 
-// dedupeLegacySharingAlerts hides a legacy "same-hour subnets" alert when a newer
-// "concurrent subnets" row exists for the same day/client, keeping untouched history.
-func dedupeLegacySharingAlerts(alerts []model.AccessAuditAlert) []model.AccessAuditAlert {
-	hasCurrent := make(map[auditPair]struct{})
-	for _, a := range alerts {
-		if a.AlertType == AuditAlertAccountSharing && a.RuleName == auditRuleConcurrentSubnets && a.Target == auditTargetConcurrentSubnets {
-			hasCurrent[auditPair{date: a.Date, email: a.Email}] = struct{}{}
-		}
-	}
-	if len(hasCurrent) == 0 {
-		return alerts
-	}
-	out := make([]model.AccessAuditAlert, 0, len(alerts))
-	for _, a := range alerts {
-		if a.AlertType == AuditAlertAccountSharing && a.RuleName == auditRuleConcurrentSubnets && a.Target == auditTargetLegacyConcurrentSubnets {
-			if _, dup := hasCurrent[auditPair{date: a.Date, email: a.Email}]; dup {
-				continue
-			}
-		}
-		out = append(out, a)
-	}
-	return out
-}
-
 // summarizeEffectiveNetworks deduplicates dual-stack activity with max(v4, v6)
 // and formats an explainable sorted summary of the dominant family's networks.
 func summarizeEffectiveNetworks(nets map[string]bool) (count int, summary string) {

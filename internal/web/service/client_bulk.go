@@ -3,7 +3,9 @@ package service
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"sort"
 	"strings"
 	"time"
 
@@ -832,6 +834,34 @@ func (s *ClientService) bulkAdjustInboundClients(
 	return res
 }
 
+// ErrBulkDeleteIncomplete indicates that BulkDelete skipped one or more eligible
+// existing client records because inbound cleanup failed or inbound settings were invalid.
+var ErrBulkDeleteIncomplete = errors.New("bulk delete left eligible client(s) undeleted")
+
+// BulkDeletePartialError reports the eligible clients that could not be removed.
+type BulkDeletePartialError struct {
+	Failed []BulkDeleteReport
+}
+
+func (e *BulkDeletePartialError) Error() string {
+	if len(e.Failed) == 0 {
+		return ErrBulkDeleteIncomplete.Error()
+	}
+	parts := make([]string, 0, len(e.Failed))
+	for _, r := range e.Failed {
+		parts = append(parts, fmt.Sprintf("%s: %s", r.Email, r.Reason))
+	}
+	return fmt.Sprintf("%s (%d): %s", ErrBulkDeleteIncomplete, len(e.Failed), strings.Join(parts, "; "))
+}
+
+func (e *BulkDeletePartialError) Unwrap() error {
+	return ErrBulkDeleteIncomplete
+}
+
+// testHookBulkDeleteBeforeInboundFanout is a test-only seam invoked in BulkDelete
+// after looking up inbound attachments and before fanning out inbound deletes.
+var testHookBulkDeleteBeforeInboundFanout func()
+
 // BulkDeleteResult mirrors BulkAdjustResult: total deleted plus per-email
 // skip reasons when an email could not be processed.
 type BulkDeleteResult struct {
@@ -908,6 +938,9 @@ func (s *ClientService) BulkDelete(inboundSvc *InboundService, emails []string, 
 
 	needRestart := false
 	delIds := sortedInboundIds(emailsByInbound)
+	if testHookBulkDeleteBeforeInboundFanout != nil {
+		testHookBulkDeleteBeforeInboundFanout()
+	}
 	delResults, delPanics := fanoutInboundResults(delIds, inboundFanoutConcurrency, func(i int) bulkInboundDeleteResult {
 		return s.bulkDelInboundClients(inboundSvc, delIds[i], emailsByInbound[delIds[i]], recordsByEmail, keepTraffic)
 	})
@@ -982,8 +1015,24 @@ func (s *ClientService) BulkDelete(inboundSvc *InboundService, emails []string, 
 	}
 
 	result.Deleted = len(successEmails)
-	for email, reason := range skippedReasons {
-		result.Skipped = append(result.Skipped, BulkDeleteReport{Email: email, Reason: reason})
+	skippedEmails := make([]string, 0, len(skippedReasons))
+	for email := range skippedReasons {
+		skippedEmails = append(skippedEmails, email)
+	}
+	sort.Strings(skippedEmails)
+	for _, email := range skippedEmails {
+		result.Skipped = append(result.Skipped, BulkDeleteReport{Email: email, Reason: skippedReasons[email]})
+	}
+	if len(failedEmails) > 0 {
+		sort.Strings(failedEmails)
+		failedReports := make([]BulkDeleteReport, 0, len(failedEmails))
+		for _, email := range failedEmails {
+			failedReports = append(failedReports, BulkDeleteReport{
+				Email:  email,
+				Reason: skippedReasons[email],
+			})
+		}
+		return result, needRestart, &BulkDeletePartialError{Failed: failedReports}
 	}
 	return result, needRestart, nil
 }
@@ -1012,6 +1061,11 @@ func (s *ClientService) bulkDelInboundClients(
 
 	oldInbound, err := inboundSvc.GetInbound(inboundId)
 	if err != nil {
+		// An inbound concurrently deleted before cleanup is already gone; detaching
+		// its stale client_inbounds rows and deleting the ClientRecord is safe.
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return res
+		}
 		logger.Error("Load Old Data Error")
 		for _, e := range emails {
 			res.perEmailSkipped[e] = err.Error()
@@ -1039,7 +1093,17 @@ func (s *ClientService) bulkDelInboundClients(
 		wantedEmails[email] = struct{}{}
 	}
 
-	interfaceClients, _ := settings["clients"].([]any)
+	var interfaceClients []any
+	if rawClients, hasClients := settings["clients"]; hasClients && rawClients != nil {
+		var ok bool
+		interfaceClients, ok = rawClients.([]any)
+		if !ok {
+			for email := range wantedEmails {
+				res.perEmailSkipped[email] = "invalid clients format in inbound settings"
+			}
+			return res
+		}
+	}
 	newClients := make([]any, 0, len(interfaceClients))
 	foundEmails := map[string]bool{}
 	enableByEmail := map[string]bool{}
@@ -1228,6 +1292,46 @@ type BulkCreateReport struct {
 }
 
 func (s *ClientService) BulkCreate(inboundSvc *InboundService, payloads []ClientCreatePayload) (BulkCreateResult, bool, error) {
+	hasAttr := false
+	for i := range payloads {
+		if portableAccountName(payloads[i].Account) != "" || strings.TrimSpace(payloads[i].LandingTag) != "" {
+			hasAttr = true
+			break
+		}
+	}
+	if hasAttr {
+		if err := runSerializedTx(func(tx *gorm.DB) error {
+			var allEmails []string
+			if err := tx.Model(&model.ClientRecord{}).Pluck("email", &allEmails).Error; err != nil {
+				return err
+			}
+			existingLower := make(map[string]struct{}, len(allEmails))
+			for _, e := range allEmails {
+				existingLower[strings.ToLower(strings.TrimSpace(e))] = struct{}{}
+			}
+			seen := make(map[string]struct{}, len(payloads))
+			for i := range payloads {
+				email := strings.TrimSpace(payloads[i].Client.Email)
+				if email == "" || len(payloads[i].InboundIds) == 0 {
+					continue
+				}
+				le := strings.ToLower(email)
+				if _, exists := existingLower[le]; exists {
+					continue
+				}
+				if _, dup := seen[le]; dup {
+					continue
+				}
+				seen[le] = struct{}{}
+				if err := validateClientAttributionRestore(tx, email, nil, portableAccountName(payloads[i].Account), payloads[i].LandingTag); err != nil {
+					return err
+				}
+			}
+			return nil
+		}); err != nil {
+			return BulkCreateResult{}, false, err
+		}
+	}
 	result, _, needRestart, err := s.bulkCreate(inboundSvc, payloads)
 	return result, needRestart, err
 }

@@ -2,6 +2,7 @@ package controller
 
 import (
 	"encoding/json"
+	"errors"
 	"net"
 	"strconv"
 	"strings"
@@ -364,7 +365,8 @@ func (a *InboundController) delAllInboundClients(c *gin.Context) {
 		return
 	}
 	result, needRestart, err := a.clientService.BulkDelete(&a.inboundService, emails, false)
-	if err != nil {
+	var partialErr *service.BulkDeletePartialError
+	if err != nil && !errors.As(err, &partialErr) {
 		jsonMsg(c, I18nWeb(c, "somethingWentWrong"), err)
 		return
 	}

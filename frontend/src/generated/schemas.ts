@@ -29,6 +29,10 @@ export const SCHEMAS: Record<string, unknown> = {
       "id": {
         "type": "integer"
       },
+      "identity": {
+        "example": "account/1",
+        "type": "string"
+      },
       "ruleName": {
         "type": "string"
       },
@@ -770,9 +774,23 @@ export const SCHEMAS: Record<string, unknown> = {
         "example": true,
         "type": "boolean"
       },
+      "identity": {
+        "example": "account/1",
+        "type": "string"
+      },
       "maxConcurrentSubnets": {
         "example": 1,
         "type": "integer"
+      },
+      "memberEmails": {
+        "example": [
+          "alice",
+          "alice__exit-a"
+        ],
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
       },
       "noiseHits": {
         "example": 300,
@@ -803,6 +821,7 @@ export const SCHEMAS: Record<string, unknown> = {
       "domains",
       "email",
       "hideNoise",
+      "identity",
       "maxConcurrentSubnets",
       "noiseHits",
       "sourceIps",
@@ -821,6 +840,16 @@ export const SCHEMAS: Record<string, unknown> = {
       "activeHours": {
         "example": 1536,
         "type": "integer"
+      },
+      "emails": {
+        "example": [
+          "alice__exit-a",
+          "alice__exit-b"
+        ],
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
       },
       "firstSeen": {
         "example": 1763510000,
@@ -882,6 +911,10 @@ export const SCHEMAS: Record<string, unknown> = {
         "format": "int64",
         "type": "integer"
       },
+      "identity": {
+        "example": "account/1",
+        "type": "string"
+      },
       "lastSeen": {
         "example": 1763540000,
         "format": "int64",
@@ -939,6 +972,7 @@ export const SCHEMAS: Record<string, unknown> = {
       "dailySharingAlert",
       "email",
       "highRiskHits",
+      "identity",
       "lastSeen",
       "maxConcurrentSubnets",
       "nodeIds",
@@ -1415,6 +1449,16 @@ export const SCHEMAS: Record<string, unknown> = {
         "example": "api.github.com",
         "type": "string"
       },
+      "emails": {
+        "example": [
+          "alice__exit-a",
+          "alice__exit-b"
+        ],
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      },
       "firstSeen": {
         "example": 1763510000,
         "format": "int64",
@@ -1439,6 +1483,16 @@ export const SCHEMAS: Record<string, unknown> = {
       "outbound": {
         "example": "direct",
         "type": "string"
+      },
+      "outbounds": {
+        "example": [
+          "to-exit-a",
+          "to-exit-b"
+        ],
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
       },
       "port": {
         "example": 443,
@@ -5142,6 +5196,427 @@ export const SCHEMAS: Record<string, unknown> = {
     ],
     "type": "object"
   },
+  "TrafficAccountChildItem": {
+    "description": "TrafficAccountChildItem summarizes one child email under a logical account.",
+    "properties": {
+      "clientId": {
+        "example": 12,
+        "type": "integer"
+      },
+      "downSpeed": {
+        "example": 262144,
+        "format": "int64",
+        "type": "integer"
+      },
+      "email": {
+        "example": "alice__exit-a",
+        "type": "string"
+      },
+      "enable": {
+        "example": true,
+        "type": "boolean"
+      },
+      "inboundIds": {
+        "example": [
+          1
+        ],
+        "items": {
+          "type": "integer"
+        },
+        "type": "array"
+      },
+      "isLegacy": {
+        "example": false,
+        "type": "boolean"
+      },
+      "landingTag": {
+        "example": "to-exit-a",
+        "type": "string"
+      },
+      "online": {
+        "example": true,
+        "type": "boolean"
+      },
+      "periodDown": {
+        "example": 1073741824,
+        "format": "int64",
+        "type": "integer"
+      },
+      "periodTotal": {
+        "example": 1342177280,
+        "format": "int64",
+        "type": "integer"
+      },
+      "periodUp": {
+        "example": 268435456,
+        "format": "int64",
+        "type": "integer"
+      },
+      "quotaDown": {
+        "example": 4294967296,
+        "format": "int64",
+        "type": "integer"
+      },
+      "quotaTotal": {
+        "example": 5368709120,
+        "format": "int64",
+        "type": "integer"
+      },
+      "quotaUp": {
+        "example": 1073741824,
+        "format": "int64",
+        "type": "integer"
+      },
+      "upSpeed": {
+        "example": 32768,
+        "format": "int64",
+        "type": "integer"
+      }
+    },
+    "required": [
+      "clientId",
+      "downSpeed",
+      "email",
+      "enable",
+      "inboundIds",
+      "isLegacy",
+      "landingTag",
+      "online",
+      "periodDown",
+      "periodTotal",
+      "periodUp",
+      "quotaDown",
+      "quotaTotal",
+      "quotaUp",
+      "upSpeed"
+    ],
+    "type": "object"
+  },
+  "TrafficAccountDetailResponse": {
+    "description": "TrafficAccountDetailResponse is returned by GET /panel/api/traffic/account/:id.",
+    "properties": {
+      "accountId": {
+        "example": 1,
+        "type": "integer"
+      },
+      "anchor": {
+        "example": "2026-11-20",
+        "type": "string"
+      },
+      "bucketUnit": {
+        "example": "hour",
+        "type": "string"
+      },
+      "children": {
+        "items": {
+          "$ref": "#/components/schemas/TrafficAccountChildItem"
+        },
+        "type": "array"
+      },
+      "comment": {
+        "example": "Primary account",
+        "type": "string"
+      },
+      "downSpeed": {
+        "example": 524288,
+        "format": "int64",
+        "type": "integer"
+      },
+      "enable": {
+        "example": true,
+        "type": "boolean"
+      },
+      "group": {
+        "example": "vip",
+        "type": "string"
+      },
+      "hasUnattributedHistory": {
+        "example": false,
+        "type": "boolean"
+      },
+      "landingSeries": {
+        "items": {
+          "$ref": "#/components/schemas/TrafficLandingSeries"
+        },
+        "type": "array"
+      },
+      "landings": {
+        "items": {
+          "$ref": "#/components/schemas/TrafficLandingBreakdownItem"
+        },
+        "type": "array"
+      },
+      "legacyDown": {
+        "example": 0,
+        "format": "int64",
+        "type": "integer"
+      },
+      "legacyTotal": {
+        "example": 0,
+        "format": "int64",
+        "type": "integer"
+      },
+      "legacyUp": {
+        "example": 0,
+        "format": "int64",
+        "type": "integer"
+      },
+      "name": {
+        "example": "alice",
+        "type": "string"
+      },
+      "nodes": {
+        "items": {
+          "$ref": "#/components/schemas/TrafficNodeBreakdownItem"
+        },
+        "type": "array"
+      },
+      "online": {
+        "example": true,
+        "type": "boolean"
+      },
+      "period": {
+        "example": "day",
+        "type": "string"
+      },
+      "quota": {
+        "$ref": "#/components/schemas/TrafficAccountQuotaSummary"
+      },
+      "rangeEnd": {
+        "example": "2026-11-20",
+        "type": "string"
+      },
+      "rangeStart": {
+        "example": "2026-11-20",
+        "type": "string"
+      },
+      "series": {
+        "items": {
+          "$ref": "#/components/schemas/TrafficSeriesPoint"
+        },
+        "type": "array"
+      },
+      "summary": {
+        "$ref": "#/components/schemas/TrafficSummaryMetrics"
+      },
+      "upSpeed": {
+        "example": 65536,
+        "format": "int64",
+        "type": "integer"
+      }
+    },
+    "required": [
+      "accountId",
+      "anchor",
+      "bucketUnit",
+      "children",
+      "comment",
+      "downSpeed",
+      "enable",
+      "group",
+      "hasUnattributedHistory",
+      "landingSeries",
+      "landings",
+      "legacyDown",
+      "legacyTotal",
+      "legacyUp",
+      "name",
+      "nodes",
+      "online",
+      "period",
+      "quota",
+      "rangeEnd",
+      "rangeStart",
+      "series",
+      "summary",
+      "upSpeed"
+    ],
+    "type": "object"
+  },
+  "TrafficAccountLandingItem": {
+    "description": "TrafficAccountLandingItem holds one logical account row in the landing traffic matrix.",
+    "properties": {
+      "accountId": {
+        "example": 1,
+        "type": "integer"
+      },
+      "byLanding": {
+        "additionalProperties": {
+          "$ref": "#/components/schemas/TrafficLandingCell"
+        },
+        "type": "object"
+      },
+      "down": {
+        "example": 1073741824,
+        "format": "int64",
+        "type": "integer"
+      },
+      "downSpeed": {
+        "example": 524288,
+        "format": "int64",
+        "type": "integer"
+      },
+      "enable": {
+        "example": true,
+        "type": "boolean"
+      },
+      "legacyDown": {
+        "example": 0,
+        "format": "int64",
+        "type": "integer"
+      },
+      "legacyTotal": {
+        "example": 0,
+        "format": "int64",
+        "type": "integer"
+      },
+      "legacyUp": {
+        "example": 0,
+        "format": "int64",
+        "type": "integer"
+      },
+      "name": {
+        "example": "alice",
+        "type": "string"
+      },
+      "nodes": {
+        "items": {
+          "$ref": "#/components/schemas/TrafficNodeBreakdownItem"
+        },
+        "type": "array"
+      },
+      "online": {
+        "example": true,
+        "type": "boolean"
+      },
+      "sharePct": {
+        "example": 25,
+        "type": "number"
+      },
+      "total": {
+        "example": 1342177280,
+        "format": "int64",
+        "type": "integer"
+      },
+      "up": {
+        "example": 268435456,
+        "format": "int64",
+        "type": "integer"
+      },
+      "upSpeed": {
+        "example": 65536,
+        "format": "int64",
+        "type": "integer"
+      }
+    },
+    "required": [
+      "accountId",
+      "byLanding",
+      "down",
+      "downSpeed",
+      "enable",
+      "legacyDown",
+      "legacyTotal",
+      "legacyUp",
+      "name",
+      "nodes",
+      "online",
+      "sharePct",
+      "total",
+      "up",
+      "upSpeed"
+    ],
+    "type": "object"
+  },
+  "TrafficAccountQuotaSummary": {
+    "description": "TrafficAccountQuotaSummary summarizes shared quota, expiry, and renewal state for an account.",
+    "properties": {
+      "depleted": {
+        "example": false,
+        "type": "boolean"
+      },
+      "expired": {
+        "example": false,
+        "type": "boolean"
+      },
+      "expiryTime": {
+        "example": 1735689600000,
+        "format": "int64",
+        "type": "integer"
+      },
+      "remaining": {
+        "example": 5368709120,
+        "format": "int64",
+        "type": "integer"
+      },
+      "reset": {
+        "example": 0,
+        "type": "integer"
+      },
+      "resetCount": {
+        "example": 0,
+        "type": "integer"
+      },
+      "resetDay": {
+        "example": 0,
+        "type": "integer"
+      },
+      "resetMax": {
+        "example": 0,
+        "type": "integer"
+      },
+      "resetWeekday": {
+        "example": 0,
+        "type": "integer"
+      },
+      "totalGB": {
+        "example": 10737418240,
+        "format": "int64",
+        "type": "integer"
+      },
+      "trafficReset": {
+        "example": "never",
+        "type": "string"
+      },
+      "trafficResetDay": {
+        "example": 1,
+        "type": "integer"
+      },
+      "usedDown": {
+        "example": 4294967296,
+        "format": "int64",
+        "type": "integer"
+      },
+      "usedTotal": {
+        "example": 5368709120,
+        "format": "int64",
+        "type": "integer"
+      },
+      "usedUp": {
+        "example": 1073741824,
+        "format": "int64",
+        "type": "integer"
+      }
+    },
+    "required": [
+      "depleted",
+      "expired",
+      "expiryTime",
+      "remaining",
+      "reset",
+      "resetCount",
+      "resetDay",
+      "resetMax",
+      "resetWeekday",
+      "totalGB",
+      "trafficReset",
+      "trafficResetDay",
+      "usedDown",
+      "usedTotal",
+      "usedUp"
+    ],
+    "type": "object"
+  },
   "TrafficClientBreakdownItem": {
     "description": "TrafficClientBreakdownItem holds one client's (or unattributed) share inside a node's detail drawer.",
     "properties": {
@@ -5340,6 +5815,224 @@ export const SCHEMAS: Record<string, unknown> = {
     },
     "required": [
       "items",
+      "page",
+      "pageSize",
+      "periodTotal",
+      "total"
+    ],
+    "type": "object"
+  },
+  "TrafficLandingBreakdownItem": {
+    "description": "TrafficLandingBreakdownItem holds one landing exit's usage and live speed for an account.",
+    "properties": {
+      "assigned": {
+        "example": true,
+        "type": "boolean"
+      },
+      "down": {
+        "example": 1073741824,
+        "format": "int64",
+        "type": "integer"
+      },
+      "downSpeed": {
+        "example": 262144,
+        "format": "int64",
+        "type": "integer"
+      },
+      "label": {
+        "example": "exit-a",
+        "type": "string"
+      },
+      "online": {
+        "example": true,
+        "type": "boolean"
+      },
+      "sharePct": {
+        "example": 50,
+        "type": "number"
+      },
+      "tag": {
+        "example": "to-exit-a",
+        "type": "string"
+      },
+      "total": {
+        "example": 1342177280,
+        "format": "int64",
+        "type": "integer"
+      },
+      "up": {
+        "example": 268435456,
+        "format": "int64",
+        "type": "integer"
+      },
+      "upSpeed": {
+        "example": 32768,
+        "format": "int64",
+        "type": "integer"
+      }
+    },
+    "required": [
+      "assigned",
+      "down",
+      "downSpeed",
+      "label",
+      "online",
+      "sharePct",
+      "tag",
+      "total",
+      "up",
+      "upSpeed"
+    ],
+    "type": "object"
+  },
+  "TrafficLandingCell": {
+    "description": "TrafficLandingCell holds one logical account's period usage on a single landing exit.",
+    "properties": {
+      "assigned": {
+        "example": true,
+        "type": "boolean"
+      },
+      "down": {
+        "example": 1073741824,
+        "format": "int64",
+        "type": "integer"
+      },
+      "sharePct": {
+        "example": 50,
+        "type": "number"
+      },
+      "total": {
+        "example": 1342177280,
+        "format": "int64",
+        "type": "integer"
+      },
+      "up": {
+        "example": 268435456,
+        "format": "int64",
+        "type": "integer"
+      }
+    },
+    "required": [
+      "assigned",
+      "down",
+      "sharePct",
+      "total",
+      "up"
+    ],
+    "type": "object"
+  },
+  "TrafficLandingColumn": {
+    "description": "TrafficLandingColumn summarizes one landing exit column across all logical accounts.",
+    "properties": {
+      "down": {
+        "example": 2147483648,
+        "format": "int64",
+        "type": "integer"
+      },
+      "label": {
+        "example": "exit-a",
+        "type": "string"
+      },
+      "sharePct": {
+        "example": 50,
+        "type": "number"
+      },
+      "tag": {
+        "example": "to-exit-a",
+        "type": "string"
+      },
+      "total": {
+        "example": 2684354560,
+        "format": "int64",
+        "type": "integer"
+      },
+      "up": {
+        "example": 536870912,
+        "format": "int64",
+        "type": "integer"
+      }
+    },
+    "required": [
+      "down",
+      "label",
+      "sharePct",
+      "tag",
+      "total",
+      "up"
+    ],
+    "type": "object"
+  },
+  "TrafficLandingSeries": {
+    "description": "TrafficLandingSeries holds one landing exit's (or legacy) time series for an account.",
+    "properties": {
+      "isLegacy": {
+        "example": false,
+        "type": "boolean"
+      },
+      "label": {
+        "example": "exit-a",
+        "type": "string"
+      },
+      "series": {
+        "items": {
+          "$ref": "#/components/schemas/TrafficSeriesPoint"
+        },
+        "type": "array"
+      },
+      "tag": {
+        "example": "to-exit-a",
+        "type": "string"
+      }
+    },
+    "required": [
+      "isLegacy",
+      "label",
+      "series",
+      "tag"
+    ],
+    "type": "object"
+  },
+  "TrafficLandingsResponse": {
+    "description": "TrafficLandingsResponse is returned by GET /panel/api/traffic/landings.",
+    "properties": {
+      "hasUnattributedHistory": {
+        "example": false,
+        "type": "boolean"
+      },
+      "items": {
+        "items": {
+          "$ref": "#/components/schemas/TrafficAccountLandingItem"
+        },
+        "type": "array"
+      },
+      "landings": {
+        "items": {
+          "$ref": "#/components/schemas/TrafficLandingColumn"
+        },
+        "type": "array"
+      },
+      "page": {
+        "example": 1,
+        "type": "integer"
+      },
+      "pageSize": {
+        "example": 25,
+        "type": "integer"
+      },
+      "periodTotal": {
+        "example": 5368709120,
+        "format": "int64",
+        "type": "integer"
+      },
+      "total": {
+        "example": 8,
+        "type": "integer"
+      }
+    },
+    "required": [
+      "hasUnattributedHistory",
+      "items",
+      "landings",
       "page",
       "pageSize",
       "periodTotal",

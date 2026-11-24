@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"strings"
@@ -931,6 +932,14 @@ func (s *ClientService) UpdateInboundClient(inboundSvc *InboundService, data *mo
 				return e
 			}
 			if renameTaken == 0 {
+				var oldRec model.ClientRecord
+				if e := tx.Where("email = ?", oldEmail).First(&oldRec).Error; e == nil {
+					if e := validateClientRenameTargetHistory(tx, &oldRec, clients[0].Email); e != nil {
+						return e
+					}
+				} else if !errors.Is(e, gorm.ErrRecordNotFound) {
+					return e
+				}
 				if e := tx.Model(&model.ClientRecord{}).Where("email = ?", oldEmail).Update("email", clients[0].Email).Error; e != nil {
 					return e
 				}

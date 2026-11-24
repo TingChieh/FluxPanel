@@ -194,3 +194,92 @@ func TestTrafficController_ClientsIncludesPerNodeBreakdown(t *testing.T) {
 		t.Fatalf("idle client nodes JSON = %s, want []", string(env.Obj.Items[1].Nodes))
 	}
 }
+
+func TestTrafficController_LandingsAndAccountDetailEndpoints(t *testing.T) {
+	engine := newTrafficControllerTestEngine(t)
+	db := database.GetDB()
+
+	now := time.Now().UTC()
+	today := now.Format("2006-01-02")
+	h := now.Truncate(time.Hour).Unix()
+
+	acc := model.ClientAccount{Name: "alice", Enable: true, TotalGB: 5000}
+	if err := db.Create(&acc).Error; err != nil {
+		t.Fatalf("create account: %v", err)
+	}
+	if err := db.Create(&[]model.ClientRecord{
+		{Email: "alice", UUID: "u0", SubID: "s0", Enable: true, AccountID: &acc.Id, LandingTag: "legacy"},
+		{Email: "alice__exit-a", UUID: "u1", SubID: "s1", Enable: true, AccountID: &acc.Id, LandingTag: "to-exit-a"},
+	}).Error; err != nil {
+		t.Fatalf("create clients: %v", err)
+	}
+	if err := db.Create(&[]model.TrafficHourly{
+		{HourBucket: h, NodeId: 0, Email: "alice", Up: 100, Down: 200},
+		{HourBucket: h, NodeId: 0, Email: "alice__exit-a", Up: 300, Down: 400},
+	}).Error; err != nil {
+		t.Fatalf("seed hourly: %v", err)
+	}
+
+	// Valid landings request.
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "/panel/api/traffic/landings?period=day&anchor="+today+"&sort=traffic&page=1&pageSize=25", nil)
+	engine.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /landings status = %d, want 200; body=%s", rec.Code, rec.Body.String())
+	}
+	var landingsEnv struct {
+		Success bool                            `json:"success"`
+		Obj     service.TrafficLandingsResponse `json:"obj"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &landingsEnv); err != nil {
+		t.Fatalf("unmarshal /landings: %v", err)
+	}
+	if !landingsEnv.Success || landingsEnv.Obj.PeriodTotal != 1000 || !landingsEnv.Obj.HasUnattributedHistory || len(landingsEnv.Obj.Items) != 1 {
+		t.Fatalf("unexpected /landings payload: %+v", landingsEnv.Obj)
+	}
+
+	// Valid account detail request.
+	rec2 := httptest.NewRecorder()
+	req2 := httptest.NewRequest(http.MethodGet, "/panel/api/traffic/account/1?period=day&anchor="+today, nil)
+	engine.ServeHTTP(rec2, req2)
+	if rec2.Code != http.StatusOK {
+		t.Fatalf("GET /account/1 status = %d, want 200; body=%s", rec2.Code, rec2.Body.String())
+	}
+	var detailEnv struct {
+		Success bool                                 `json:"success"`
+		Obj     service.TrafficAccountDetailResponse `json:"obj"`
+	}
+	if err := json.Unmarshal(rec2.Body.Bytes(), &detailEnv); err != nil {
+		t.Fatalf("unmarshal /account/1: %v", err)
+	}
+	if !detailEnv.Success || detailEnv.Obj.Name != "alice" || detailEnv.Obj.Summary.Total != 1000 || detailEnv.Obj.LegacyTotal != 300 {
+		t.Fatalf("unexpected /account/1 payload: %+v", detailEnv.Obj)
+	}
+
+	// Huge page parameters (including negative-wrap (page-1)*pageSize) must return 200 with empty items.
+	for _, p := range []string{"368934881474191034", "9223372036854775807"} {
+		hugeRec := httptest.NewRecorder()
+		engine.ServeHTTP(hugeRec, httptest.NewRequest(http.MethodGet, "/panel/api/traffic/landings?period=day&anchor="+today+"&page="+p+"&pageSize=25", nil))
+		if hugeRec.Code != http.StatusOK {
+			t.Fatalf("GET /landings page=%s status = %d, want 200; body=%s", p, hugeRec.Code, hugeRec.Body.String())
+		}
+	}
+
+	// Invalid params -> 400; missing account -> 404.
+	for _, tc := range []struct {
+		path string
+		want int
+	}{
+		{"/panel/api/traffic/landings?period=yearly", http.StatusBadRequest},
+		{"/panel/api/traffic/landings?sort=bogus", http.StatusBadRequest},
+		{"/panel/api/traffic/account/abc", http.StatusBadRequest},
+		{"/panel/api/traffic/account/0", http.StatusBadRequest},
+		{"/panel/api/traffic/account/99999", http.StatusNotFound},
+	} {
+		w := httptest.NewRecorder()
+		engine.ServeHTTP(w, httptest.NewRequest(http.MethodGet, tc.path, nil))
+		if w.Code != tc.want {
+			t.Fatalf("GET %s status = %d, want %d; body=%s", tc.path, w.Code, tc.want, w.Body.String())
+		}
+	}
+}

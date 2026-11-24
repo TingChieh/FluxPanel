@@ -160,6 +160,8 @@ const (
 
 func TestAccountCRUDAndBindRespectsCurrentInbounds(t *testing.T) {
 	dbtest.InitDB(t, filepath.Join(t.TempDir(), "x-ui.db"))
+	ResetTrafficLedgerForTest()
+	t.Cleanup(ResetTrafficLedgerForTest)
 	spy := &recordingLocalRuntime{}
 	installRecordingRuntime(t, spy)
 
@@ -282,6 +284,8 @@ func TestAccountCRUDAndBindRespectsCurrentInbounds(t *testing.T) {
 
 func TestAccountSharedQuotaAndGlobalTrafficMaxDisablesAllChildren(t *testing.T) {
 	dbtest.InitDB(t, filepath.Join(t.TempDir(), "x-ui.db"))
+	ResetTrafficLedgerForTest()
+	t.Cleanup(ResetTrafficLedgerForTest)
 	spy := &recordingLocalRuntime{}
 	installRecordingRuntime(t, spy)
 
@@ -406,6 +410,7 @@ func TestAccountSharedQuotaAndGlobalTrafficMaxDisablesAllChildren(t *testing.T) 
 func TestAccountDelayedExpiryActivationAutoRenewAndManualReset(t *testing.T) {
 	dbtest.InitDB(t, filepath.Join(t.TempDir(), "x-ui.db"))
 	ResetTrafficLedgerForTest()
+	t.Cleanup(ResetTrafficLedgerForTest)
 	spy := &recordingLocalRuntime{}
 	installRecordingRuntime(t, spy)
 
@@ -550,6 +555,8 @@ func TestAccountDelayedExpiryActivationAutoRenewAndManualReset(t *testing.T) {
 
 func TestAccountDelayedExpiryActivatesFromRemoteNodeTraffic(t *testing.T) {
 	dbtest.InitDB(t, filepath.Join(t.TempDir(), "remote.db"))
+	ResetTrafficLedgerForTest()
+	t.Cleanup(ResetTrafficLedgerForTest)
 	installRecordingRuntime(t, &recordingLocalRuntime{})
 
 	db := database.GetDB()
@@ -611,6 +618,8 @@ func TestAccountDelayedExpiryActivatesFromRemoteNodeTraffic(t *testing.T) {
 
 func TestAccountRestorePreservesManuallyDisabledChildren(t *testing.T) {
 	dbtest.InitDB(t, filepath.Join(t.TempDir(), "manual-disable.db"))
+	ResetTrafficLedgerForTest()
+	t.Cleanup(ResetTrafficLedgerForTest)
 	installRecordingRuntime(t, &recordingLocalRuntime{})
 
 	ib1 := seedSS2022Inbound(t, 20002, "inbound-20002", testSSKeyA)
@@ -735,6 +744,8 @@ func TestAccountRestorePreservesManuallyDisabledChildren(t *testing.T) {
 
 func TestAccountExportImportRoundTrip(t *testing.T) {
 	dbtest.InitDB(t, filepath.Join(t.TempDir(), "src.db"))
+	ResetTrafficLedgerForTest()
+	t.Cleanup(ResetTrafficLedgerForTest)
 	installRecordingRuntime(t, &recordingLocalRuntime{})
 
 	ib1 := seedSS2022Inbound(t, 20002, "inbound-20002", testSSKeyA)

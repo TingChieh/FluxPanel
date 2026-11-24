@@ -2,6 +2,7 @@ package service
 
 import (
 	"errors"
+	"fmt"
 	"sort"
 	"strings"
 	"time"
@@ -97,6 +98,143 @@ type ClientAccountPortable struct {
 	Group           string `json:"group,omitempty" example:"vip"`
 	SubID           string `json:"subId,omitempty" example:"acc-sub-001"`
 	Comment         string `json:"comment,omitempty" example:"Primary account"`
+}
+
+// ErrLandingTagReassignmentWithHistory rejects moving an email with existing traffic
+// history across landing buckets (including concrete <-> legacy) to prevent retroactive attribution.
+var ErrLandingTagReassignmentWithHistory = errors.New("cannot reassign landingTag for client with existing traffic history")
+
+func landingTagBucketEqual(a, b string) bool {
+	return landingTagBucketKey(a) == landingTagBucketKey(b)
+}
+
+func trafficTableHasPositiveRow(db *gorm.DB, modelPtr any, email string) (bool, error) {
+	var hit int
+	err := db.Model(modelPtr).
+		Select("1").
+		Where("email = ? AND (up > 0 OR down > 0)", email).
+		Limit(1).
+		Scan(&hit).Error
+	return hit == 1, err
+}
+
+func clientHasTrafficHistory(db *gorm.DB, email string) (bool, error) {
+	email = strings.TrimSpace(email)
+	if email == "" {
+		return false, nil
+	}
+	hasHist := false
+	err := WithTrafficLedgerReadLock(func() error {
+		for k, d := range SnapshotPendingTraffic() {
+			if k.Email == email && (d.Up > 0 || d.Down > 0) {
+				hasHist = true
+				return nil
+			}
+		}
+		for _, table := range []any{&model.TrafficHourly{}, &model.TrafficDaily{}, &xray.ClientTraffic{}} {
+			found, err := trafficTableHasPositiveRow(db, table, email)
+			if err != nil {
+				return err
+			}
+			if found {
+				hasHist = true
+				return nil
+			}
+		}
+		return nil
+	})
+	return hasHist, err
+}
+
+func validateLandingTagTransition(db *gorm.DB, email, prevTag, nextTag string) error {
+	if landingTagBucketEqual(prevTag, nextTag) {
+		return nil
+	}
+	hasHist, err := clientHasTrafficHistory(db, email)
+	if err != nil {
+		return err
+	}
+	if hasHist {
+		return fmt.Errorf("%w: %s (create/split a dedicated child email instead)", ErrLandingTagReassignmentWithHistory, email)
+	}
+	return nil
+}
+
+func portableAccountName(acc *ClientAccountPortable) string {
+	if acc == nil {
+		return ""
+	}
+	return strings.TrimSpace(acc.Name)
+}
+
+// validateClientAttributionRestore blocks restoring or attributing an email with residual
+// traffic history when the operation would assign or alter its account or concrete landing.
+func validateClientAttributionRestore(db *gorm.DB, email string, existing *model.ClientRecord, nextAccountName, nextLandingTag string) error {
+	email = strings.TrimSpace(email)
+	nextAccountName = strings.TrimSpace(nextAccountName)
+	nextLandingTag = strings.TrimSpace(nextLandingTag)
+	if email == "" {
+		return nil
+	}
+	if existing == nil {
+		if nextAccountName == "" && landingTagBucketKey(nextLandingTag) == "" {
+			return nil
+		}
+		hasHist, err := clientHasTrafficHistory(db, email)
+		if err != nil {
+			return err
+		}
+		if hasHist {
+			return fmt.Errorf("%w: %s (cannot restore email with historical traffic into account or landing attribution)", ErrLandingTagReassignmentWithHistory, email)
+		}
+		return nil
+	}
+	if nextLandingTag != "" {
+		if err := validateLandingTagTransition(db, email, existing.LandingTag, nextLandingTag); err != nil {
+			return err
+		}
+	}
+	if nextAccountName != "" {
+		sameAccount := false
+		if existing.AccountID != nil {
+			var acc model.ClientAccount
+			if err := db.Select("id", "name").First(&acc, *existing.AccountID).Error; err == nil {
+				sameAccount = accountNameKey(acc.Name) == accountNameKey(nextAccountName)
+			} else if !errors.Is(err, gorm.ErrRecordNotFound) {
+				return err
+			}
+		}
+		if !sameAccount {
+			hasHist, err := clientHasTrafficHistory(db, email)
+			if err != nil {
+				return err
+			}
+			if hasHist {
+				return fmt.Errorf("%w: %s (cannot reassign client with existing traffic history to another account)", ErrLandingTagReassignmentWithHistory, email)
+			}
+		}
+	}
+	return nil
+}
+
+// validateClientRenameTargetHistory rejects renaming an attributed client onto an email
+// that still has residual traffic history, preventing retroactive landing/account attribution.
+func validateClientRenameTargetHistory(db *gorm.DB, src *model.ClientRecord, newEmail string) error {
+	newEmail = strings.TrimSpace(newEmail)
+	if src == nil || newEmail == "" || src.Email == newEmail {
+		return nil
+	}
+	if src.AccountID == nil && landingTagBucketKey(src.LandingTag) == "" {
+		return nil
+	}
+	hasHist, err := clientHasTrafficHistory(db, newEmail)
+	if err != nil {
+		return err
+	}
+	if hasHist {
+		return fmt.Errorf("%w: %s (cannot rename attributed client onto email with existing traffic history)", ErrLandingTagReassignmentWithHistory, newEmail)
+	}
+	return nil
 }
 
 // AccountService manages logical user accounts and their shared lifecycle rules.
@@ -269,28 +407,6 @@ func (s *AccountService) Create(req ClientAccountMutation) (*model.ClientAccount
 	if err := validateAccountMutation(&req); err != nil {
 		return nil, err
 	}
-	db := database.GetDB()
-	var dup int64
-	if err := db.Model(&model.ClientAccount{}).
-		Where("LOWER(name) = LOWER(?)", req.Name).
-		Count(&dup).Error; err != nil {
-		return nil, err
-	}
-	if dup > 0 {
-		return nil, common.NewError("account already exists:", req.Name)
-	}
-	if req.SubID != "" {
-		var subDup int64
-		if err := db.Model(&model.ClientAccount{}).
-			Where("sub_id = ?", req.SubID).
-			Count(&subDup).Error; err != nil {
-			return nil, err
-		}
-		if subDup > 0 {
-			return nil, common.NewError("account subId already in use:", req.SubID)
-		}
-	}
-
 	enable := true
 	if req.Enable != nil {
 		enable = *req.Enable
@@ -314,16 +430,36 @@ func (s *AccountService) Create(req ClientAccountMutation) (*model.ClientAccount
 		CreatedAt:       now,
 		UpdatedAt:       now,
 	}
-	if err := db.Create(acc).Error; err != nil {
-		return nil, err
-	}
-	if !enable {
-		// GORM default:true drops explicit false on Create.
-		if err := db.Model(&model.ClientAccount{}).Where("id = ?", acc.Id).
-			UpdateColumn("enable", false).Error; err != nil {
-			return nil, err
+	err := database.GetDB().Transaction(func(tx *gorm.DB) error {
+		if err := ensureAccountNameAvailableTx(tx, req.Name, 0); err != nil {
+			return err
 		}
-		acc.Enable = false
+		if req.SubID != "" {
+			var subDup int64
+			if err := tx.Model(&model.ClientAccount{}).
+				Where("sub_id = ?", req.SubID).
+				Count(&subDup).Error; err != nil {
+				return err
+			}
+			if subDup > 0 {
+				return common.NewError("account subId already in use:", req.SubID)
+			}
+		}
+		if err := tx.Create(acc).Error; err != nil {
+			return err
+		}
+		if !enable {
+			// GORM default:true drops explicit false on Create.
+			if err := tx.Model(&model.ClientAccount{}).Where("id = ?", acc.Id).
+				UpdateColumn("enable", false).Error; err != nil {
+				return err
+			}
+			acc.Enable = false
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
 	}
 	return acc, nil
 }
@@ -340,27 +476,6 @@ func (s *AccountService) Update(inboundSvc *InboundService, clientSvc *ClientSer
 	if err := db.First(&existing, id).Error; err != nil {
 		return nil, false, err
 	}
-	var dup int64
-	if err := db.Model(&model.ClientAccount{}).
-		Where("LOWER(name) = LOWER(?) AND id <> ?", req.Name, id).
-		Count(&dup).Error; err != nil {
-		return nil, false, err
-	}
-	if dup > 0 {
-		return nil, false, common.NewError("account already exists:", req.Name)
-	}
-	if req.SubID != "" && req.SubID != existing.SubID {
-		var subDup int64
-		if err := db.Model(&model.ClientAccount{}).
-			Where("sub_id = ? AND id <> ?", req.SubID, id).
-			Count(&subDup).Error; err != nil {
-			return nil, false, err
-		}
-		if subDup > 0 {
-			return nil, false, common.NewError("account subId already in use:", req.SubID)
-		}
-	}
-
 	prevEnable := existing.Enable
 	prevTotalGB := existing.TotalGB
 	prevExpiry := existing.ExpiryTime
@@ -386,10 +501,33 @@ func (s *AccountService) Update(inboundSvc *InboundService, clientSvc *ClientSer
 		"comment":           req.Comment,
 		"updated_at":        now,
 	}
-	if err := db.Model(&model.ClientAccount{}).Where("id = ?", id).Updates(updates).Error; err != nil {
-		return nil, false, err
-	}
-	if err := db.First(&existing, id).Error; err != nil {
+	if err := db.Transaction(func(tx *gorm.DB) error {
+		var current model.ClientAccount
+		if err := tx.Select("id", "name").First(&current, id).Error; err != nil {
+			return err
+		}
+		// Legacy colliding rows keep non-name edits; audit lookups still fail closed on them.
+		if req.Name != current.Name {
+			if err := ensureAccountNameAvailableTx(tx, req.Name, id); err != nil {
+				return err
+			}
+		}
+		if req.SubID != "" && req.SubID != existing.SubID {
+			var subDup int64
+			if err := tx.Model(&model.ClientAccount{}).
+				Where("sub_id = ? AND id <> ?", req.SubID, id).
+				Count(&subDup).Error; err != nil {
+				return err
+			}
+			if subDup > 0 {
+				return common.NewError("account subId already in use:", req.SubID)
+			}
+		}
+		if err := tx.Model(&model.ClientAccount{}).Where("id = ?", id).Updates(updates).Error; err != nil {
+			return err
+		}
+		return tx.First(&existing, id).Error
+	}); err != nil {
 		return nil, false, err
 	}
 
@@ -485,9 +623,11 @@ func (s *AccountService) BindClients(inboundSvc *InboundService, clientSvc *Clie
 		return 0, false, common.NewError("invalid account id")
 	}
 	emails := trimmedUniqueEmails(req.Emails)
-	for e := range req.LandingByEmail {
+	landingByEmail := make(map[string]string, len(req.LandingByEmail))
+	for e, tag := range req.LandingByEmail {
 		trimmed := strings.TrimSpace(e)
 		if trimmed != "" {
+			landingByEmail[trimmed] = strings.TrimSpace(tag)
 			emails = trimmedUniqueEmails(append(emails, trimmed))
 		}
 	}
@@ -495,49 +635,68 @@ func (s *AccountService) BindClients(inboundSvc *InboundService, clientSvc *Clie
 		return 0, false, common.NewError("at least one client email is required")
 	}
 
-	db := database.GetDB()
-	var acc model.ClientAccount
-	if err := db.First(&acc, accountID).Error; err != nil {
-		return 0, false, err
-	}
-
-	var records []model.ClientRecord
-	for _, batch := range chunkStrings(emails, sqlInChunk) {
-		var page []model.ClientRecord
-		if err := db.Where("email IN ?", batch).Find(&page).Error; err != nil {
-			return 0, false, err
-		}
-		records = append(records, page...)
-	}
-	if len(records) != len(emails) {
-		found := make(map[string]struct{}, len(records))
-		for _, r := range records {
-			found[r.Email] = struct{}{}
-		}
-		for _, e := range emails {
-			if _, ok := found[e]; !ok {
-				return 0, false, common.NewError("client not found:", e)
-			}
-		}
-	}
-	for _, r := range records {
-		if r.AccountID != nil && *r.AccountID != accountID {
-			return 0, false, common.NewError("client already bound to another account:", r.Email)
-		}
-	}
-
 	defaultLanding := strings.TrimSpace(req.LandingTag)
 	now := time.Now().UnixMilli()
 	affected := 0
 	var enabledToDisable []string
-	if err := db.Transaction(func(tx *gorm.DB) error {
+
+	if err := runSerializedTx(func(tx *gorm.DB) error {
+		var acc model.ClientAccount
+		if err := tx.First(&acc, accountID).Error; err != nil {
+			return err
+		}
+
+		var records []model.ClientRecord
+		for _, batch := range chunkStrings(emails, sqlInChunk) {
+			var page []model.ClientRecord
+			if err := tx.Where("email IN ?", batch).Find(&page).Error; err != nil {
+				return err
+			}
+			records = append(records, page...)
+		}
+		if len(records) != len(emails) {
+			found := make(map[string]struct{}, len(records))
+			for _, r := range records {
+				found[r.Email] = struct{}{}
+			}
+			for _, e := range emails {
+				if _, ok := found[e]; !ok {
+					return common.NewError("client not found:", e)
+				}
+			}
+		}
+		for _, r := range records {
+			if r.AccountID != nil && *r.AccountID != accountID {
+				return common.NewError("client already bound to another account:", r.Email)
+			}
+		}
+
+		for _, r := range records {
+			nextLanding := ""
+			hasExplicit := false
+			if specific, ok := landingByEmail[r.Email]; ok {
+				nextLanding = specific
+				hasExplicit = true
+			} else if defaultLanding != "" {
+				nextLanding = defaultLanding
+				hasExplicit = true
+			}
+			if hasExplicit {
+				if err := validateLandingTagTransition(tx, r.Email, r.LandingTag, nextLanding); err != nil {
+					return err
+				}
+			}
+		}
+
+		txAffected := 0
+		var txEnabledToDisable []string
 		for _, r := range records {
 			updates := map[string]any{
 				"account_id": accountID,
 				"updated_at": now,
 			}
-			if specific, ok := req.LandingByEmail[r.Email]; ok {
-				updates["landing_tag"] = strings.TrimSpace(specific)
+			if specific, ok := landingByEmail[r.Email]; ok {
+				updates["landing_tag"] = specific
 			} else if defaultLanding != "" {
 				updates["landing_tag"] = defaultLanding
 			}
@@ -545,11 +704,13 @@ func (s *AccountService) BindClients(inboundSvc *InboundService, clientSvc *Clie
 			if res.Error != nil {
 				return res.Error
 			}
-			affected += int(res.RowsAffected)
+			txAffected += int(res.RowsAffected)
 			if !acc.Enable && r.Enable {
-				enabledToDisable = append(enabledToDisable, r.Email)
+				txEnabledToDisable = append(txEnabledToDisable, r.Email)
 			}
 		}
+		affected = txAffected
+		enabledToDisable = txEnabledToDisable
 		return nil
 	}); err != nil {
 		return 0, false, err
@@ -561,7 +722,7 @@ func (s *AccountService) BindClients(inboundSvc *InboundService, clientSvc *Clie
 			return affected, nr, err
 		}
 		needRestart = nr
-		if err := markAccountChildrenAutoDisabled(db, accountID, enabledToDisable); err != nil {
+		if err := markAccountChildrenAutoDisabled(database.GetDB(), accountID, enabledToDisable); err != nil {
 			return affected, needRestart, err
 		}
 	}
@@ -588,29 +749,51 @@ func (s *AccountService) UnbindClients(accountID int, req ClientAccountUnbindReq
 		return 0, common.NewError("at least one client email is required")
 	}
 
-	db := database.GetDB()
-	var acc model.ClientAccount
-	if err := db.First(&acc, accountID).Error; err != nil {
-		return 0, err
-	}
-
-	updates := map[string]any{
-		"account_id":    nil,
-		"auto_disabled": false,
-		"updated_at":    time.Now().UnixMilli(),
-	}
-	if req.ClearLandingTag {
-		updates["landing_tag"] = ""
-	}
 	var affected int64
-	for _, batch := range chunkStrings(emails, sqlInChunk) {
-		res := db.Model(&model.ClientRecord{}).
-			Where("account_id = ? AND email IN ?", accountID, batch).
-			Updates(updates)
-		if res.Error != nil {
-			return int(affected), res.Error
+	if err := runSerializedTx(func(tx *gorm.DB) error {
+		var acc model.ClientAccount
+		if err := tx.First(&acc, accountID).Error; err != nil {
+			return err
 		}
-		affected += res.RowsAffected
+
+		if req.ClearLandingTag {
+			var records []model.ClientRecord
+			for _, batch := range chunkStrings(emails, sqlInChunk) {
+				var page []model.ClientRecord
+				if err := tx.Where("account_id = ? AND email IN ?", accountID, batch).Find(&page).Error; err != nil {
+					return err
+				}
+				records = append(records, page...)
+			}
+			for _, r := range records {
+				if err := validateLandingTagTransition(tx, r.Email, r.LandingTag, ""); err != nil {
+					return err
+				}
+			}
+		}
+
+		updates := map[string]any{
+			"account_id":    nil,
+			"auto_disabled": false,
+			"updated_at":    time.Now().UnixMilli(),
+		}
+		if req.ClearLandingTag {
+			updates["landing_tag"] = ""
+		}
+		var txAffected int64
+		for _, batch := range chunkStrings(emails, sqlInChunk) {
+			res := tx.Model(&model.ClientRecord{}).
+				Where("account_id = ? AND email IN ?", accountID, batch).
+				Updates(updates)
+			if res.Error != nil {
+				return res.Error
+			}
+			txAffected += res.RowsAffected
+		}
+		affected = txAffected
+		return nil
+	}); err != nil {
+		return 0, err
 	}
 	return int(affected), nil
 }

@@ -3,6 +3,7 @@ package controller
 import (
 	"fmt"
 	"strconv"
+	"strings"
 
 	"github.com/TingChieh/FluxPanel/internal/web/service"
 
@@ -23,7 +24,8 @@ func NewAuditController(g *gin.RouterGroup) *AuditController {
 
 func (a *AuditController) initRouter(g *gin.RouterGroup) {
 	g.GET("/summary", a.summary)
-	g.GET("/client/:email", a.clientDetail)
+	g.GET("/client", a.clientDetail)
+	g.GET("/client/*email", a.clientDetail)
 	g.GET("/alerts", a.alerts)
 	g.POST("/alerts/ack/:id", a.ackAlert)
 	g.POST("/alerts/ackAll", a.ackAllAlerts)
@@ -62,8 +64,18 @@ func (a *AuditController) summary(c *gin.Context) {
 	jsonObj(c, res, nil)
 }
 
+func auditIdentityParam(c *gin.Context) string {
+	if identity := strings.TrimSpace(c.Query("identity")); identity != "" {
+		return identity
+	}
+	if pathEmail := strings.TrimPrefix(c.Param("email"), "/"); pathEmail != "" {
+		return strings.TrimSpace(pathEmail)
+	}
+	return strings.TrimSpace(c.Query("email"))
+}
+
 func (a *AuditController) clientDetail(c *gin.Context) {
-	email := c.Param("email")
+	email := auditIdentityParam(c)
 	dateStr := c.Query("date")
 	days, _ := strconv.Atoi(c.DefaultQuery("days", "1"))
 	hideNoise := c.DefaultQuery("hideNoise", "true") != "false"
@@ -77,7 +89,10 @@ func (a *AuditController) clientDetail(c *gin.Context) {
 
 func (a *AuditController) alerts(c *gin.Context) {
 	dateStr := c.Query("date")
-	email := c.Query("email")
+	email := strings.TrimSpace(c.Query("identity"))
+	if email == "" {
+		email = strings.TrimSpace(c.Query("email"))
+	}
 	onlyUnacked := c.Query("onlyUnacked") == "true"
 	limit, _ := strconv.Atoi(c.DefaultQuery("limit", "200"))
 	res, err := a.auditService.GetAlerts(dateStr, email, onlyUnacked, limit)

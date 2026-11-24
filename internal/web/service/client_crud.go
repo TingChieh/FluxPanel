@@ -257,6 +257,12 @@ func (s *ClientService) Create(inboundSvc *InboundService, payload *ClientCreate
 		if client.Secret == "" {
 			client.Secret = existing.Secret
 		}
+	} else if portableAccountName(payload.Account) != "" || strings.TrimSpace(payload.LandingTag) != "" {
+		if txErr := runSerializedTx(func(tx *gorm.DB) error {
+			return validateClientAttributionRestore(tx, client.Email, nil, portableAccountName(payload.Account), payload.LandingTag)
+		}); txErr != nil {
+			return false, txErr
+		}
 	}
 
 	if client.SubID != "" {
@@ -738,6 +744,9 @@ func (s *ClientService) update(inboundSvc *InboundService, id int, updated model
 		if collisionCount > 0 {
 			return false, common.NewError("Duplicate email:", updated.Email)
 		}
+		if err := validateClientRenameTargetHistory(database.GetDB(), existing, updated.Email); err != nil {
+			return false, err
+		}
 	}
 
 	if updated.SubID != existing.SubID {
@@ -824,6 +833,13 @@ func (s *ClientService) update(inboundSvc *InboundService, id int, updated model
 	// settings JSON; this direct write only covers records with no inbound left.
 	if updated.Email != existing.Email {
 		if err := runSerializedTx(func(tx *gorm.DB) error {
+			var cur model.ClientRecord
+			if err := tx.First(&cur, id).Error; err != nil {
+				return err
+			}
+			if err := validateClientRenameTargetHistory(tx, &cur, updated.Email); err != nil {
+				return err
+			}
 			if err := tx.Model(&model.ClientRecord{}).
 				Where("id = ? AND email = ?", id, existing.Email).
 				Update("email", updated.Email).Error; err != nil {

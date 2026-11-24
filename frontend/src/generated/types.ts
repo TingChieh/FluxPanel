@@ -17,6 +17,7 @@ export interface AccessAuditAlert {
   email: string;
   hitCount: number;
   id: number;
+  identity?: string;
   ruleName: string;
   severity: number;
   srcIp: string;
@@ -195,7 +196,9 @@ export interface AuditClientDetailResponse {
   domains: AuditDomainGroup[];
   email: string;
   hideNoise: boolean;
+  identity: string;
   maxConcurrentSubnets: number;
+  memberEmails?: string[];
   noiseHits: number;
   sourceIps: AuditClientIPView[];
   totalHits: number;
@@ -205,6 +208,7 @@ export interface AuditClientDetailResponse {
 export interface AuditClientIPView {
   activeCount: number;
   activeHours: number;
+  emails?: string[];
   firstSeen: number;
   hitCount: number;
   lastSeen: number;
@@ -218,6 +222,7 @@ export interface AuditClientSummary {
   dailySharingAlert: boolean;
   email: string;
   highRiskHits: number;
+  identity: string;
   lastSeen: number;
   maxConcurrentSubnets: number;
   nodeIds: number[];
@@ -335,11 +340,13 @@ export interface AuditSourceSummary {
 export interface AuditSubdomainItem {
   category: string;
   domain: string;
+  emails?: string[];
   firstSeen: number;
   hitCount: number;
   lastSeen: number;
   nodeIds: number[];
   outbound: string;
+  outbounds?: string[];
   port: number;
   riskLevel: number;
   ruleHit: string;
@@ -1138,6 +1145,87 @@ export interface Traffic {
   Up: number;
 }
 
+export interface TrafficAccountChildItem {
+  clientId: number;
+  downSpeed: number;
+  email: string;
+  enable: boolean;
+  inboundIds: number[];
+  isLegacy: boolean;
+  landingTag: string;
+  online: boolean;
+  periodDown: number;
+  periodTotal: number;
+  periodUp: number;
+  quotaDown: number;
+  quotaTotal: number;
+  quotaUp: number;
+  upSpeed: number;
+}
+
+export interface TrafficAccountDetailResponse {
+  accountId: number;
+  anchor: string;
+  bucketUnit: string;
+  children: TrafficAccountChildItem[];
+  comment: string;
+  downSpeed: number;
+  enable: boolean;
+  group: string;
+  hasUnattributedHistory: boolean;
+  landingSeries: TrafficLandingSeries[];
+  landings: TrafficLandingBreakdownItem[];
+  legacyDown: number;
+  legacyTotal: number;
+  legacyUp: number;
+  name: string;
+  nodes: TrafficNodeBreakdownItem[];
+  online: boolean;
+  period: string;
+  quota: TrafficAccountQuotaSummary;
+  rangeEnd: string;
+  rangeStart: string;
+  series: TrafficSeriesPoint[];
+  summary: TrafficSummaryMetrics;
+  upSpeed: number;
+}
+
+export interface TrafficAccountLandingItem {
+  accountId: number;
+  byLanding: Record<string, TrafficLandingCell>;
+  down: number;
+  downSpeed: number;
+  enable: boolean;
+  legacyDown: number;
+  legacyTotal: number;
+  legacyUp: number;
+  name: string;
+  nodes: TrafficNodeBreakdownItem[];
+  online: boolean;
+  sharePct: number;
+  total: number;
+  up: number;
+  upSpeed: number;
+}
+
+export interface TrafficAccountQuotaSummary {
+  depleted: boolean;
+  expired: boolean;
+  expiryTime: number;
+  remaining: number;
+  reset: number;
+  resetCount: number;
+  resetDay: number;
+  resetMax: number;
+  resetWeekday: number;
+  totalGB: number;
+  trafficReset: string;
+  trafficResetDay: number;
+  usedDown: number;
+  usedTotal: number;
+  usedUp: number;
+}
+
 export interface TrafficClientBreakdownItem {
   deleted: boolean;
   down: number;
@@ -1175,6 +1263,53 @@ export interface TrafficClientRankItem {
 
 export interface TrafficClientsPageResponse {
   items: TrafficClientRankItem[];
+  page: number;
+  pageSize: number;
+  periodTotal: number;
+  total: number;
+}
+
+export interface TrafficLandingBreakdownItem {
+  assigned: boolean;
+  down: number;
+  downSpeed: number;
+  label: string;
+  online: boolean;
+  sharePct: number;
+  tag: string;
+  total: number;
+  up: number;
+  upSpeed: number;
+}
+
+export interface TrafficLandingCell {
+  assigned: boolean;
+  down: number;
+  sharePct: number;
+  total: number;
+  up: number;
+}
+
+export interface TrafficLandingColumn {
+  down: number;
+  label: string;
+  sharePct: number;
+  tag: string;
+  total: number;
+  up: number;
+}
+
+export interface TrafficLandingSeries {
+  isLegacy: boolean;
+  label: string;
+  series: TrafficSeriesPoint[];
+  tag: string;
+}
+
+export interface TrafficLandingsResponse {
+  hasUnattributedHistory: boolean;
+  items: TrafficAccountLandingItem[];
+  landings: TrafficLandingColumn[];
   page: number;
   pageSize: number;
   periodTotal: number;
