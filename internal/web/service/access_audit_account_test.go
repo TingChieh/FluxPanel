@@ -1,10 +1,12 @@
 package service
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -12,6 +14,179 @@ import (
 	"github.com/TingChieh/FluxPanel/internal/database/model"
 	"github.com/TingChieh/FluxPanel/internal/web/entity"
 )
+
+func TestAccessAuditTrustedClientsReconcile(t *testing.T) {
+	initAuditTestDB(t)
+	db := database.GetDB()
+	svc := &AccessAuditService{}
+	alice := seedAuditLogicalAccount(t, "alice", map[string]string{"alice@example.test": "legacy"})
+	emailOwner := seedAuditLogicalAccount(t, "email-owner", map[string]string{"other@example.test": "legacy"})
+	ambiguous := seedAuditLogicalAccount(t, "ambiguous", nil)
+	seedAuditLogicalAccount(t, "another", map[string]string{"AMBIGUOUS": "legacy"})
+	cfg := DefaultAuditConfig()
+	cfg.TrustedClients = []string{"ALICE", "alice@example.test", "other@example.test", "missing", "ambiguous", "account:alice"}
+	raw, err := json.Marshal(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := upsertSettingKV(db, auditConfigSettingKey, string(raw)); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{formatAuditAccountKey(alice.Id), formatAuditAccountKey(emailOwner.Id), "missing", "ambiguous", "account:alice"}
+	if got := svc.GetConfig().TrustedClients; !slices.Equal(got, want) {
+		t.Fatalf("reconciled clients = %v, want %v", got, want)
+	}
+	var stored model.Setting
+	if err := db.Where("`key` = ?", auditConfigSettingKey).First(&stored).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal([]byte(stored.Value), &cfg); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(cfg.TrustedClients, want) {
+		t.Fatalf("persisted clients = %v, want %v", cfg.TrustedClients, want)
+	}
+	assertTrust := func(accountID int, want bool) {
+		t.Helper()
+		idMap, err := loadAuditIdentityMap(db)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := idMap.isTrustedKey(svc.GetConfig(), auditIdentityKey{accountID: accountID}); got != want {
+			t.Fatalf("trust for account %d = %v, want %v", accountID, got, want)
+		}
+	}
+	assertTrust(ambiguous.Id, false)
+	if err := db.Model(&alice).Update("name", "renamed").Error; err != nil {
+		t.Fatal(err)
+	}
+	assertTrust(alice.Id, true)
+	if err := db.Delete(&alice).Error; err != nil {
+		t.Fatal(err)
+	}
+	recreated := seedAuditLogicalAccount(t, "renamed", map[string]string{"account:alice": "legacy"})
+	missing := seedAuditLogicalAccount(t, "missing", nil)
+	if err := db.Delete(&ambiguous).Error; err != nil {
+		t.Fatal(err)
+	}
+	newAmbiguous := seedAuditLogicalAccount(t, "ambiguous", nil)
+	assertTrust(recreated.Id, false)
+	assertTrust(newAmbiguous.Id, false)
+	assertTrust(missing.Id, false)
+
+	// API round trips carry only the public settings and must keep the raw-only decision.
+	cfg = svc.GetConfig()
+	raw, err = json.Marshal(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg = AuditConfig{}
+	if err := json.Unmarshal(raw, &cfg); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.SaveConfig(cfg, false); err != nil {
+		t.Fatal(err)
+	}
+	assertTrust(missing.Id, false)
+	assertTrust(recreated.Id, false)
+	cfg.TrustedClients = append(cfg.TrustedClients, "renamed")
+	if err := svc.SaveConfig(cfg, false); err != nil {
+		t.Fatal(err)
+	}
+	assertTrust(recreated.Id, true)
+}
+
+func TestAccessAuditTrustedClientsConcurrentSaveAndReconcile(t *testing.T) {
+	initAuditTestDB(t)
+	db := database.GetDB()
+	svc := &AccessAuditService{}
+	alice := seedAuditLogicalAccount(t, "alice", map[string]string{"alice@example.test": "legacy"})
+	cfg := DefaultAuditConfig()
+	cfg.TrustedClients = []string{"alice", "ALICE@example.test"}
+	raw, err := json.Marshal(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := upsertSettingKV(db, auditConfigSettingKey, string(raw)); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{formatAuditAccountKey(alice.Id)}
+	var wg sync.WaitGroup
+	start := make(chan struct{})
+	for range 8 {
+		wg.Go(func() {
+			<-start
+			if err := svc.SaveConfig(cfg, false); err != nil {
+				t.Error(err)
+			}
+		})
+		wg.Go(func() {
+			<-start
+			if got := svc.GetConfig().TrustedClients; !slices.Equal(got, want) {
+				t.Errorf("trusted clients = %v, want %v", got, want)
+			}
+		})
+	}
+	close(start)
+	wg.Wait()
+	var rows []model.Setting
+	if err := db.Where("`key` = ?", auditConfigSettingKey).Find(&rows).Error; err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 1 {
+		t.Fatalf("config rows = %d, want 1", len(rows))
+	}
+	if err := svc.SaveConfig(svc.GetConfig(), false); err != nil {
+		t.Fatal(err)
+	}
+	var saved model.Setting
+	if err := db.First(&saved, rows[0].Id).Error; err != nil {
+		t.Fatal(err)
+	}
+	if saved.Value != rows[0].Value {
+		t.Fatalf("idempotent save changed stored config")
+	}
+}
+
+func TestAccessAuditTrustedClientsLegacyColonCollision(t *testing.T) {
+	initAuditTestDB(t)
+	db := database.GetDB()
+	svc := &AccessAuditService{}
+	alice := seedAuditLogicalAccount(t, "alice", map[string]string{"alice@example.test": "legacy"})
+	literal := seedAuditLogicalAccount(t, "literal", map[string]string{
+		"account:alice":          "legacy",
+		"account:deleted":        "legacy",
+		"account:raw@other.test": "legacy",
+	})
+	cfg := DefaultAuditConfig()
+	cfg.TrustedClients = []string{"account:alice", "account:deleted", "alice@example.test"}
+	raw, err := json.Marshal(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := upsertSettingKV(db, auditConfigSettingKey, string(raw)); err != nil {
+		t.Fatal(err)
+	}
+	idMap, err := loadAuditIdentityMap(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg = svc.GetConfig()
+	want := []string{"account:alice", "account:deleted", formatAuditAccountKey(alice.Id)}
+	if !slices.Equal(cfg.TrustedClients, want) {
+		t.Fatalf("trusted clients = %v, want %v", cfg.TrustedClients, want)
+	}
+	if idMap.isTrustedKey(cfg, auditIdentityKey{accountID: literal.Id}) {
+		t.Fatal("legacy account: entry trusted an unrelated literal account")
+	}
+	cfg.TrustedClients = []string{"account:raw@other.test"}
+	if err := svc.SaveConfig(cfg, false); err != nil {
+		t.Fatal(err)
+	}
+	if got := svc.GetConfig().TrustedClients; !slices.Equal(got, []string{formatAuditAccountKey(literal.Id)}) {
+		t.Fatalf("explicit literal trust = %v, want account/%d", got, literal.Id)
+	}
+}
 
 func seedAuditLogicalAccount(t *testing.T, name string, children map[string]string) model.ClientAccount {
 	t.Helper()

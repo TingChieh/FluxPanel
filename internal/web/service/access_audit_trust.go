@@ -9,6 +9,8 @@ import (
 
 	"github.com/TingChieh/FluxPanel/internal/database"
 	"github.com/TingChieh/FluxPanel/internal/database/model"
+
+	"gorm.io/gorm"
 )
 
 const (
@@ -139,23 +141,44 @@ func (s *AccessAuditService) TrustAlert(id uint, scope string) error {
 	if db == nil {
 		return errors.New("database is not initialized")
 	}
-	var alert model.AccessAuditAlert
-	if err := db.First(&alert, id).Error; err != nil {
+	auditIngestMu.Lock()
+	defer auditIngestMu.Unlock()
+	if err := db.Transaction(func(tx *gorm.DB) error {
+		return saveAuditAlertTrust(tx, id, scope)
+	}); err != nil {
 		return err
 	}
-	cfg := s.GetConfig()
+	return s.ReevaluateRules()
+}
+
+func saveAuditAlertTrust(tx *gorm.DB, id uint, scope string) error {
+	var alert model.AccessAuditAlert
+	if err := tx.First(&alert, id).Error; err != nil {
+		return err
+	}
+	cfg, err := loadAuditConfig(tx)
+	if err != nil {
+		return err
+	}
+	previousEntries := cfg.TrustedClients
 	sharing := alert.AlertType == AuditAlertAccountSharing
 	switch scope {
 	case AuditTrustClient:
 		if !sharing {
 			return ErrAuditTrustScope
 		}
-		idMap, err := loadAuditIdentityMap(db)
+		idMap, err := loadAuditIdentityMap(tx)
 		if err != nil {
 			return err
 		}
 		key, display, _ := idMap.resolvePersistedAlertKey(alert.Email)
 		cfg.TrustedClients = append(cfg.TrustedClients, idMap.alertStorageEmail(key, display))
+		if !key.isAccount() {
+			if cfg.trustedClientRawMatches == nil {
+				cfg.trustedClientRawMatches = make(map[string]bool)
+			}
+			cfg.trustedClientRawMatches[key.rawLower] = true
+		}
 	case AuditTrustTarget, AuditTrustHost:
 		if sharing {
 			return ErrAuditTrustScope
@@ -173,5 +196,9 @@ func (s *AccessAuditService) TrustAlert(id uint, scope string) error {
 	default:
 		return fmt.Errorf("%w: %q", ErrAuditTrustScope, scope)
 	}
-	return s.SaveConfig(cfg, true)
+	if err := validateAuditConfig(cfg); err != nil {
+		return err
+	}
+	_, err = persistAuditConfig(tx, cfg, previousEntries)
+	return err
 }

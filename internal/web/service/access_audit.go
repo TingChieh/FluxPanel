@@ -55,17 +55,18 @@ const (
 
 // AuditConfig stores user-editable audit thresholds and domain rules in settings.
 type AuditConfig struct {
-	Enabled              bool     `json:"enabled" example:"true"`
-	RetentionDays        int      `json:"retentionDays" example:"30"`
-	MaxDailySubnets      int      `json:"maxDailySubnets" example:"8"`
-	MaxConcurrentSubnets int      `json:"maxConcurrentSubnets" example:"3"`
-	MinSharingHits       int      `json:"minSharingHits" example:"5"`
-	MinConcurrentWindows int      `json:"minConcurrentWindows" example:"2"`
-	SensitiveDomains     []string `json:"sensitiveDomains"`
-	SensitiveKeywords    []string `json:"sensitiveKeywords"`
-	IgnoreNoiseDomains   []string `json:"ignoreNoiseDomains"`
-	TrustedTargets       []string `json:"trustedTargets"`
-	TrustedClients       []string `json:"trustedClients"`
+	Enabled                 bool            `json:"enabled" example:"true"`
+	RetentionDays           int             `json:"retentionDays" example:"30"`
+	MaxDailySubnets         int             `json:"maxDailySubnets" example:"8"`
+	MaxConcurrentSubnets    int             `json:"maxConcurrentSubnets" example:"3"`
+	MinSharingHits          int             `json:"minSharingHits" example:"5"`
+	MinConcurrentWindows    int             `json:"minConcurrentWindows" example:"2"`
+	SensitiveDomains        []string        `json:"sensitiveDomains"`
+	SensitiveKeywords       []string        `json:"sensitiveKeywords"`
+	IgnoreNoiseDomains      []string        `json:"ignoreNoiseDomains"`
+	TrustedTargets          []string        `json:"trustedTargets"`
+	TrustedClients          []string        `json:"trustedClients"`
+	trustedClientRawMatches map[string]bool `json:"-"`
 }
 
 // AuditConfigUpdateRequest carries config edits and an optional historical re-scan flag.
@@ -292,47 +293,12 @@ func cleanRuleList(items []string) []string {
 	return out
 }
 
-func (s *AccessAuditService) GetConfig() AuditConfig {
-	cfg := DefaultAuditConfig()
-	db := database.GetDB()
-	if db == nil {
-		return cfg
-	}
-	var row model.Setting
-	if err := db.Where("`key` = ?", auditConfigSettingKey).First(&row).Error; err != nil {
-		return cfg
-	}
-	if err := json.Unmarshal([]byte(row.Value), &cfg); err != nil {
-		return DefaultAuditConfig()
-	}
-	return normalizeAuditConfig(cfg)
-}
-
 // ErrInvalidAuditConfig signals an explicit out-of-range audit setting value.
 var ErrInvalidAuditConfig = errors.New("invalid audit configuration")
 
 func validateAuditConfig(cfg AuditConfig) error {
 	if cfg.MaxDailySubnets < 0 || cfg.MaxDailySubnets == 1 || cfg.MaxDailySubnets > 100 {
 		return fmt.Errorf("%w: maxDailySubnets must be 0 (disabled) or between 2 and 100", ErrInvalidAuditConfig)
-	}
-	return nil
-}
-
-func (s *AccessAuditService) SaveConfig(cfg AuditConfig, reevaluate bool) error {
-	if err := validateAuditConfig(cfg); err != nil {
-		return err
-	}
-	cfg = normalizeAuditConfig(cfg)
-	raw, err := json.Marshal(cfg)
-	if err != nil {
-		return err
-	}
-	db := database.GetDB()
-	if err := upsertSettingKV(db, auditConfigSettingKey, string(raw)); err != nil {
-		return err
-	}
-	if reevaluate {
-		return s.ReevaluateRules()
 	}
 	return nil
 }

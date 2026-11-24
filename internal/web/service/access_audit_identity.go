@@ -88,9 +88,14 @@ type auditIdentityMap struct {
 	accountIDByEmail   map[string]int
 	accountIDByLowMail map[string]int
 	membersByAccountID map[int][]string
+	trustCandidates    map[string]int
 }
 
 func loadAuditIdentityMap(tx *gorm.DB) (*auditIdentityMap, error) {
+	return loadAuditIdentities(tx, false)
+}
+
+func loadAuditIdentities(tx *gorm.DB, includeTrustCandidates bool) (*auditIdentityMap, error) {
 	m := &auditIdentityMap{
 		accountNameByID:    make(map[int]string),
 		accountIDByName:    make(map[string]int),
@@ -98,6 +103,9 @@ func loadAuditIdentityMap(tx *gorm.DB) (*auditIdentityMap, error) {
 		accountIDByEmail:   make(map[string]int),
 		accountIDByLowMail: make(map[string]int),
 		membersByAccountID: make(map[int][]string),
+	}
+	if includeTrustCandidates {
+		m.trustCandidates = make(map[string]int)
 	}
 	if tx == nil {
 		return m, nil
@@ -116,23 +124,34 @@ func loadAuditIdentityMap(tx *gorm.DB) (*auditIdentityMap, error) {
 		m.accountNameByID[acc.Id] = acc.Name
 		m.accountIDByName[acc.Name] = acc.Id
 		m.accountIDByLower[auditIdentityFold(acc.Name)] = acc.Id
+		if includeTrustCandidates {
+			m.addTrustCandidate(acc.Name, acc.Id)
+		}
 	}
 
 	var rows []struct {
 		Email     string
 		AccountID int
 	}
-	if err := tx.Table("clients").
-		Select("clients.email AS email, clients.account_id AS account_id").
-		Joins("JOIN client_accounts ON client_accounts.id = clients.account_id").
-		Where("clients.account_id IS NOT NULL").
-		Scan(&rows).Error; err != nil {
+	clients := tx.Table("clients")
+	if includeTrustCandidates {
+		clients = clients.Select("clients.email AS email, COALESCE(client_accounts.id, 0) AS account_id").
+			Joins("LEFT JOIN client_accounts ON client_accounts.id = clients.account_id")
+	} else {
+		clients = clients.Select("clients.email AS email, clients.account_id AS account_id").
+			Joins("JOIN client_accounts ON client_accounts.id = clients.account_id").
+			Where("clients.account_id IS NOT NULL")
+	}
+	if err := clients.Scan(&rows).Error; err != nil {
 		return nil, err
 	}
 	seenByAcc := make(map[int]map[string]struct{})
 	for _, r := range rows {
-		if r.Email == "" || r.AccountID <= 0 {
+		if r.Email == "" {
 			continue
+		}
+		if includeTrustCandidates {
+			m.addTrustCandidate(r.Email, r.AccountID)
 		}
 		if _, exists := m.accountNameByID[r.AccountID]; !exists {
 			continue
@@ -228,36 +247,29 @@ func (m *auditIdentityMap) membersForKey(key auditIdentityKey) []string {
 	return m.membersByAccountID[key.accountID]
 }
 
-func (m *auditIdentityMap) resolveTrustedEntry(entry string) (auditIdentityKey, bool) {
-	entry = strings.TrimSpace(entry)
-	if entry == "" {
-		return auditIdentityKey{}, false
+func (m *auditIdentityMap) addTrustCandidate(value string, id int) {
+	folded := auditIdentityFold(value)
+	if previous, exists := m.trustCandidates[folded]; exists && previous != id {
+		// A conflict stays ambiguous regardless of row order.
+		id = -1
 	}
-	if accID, isAcc := parseAuditAccountID(entry); isAcc {
-		if m != nil {
-			if _, exists := m.accountNameByID[accID]; exists {
-				return auditIdentityKey{accountID: accID}, true
-			}
+	m.trustCandidates[folded] = id
+}
+
+func (m *auditIdentityMap) trustedAccountCandidate(folded string, legacyEntry bool) (id int, ambiguous bool) {
+	id = m.trustCandidates[folded]
+	if id < 0 {
+		return 0, true
+	}
+	// Older builds used "account:" as a name prefix, but it is valid in
+	// literal client emails. Never interpret the suffix as a trust grant.
+	if suffix, legacyPrefix := strings.CutPrefix(folded, "account:"); legacyPrefix && id > 0 {
+		_, hasSuffixAccount := m.accountIDByLower[suffix]
+		if (legacyEntry || hasSuffixAccount) && (!hasSuffixAccount || m.trustCandidates[suffix] != id) {
+			return 0, true
 		}
-		return auditIdentityKey{}, false
 	}
-	if m == nil {
-		return auditIdentityKey{rawLower: auditIdentityFold(entry)}, true
-	}
-	// Bare entries follow raw-email ownership first so one entry never trusts two accounts.
-	if accID, ok := m.accountIDByEmail[entry]; ok {
-		return auditIdentityKey{accountID: accID}, true
-	}
-	if accID, ok := m.accountIDByLowMail[auditIdentityFold(entry)]; ok {
-		return auditIdentityKey{accountID: accID}, true
-	}
-	if accID, ok := m.accountIDByName[entry]; ok {
-		return auditIdentityKey{accountID: accID}, true
-	}
-	if accID, ok := m.accountIDByLower[auditIdentityFold(entry)]; ok {
-		return auditIdentityKey{accountID: accID}, true
-	}
-	return auditIdentityKey{rawLower: auditIdentityFold(entry)}, true
+	return id, false
 }
 
 func (m *auditIdentityMap) isTrustedKey(cfg AuditConfig, key auditIdentityKey) bool {
@@ -265,9 +277,16 @@ func (m *auditIdentityMap) isTrustedKey(cfg AuditConfig, key auditIdentityKey) b
 		return false
 	}
 	for _, entry := range cfg.TrustedClients {
-		target, ok := m.resolveTrustedEntry(entry)
-		if ok && target == key {
-			return true
+		if id, stable := parseAuditAccountID(entry); stable {
+			if key.accountID == id {
+				_, exists := m.accountNameByID[id]
+				return exists
+			}
+		} else if !key.isAccount() {
+			folded := auditIdentityFold(entry)
+			if folded == key.rawLower && cfg.trustedClientRawMatches[folded] {
+				return true
+			}
 		}
 	}
 	return false
