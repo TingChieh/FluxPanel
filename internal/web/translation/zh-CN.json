@@ -826,7 +826,9 @@
       "clearAllFilters": "清除全部",
       "filters": {
         "nodes": "节点",
-        "localPanel": "本机（此面板）"
+        "localPanel": "本机（此面板）",
+        "account": "逻辑用户",
+        "noAccount": "未归属逻辑用户"
       },
       "showingCount": "显示 {shown} / {total}",
       "sortOldest": "最旧优先",
@@ -1013,7 +1015,8 @@
       "renewIntervalDesc": "到期后从上次截止时间增加指定天数（每天 24 小时），并重置客户端流量。若不需要额外重置，请关闭独立的流量重置。",
       "renewWeeklyDesc": "日历续期按面板时区的午夜执行，并重置客户端流量。若不需要额外重置，请关闭独立的流量重置。",
       "trafficByNode": "各节点流量",
-      "dialerProxyPlaceholder": "Clash 前置代理 dialer-proxy（可选，如 Relay-Hub）"
+      "dialerProxyPlaceholder": "Clash 前置代理 dialer-proxy（可选，如 Relay-Hub）",
+      "accountBinding": "逻辑用户 {name} · {landing}"
     },
     "groups": {
       "name": "名称",
@@ -2184,7 +2187,28 @@
       "moreNodes": "+{count} 项",
       "clientBreakdown": "各用户消耗",
       "share": "占比",
-      "noBreakdownData": "本周期暂无流量记录"
+      "noBreakdownData": "本周期暂无流量记录",
+      "viewByAccount": "按逻辑用户（落地分布）",
+      "viewByEmail": "按原始账号",
+      "accountMatrixTitle": "逻辑用户 × 落地出口",
+      "accountColumn": "用户",
+      "searchAccountPlaceholder": "搜索用户名...",
+      "emptyAccounts": "没有匹配的用户",
+      "landingUnassigned": "该用户未分配落地 {tag}",
+      "landingCellHint": "{tag} · 占该用户流量 {share}%",
+      "landingColumnHint": "{tag} · {total} · 占全部逻辑用户流量 {share}%",
+      "legacyColumn": "未拆分 / 历史",
+      "legacyHint": "切换前历史或未拆分链路的流量，不会分摊到任何落地。",
+      "totalShare": "总计 / 占比",
+      "entryNodes": "入口节点",
+      "accountDetailTitle": "逻辑用户流量详情",
+      "landingBreakdown": "落地出口分布",
+      "childAccounts": "下属子账号",
+      "legacyTag": "历史",
+      "unassigned": "未分配",
+      "seriesAll": "全部流量",
+      "seriesSelect": "曲线",
+      "retry": "重试"
     }
   },
   "tgbot": {

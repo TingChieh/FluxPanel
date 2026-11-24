@@ -20,6 +20,7 @@ import type { Dayjs } from 'dayjs';
 import { selectTagRender } from '@/components/form';
 import type { InboundOption } from '@/hooks/useClients';
 import type { NodeRecord } from '@/schemas/node';
+import type { ClientAccountView } from '@/schemas/clientAccount';
 import { formatInboundLabel } from '@/lib/inbounds/label';
 import { emptyFilters, type ClientFilters } from './filters';
 
@@ -32,6 +33,7 @@ interface FilterDrawerProps {
   protocols: string[];
   groups: string[];
   nodes: NodeRecord[];
+  accounts: ClientAccountView[];
 }
 
 const BUCKET_KEYS = ['active', 'expiring', 'depleted', 'deactive', 'online'] as const;
@@ -45,6 +47,7 @@ export default function FilterDrawer({
   protocols,
   groups,
   nodes,
+  accounts,
 }: FilterDrawerProps) {
   const { t } = useTranslation();
   const uid = useId();
@@ -77,6 +80,14 @@ export default function FilterDrawer({
       ...nodes.map((n) => ({ value: n.id, label: n.name || `#${n.id}` })),
     ],
     [nodes, t],
+  );
+
+  const accountOptions = useMemo(
+    () => [
+      { value: 'none', label: t('pages.clients.filters.noAccount') },
+      ...accounts.map((acc) => ({ value: String(acc.id), label: acc.name })),
+    ],
+    [accounts, t],
   );
 
   const dateRange: [Dayjs | null, Dayjs | null] = [
@@ -174,6 +185,21 @@ export default function FilterDrawer({
             listHeight={220}
           />
         </Form.Item>
+
+        {(accounts.length > 0 || filters.account) && (
+          <Form.Item label={t('pages.clients.filters.account')} htmlFor={`${uid}-account`}>
+            <Select
+              id={`${uid}-account`}
+              value={filters.account || undefined}
+              onChange={(v?: string) => patch('account', v ?? '')}
+              options={accountOptions}
+              placeholder={t('pages.clients.filters.account')}
+              allowClear
+              showSearch={{ optionFilterProp: 'label' }}
+              listHeight={220}
+            />
+          </Form.Item>
+        )}
 
         <Form.Item label={t('pages.clients.expiryTime')} htmlFor={`${uid}-expiry`}>
           <DatePicker.RangePicker

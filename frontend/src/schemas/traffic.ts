@@ -1,10 +1,17 @@
 import { z } from 'zod';
 import {
   LiveSpeedSchema,
+  TrafficAccountChildItemSchema,
+  TrafficAccountDetailResponseSchema,
+  TrafficAccountLandingItemSchema,
   TrafficClientBreakdownItemSchema,
   TrafficClientDetailResponseSchema,
   TrafficClientRankItemSchema,
   TrafficClientsPageResponseSchema,
+  TrafficLandingBreakdownItemSchema,
+  TrafficLandingCellSchema,
+  TrafficLandingColumnSchema,
+  TrafficLandingsResponseSchema,
   TrafficNodeBreakdownItemSchema,
   TrafficNodeDetailResponseSchema,
   TrafficNodeRankItemSchema,
@@ -16,10 +23,17 @@ import {
 
 export {
   LiveSpeedSchema,
+  TrafficAccountChildItemSchema,
+  TrafficAccountDetailResponseSchema,
+  TrafficAccountLandingItemSchema,
   TrafficClientBreakdownItemSchema,
   TrafficClientDetailResponseSchema,
   TrafficClientRankItemSchema,
   TrafficClientsPageResponseSchema,
+  TrafficLandingBreakdownItemSchema,
+  TrafficLandingCellSchema,
+  TrafficLandingColumnSchema,
+  TrafficLandingsResponseSchema,
   TrafficNodeBreakdownItemSchema,
   TrafficNodeDetailResponseSchema,
   TrafficNodeRankItemSchema,
@@ -46,3 +60,10 @@ export type TrafficNodeBreakdownItem = z.infer<typeof TrafficNodeBreakdownItemSc
 export type TrafficClientDetailResponse = z.infer<typeof TrafficClientDetailResponseSchema>;
 export type TrafficClientBreakdownItem = z.infer<typeof TrafficClientBreakdownItemSchema>;
 export type TrafficNodeDetailResponse = z.infer<typeof TrafficNodeDetailResponseSchema>;
+export type TrafficLandingCell = z.infer<typeof TrafficLandingCellSchema>;
+export type TrafficLandingColumn = z.infer<typeof TrafficLandingColumnSchema>;
+export type TrafficAccountLandingItem = z.infer<typeof TrafficAccountLandingItemSchema>;
+export type TrafficLandingsResponse = z.infer<typeof TrafficLandingsResponseSchema>;
+export type TrafficLandingBreakdownItem = z.infer<typeof TrafficLandingBreakdownItemSchema>;
+export type TrafficAccountChildItem = z.infer<typeof TrafficAccountChildItemSchema>;
+export type TrafficAccountDetailResponse = z.infer<typeof TrafficAccountDetailResponseSchema>;

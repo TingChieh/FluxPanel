@@ -340,3 +340,27 @@
   text-align: center;
   color: var(--ant-color-text-secondary);
 }
+
+.client-card-account,
+.client-account-line {
+  display: block;
+  margin-top: 4px;
+  max-width: 100%;
+}
+
+.client-account-tag {
+  display: inline-block;
+  max-width: 150px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  vertical-align: top;
+}
+
+.client-account-tag-name {
+  display: inline-block;
+  max-width: 72px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  vertical-align: bottom;
+}

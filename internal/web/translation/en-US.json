@@ -826,7 +826,9 @@
       "clearAllFilters": "Clear all",
       "filters": {
         "nodes": "Nodes",
-        "localPanel": "Local (this panel)"
+        "localPanel": "Local (this panel)",
+        "account": "Logical user",
+        "noAccount": "Not in a logical user"
       },
       "showingCount": "Showing {shown} of {total}",
       "sortOldest": "Oldest first",
@@ -1013,7 +1015,8 @@
       "renewIntervalDesc": "Adds the configured number of 24-hour days to the previous cutoff after expiry and resets the client's traffic. Keep independent traffic resets disabled unless an additional reset is intended.",
       "renewWeeklyDesc": "Calendar renewal uses midnight in the panel timezone and also resets the client's traffic. Keep independent traffic resets disabled unless an additional reset is intended.",
       "trafficByNode": "Traffic by node",
-      "dialerProxyPlaceholder": "Clash dialer-proxy (optional, e.g. Relay-Hub)"
+      "dialerProxyPlaceholder": "Clash dialer-proxy (optional, e.g. Relay-Hub)",
+      "accountBinding": "Logical user {name} · {landing}"
     },
     "groups": {
       "name": "Name",
@@ -2184,7 +2187,28 @@
       "moreNodes": "+{count} more",
       "clientBreakdown": "Usage by Client",
       "share": "Share",
-      "noBreakdownData": "No traffic recorded in this period"
+      "noBreakdownData": "No traffic recorded in this period",
+      "viewByAccount": "By logical user (landing split)",
+      "viewByEmail": "By raw account",
+      "accountMatrixTitle": "Logical Users × Landings",
+      "accountColumn": "User",
+      "searchAccountPlaceholder": "Search user name...",
+      "emptyAccounts": "No matching users",
+      "landingUnassigned": "Landing {tag} is not assigned to this user",
+      "landingCellHint": "{tag} · {share}% of this user's traffic",
+      "landingColumnHint": "{tag} · {total} · {share}% of all logical-user traffic",
+      "legacyColumn": "Unsplit / History",
+      "legacyHint": "Pre-split history or traffic on unsplit links. It is never apportioned to landings.",
+      "totalShare": "Total / Share",
+      "entryNodes": "Entry nodes",
+      "accountDetailTitle": "Logical User Traffic Details",
+      "landingBreakdown": "Usage by Landing",
+      "childAccounts": "Child accounts",
+      "legacyTag": "Legacy",
+      "unassigned": "Not assigned",
+      "seriesAll": "All traffic",
+      "seriesSelect": "Series",
+      "retry": "Retry"
     }
   },
   "tgbot": {
