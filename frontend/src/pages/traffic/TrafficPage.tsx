@@ -49,7 +49,10 @@ import type {
   TrafficSort,
 } from '@/schemas/traffic';
 import TrafficDetailDrawer, { type TrafficDrawerTarget } from './TrafficDetailDrawer';
-import TrafficAccountDrawer, { type TrafficAccountDrawerTarget } from './TrafficAccountDrawer';
+import TrafficAccountDrawer, {
+  type TrafficAccountDrawerTarget,
+  type TrafficWindow,
+} from './TrafficAccountDrawer';
 import LandingMatrixTable from './LandingMatrixTable';
 import { childEmailsByAccount, mergeLiveForEmails, shiftAnchor } from './landingMatrix';
 import './TrafficPage.css';
@@ -79,6 +82,8 @@ export default function TrafficPage() {
   const [page, setPage] = useState(1);
   const [drawerTarget, setDrawerTarget] = useState<TrafficDrawerTarget>(null);
   const [accountTarget, setAccountTarget] = useState<TrafficAccountDrawerTarget | null>(null);
+  // Set when a child is opened from the account drawer, which owns its own period and anchor.
+  const [clientWindow, setClientWindow] = useState<TrafficWindow | null>(null);
   const [viewChoice, setViewChoice] = useState<TrafficView | null>(null);
 
   const live = useLiveTrafficSpeeds();
@@ -795,12 +800,15 @@ export default function TrafficPage() {
 
           <TrafficDetailDrawer
             target={drawerTarget}
-            period={period}
-            anchor={effectiveAnchor}
+            period={clientWindow?.period ?? period}
+            anchor={clientWindow ? clientWindow.anchor : effectiveAnchor}
             liveUserSpeeds={live.userSpeeds}
             liveNodeSpeeds={live.nodeSpeeds}
             receivedLive={live.receivedLive}
-            onClose={() => setDrawerTarget(null)}
+            onClose={() => {
+              setDrawerTarget(null);
+              setClientWindow(null);
+            }}
             onSelectClient={(email) => setDrawerTarget({ kind: 'client', email })}
           />
           <TrafficAccountDrawer
@@ -810,8 +818,9 @@ export default function TrafficPage() {
             today={today}
             live={live}
             onClose={() => setAccountTarget(null)}
-            onSelectClient={(email) => {
+            onSelectClient={(email, window) => {
               setAccountTarget(null);
+              setClientWindow(window);
               setDrawerTarget({ kind: 'client', email });
             }}
           />

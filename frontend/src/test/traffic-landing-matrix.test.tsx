@@ -626,6 +626,47 @@ describe('Traffic page logical-user landing matrix', () => {
     );
   });
 
+  it('opens a child in the window chosen inside the account drawer, not the page window', async () => {
+    const urls = mockApi(
+      (url) =>
+        withAccounts(url) ??
+        (url.startsWith('/panel/api/traffic/account/1?period=week')
+          ? new Msg(
+              true,
+              '',
+              accountDetail({
+                period: 'week',
+                rangeStart: '2026-11-09',
+                rangeEnd: '2026-11-15',
+              }),
+            )
+          : undefined),
+    );
+    renderPage();
+    await waitFor(() => expect(screen.getByTestId('traffic-account-open-1')).toBeTruthy());
+    fireEvent.click(screen.getByTestId('traffic-account-open-1'));
+    await waitFor(() => expect(screen.getByTestId('traffic-account-range')).toBeTruthy());
+
+    const drawer = screen.getByRole('dialog');
+    fireEvent.click(within(drawer).getByText('Week'));
+    fireEvent.click(within(drawer).getByLabelText('Previous period'));
+    await waitFor(() =>
+      expect(urls).toContain('/panel/api/traffic/account/1?period=week&anchor=2026-11-13'),
+    );
+    await waitFor(() =>
+      expect(screen.getByTestId('traffic-account-range').textContent).toBe(
+        '2026-11-09 ~ 2026-11-15',
+      ),
+    );
+
+    fireEvent.click(screen.getByTestId('traffic-account-child-alice__exit-a'));
+    await waitFor(() =>
+      expect(urls.filter((u) => u.startsWith('/panel/api/traffic/client/'))).toEqual([
+        '/panel/api/traffic/client/alice__exit-a?period=week&anchor=2026-11-13',
+      ]),
+    );
+  });
+
   it('shows the newest window even when an older drawer request resolves last', async () => {
     let releaseDay: (() => void) | undefined;
     mockApi((url) => {

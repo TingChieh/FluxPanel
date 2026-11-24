@@ -34,6 +34,11 @@ export interface TrafficAccountDrawerTarget {
   name: string;
 }
 
+export interface TrafficWindow {
+  period: TrafficPeriod;
+  anchor: string;
+}
+
 interface TrafficAccountDrawerProps {
   target: TrafficAccountDrawerTarget | null;
   period: TrafficPeriod;
@@ -41,7 +46,7 @@ interface TrafficAccountDrawerProps {
   today: string;
   live: LiveTrafficView;
   onClose: () => void;
-  onSelectClient: (email: string) => void;
+  onSelectClient: (email: string, window: TrafficWindow) => void;
 }
 
 const SERIES_ALL = '__all__';
@@ -107,7 +112,7 @@ interface AccountDrawerBodyProps {
   initialAnchor: string;
   today: string;
   live: LiveTrafficView;
-  onSelectClient: (email: string) => void;
+  onSelectClient: (email: string, window: TrafficWindow) => void;
 }
 
 function AccountDrawerBody({
@@ -218,7 +223,11 @@ function AccountDrawerBody({
       {query.isPlaceholderData && <Spin className="traffic-drawer-busy-spin" />}
       <div className="traffic-drawer-body">
         {controls}
-        <AccountDetailSections data={data} live={live} onSelectClient={onSelectClient} />
+        <AccountDetailSections
+          data={data}
+          live={live}
+          onSelectClient={(email) => onSelectClient(email, { period, anchor })}
+        />
       </div>
     </div>
   );
