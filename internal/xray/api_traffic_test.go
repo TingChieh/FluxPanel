@@ -333,9 +333,9 @@ func TestGetTrafficReportsPerInboundDeltas(t *testing.T) {
 	api := startFakeStats(t, [][]*statsService.Stat{
 		{},
 		{
-			stat("user>>>alice/inbound-20001>>>traffic>>>uplink", 300),
-			stat("user>>>alice/inbound-20001>>>traffic>>>downlink", 1000),
-			stat("user>>>alice/inbound-20002>>>traffic>>>downlink", 7000),
+			stat("user>>>"+InboundIdentity("alice", "inbound-20001")+">>>traffic>>>uplink", 300),
+			stat("user>>>"+InboundIdentity("alice", "inbound-20001")+">>>traffic>>>downlink", 1000),
+			stat("user>>>"+InboundIdentity("alice", "inbound-20002")+">>>traffic>>>downlink", 7000),
 			stat("user>>>bob>>>traffic>>>downlink", 40),
 		},
 	})

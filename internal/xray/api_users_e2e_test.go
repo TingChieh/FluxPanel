@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"testing"
 	"time"
 )
@@ -491,4 +492,67 @@ func TestXrayAPI_E2E_HotOpsReachPerInboundNames(t *testing.T) {
 	if !c.alive() {
 		t.Fatal("core died during per-inbound user ops")
 	}
+}
+
+// TestXrayAPI_E2E_BlackholedBytesCountAgainstTheUser pins the core behaviour the landing split
+// documents: a connection a routing rule sends to a blackhole still adds to the user counters.
+func TestXrayAPI_E2E_BlackholedBytesCountAgainstTheUser(t *testing.T) {
+	backendLn, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	backend := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte("reached"))
+	})}
+	go func() { _ = backend.Serve(backendLn) }()
+	t.Cleanup(func() { _ = backend.Close() })
+	backendPort := backendLn.Addr().(*net.TCPAddr).Port
+
+	proxyPort := freePort(t)
+	c := startE2ECore(t, []any{
+		map[string]any{
+			"listen": "127.0.0.1", "port": proxyPort, "protocol": "http", "tag": "http-in",
+			"settings": map[string]any{
+				"accounts": []any{map[string]any{"user": "e2e-blocked", "pass": "e2e-pass"}},
+			},
+		},
+	})
+	routing, err := json.Marshal(map[string]any{"rules": []any{
+		map[string]any{"type": "field", "inboundTag": []string{"api"}, "outboundTag": "api"},
+		map[string]any{"type": "field", "ip": []string{"127.0.0.1/32"}, "port": strconv.Itoa(backendPort), "outboundTag": "blocked"},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := c.api.ApplyRoutingConfig(routing); err != nil {
+		t.Fatalf("ApplyRoutingConfig: %v", err)
+	}
+	if _, _, _, err := c.api.GetTraffic(); err != nil {
+		t.Fatalf("GetTraffic (baseline): %v", err)
+	}
+
+	proxyURL, err := url.Parse(fmt.Sprintf("http://e2e-blocked:e2e-pass@127.0.0.1:%d", proxyPort))
+	if err != nil {
+		t.Fatal(err)
+	}
+	client := &http.Client{Transport: &http.Transport{Proxy: http.ProxyURL(proxyURL)}, Timeout: 5 * time.Second}
+	if resp, err := client.Get(fmt.Sprintf("http://127.0.0.1:%d/", backendPort)); err == nil {
+		body, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if len(body) > 0 {
+			t.Fatalf("the backend answered %q; the blackhole rule did not apply", body)
+		}
+	}
+	time.Sleep(500 * time.Millisecond)
+
+	_, clients, _, err := c.api.GetTraffic()
+	if err != nil {
+		t.Fatalf("GetTraffic: %v", err)
+	}
+	for _, ct := range clients {
+		if ct.Email == "e2e-blocked" && ct.Up > 0 {
+			return
+		}
+	}
+	t.Fatalf("a blackholed request added nothing to the user's uplink (clients %+v); the landing split's caveat no longer holds", clients)
 }

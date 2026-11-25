@@ -76,8 +76,8 @@ func NewLandingResolver(cfg *Config) *LandingResolver {
 	return r
 }
 
-// Landing returns the landing tag for email's traffic on inboundTag. A destination
-// rule to a blackhole carries next to nothing and is skipped; any other one is a split.
+// Landing returns the exit for email's traffic on inboundTag. Destination rules to a blackhole are
+// skipped, so bytes Xray counted on connections they blocked land on that exit too (see e2e test).
 func (r *LandingResolver) Landing(inboundTag, email string) string {
 	coreName := InboundIdentity(email, inboundTag)
 	for _, rule := range r.rules {
