@@ -149,18 +149,26 @@ const idleItems: TrafficAccountLandingItem[] = [
   },
 ];
 
-// Axe covers only the landing/legacy cells: share% and node chips have their own dark-token follow-up.
 export const DarkIdleAndUnassigned: Story = {
   globals: { theme: 'dark' },
   args: { items: idleItems },
-  parameters: {
-    a11y: { context: { include: ['.traffic-matrix-cell', '.traffic-matrix-unassigned'] } },
-  },
   play: async ({ canvasElement }) => {
     const canvas = within(canvasElement);
+    await expect(canvas.getByText('Idle')).toHaveClass('ant-typography-secondary');
     await expect(canvas.getByTestId('traffic-cell-3-to-exit-a')).toHaveTextContent(/^0 B$/);
     await expect(canvas.getByTestId('traffic-cell-3-to-exit-b')).toHaveTextContent(/^—$/);
     await expect(canvas.getByTestId('traffic-cell-3-to-exit-c')).toHaveTextContent(/^—$/);
     await expect(canvas.getByTestId('traffic-legacy-3')).toHaveTextContent(/^0 B$/);
+  },
+};
+
+// Share %, 11px node-chip shares and +N use the tertiary token; axe fails them below 4.5:1 in dark.
+export const DarkSharesAndNodeChips: Story = {
+  globals: { theme: 'dark' },
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement);
+    await expect(canvas.getByTestId('traffic-cell-1-to-exit-a')).toHaveTextContent('33.33%');
+    await expect(canvas.getByTestId('traffic-total-1')).toHaveTextContent('75%');
+    await expect(canvas.getByTestId('traffic-nodes-1')).toHaveTextContent(/20%.*\+1/);
   },
 };

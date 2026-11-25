@@ -34,17 +34,23 @@ const initialDark = readBool(STORAGE_DARK, true);
 const initialUltra = readBool(STORAGE_ULTRA, false);
 applyDom(initialDark, initialUltra);
 
+// darkAlgorithm's white-45% tertiary text is 3.5–4.5:1 here; each alpha is the lowest giving
+// 4.7:1 (AA 4.5 + headroom) on its theme's lightest surface, elevated + hover fill.
 const DARK_TOKENS = {
   colorBgBase: '#1a1b1f',
   colorBgLayout: '#1a1b1f',
   colorBgContainer: '#23252b',
   colorBgElevated: '#2d2f37',
+  colorTextDescription: 'rgba(255, 255, 255, 0.58)',
+  colorTextTertiary: 'rgba(255, 255, 255, 0.58)',
 };
 const ULTRA_DARK_TOKENS = {
   colorBgBase: '#000',
   colorBgLayout: '#000',
   colorBgContainer: '#101013',
   colorBgElevated: '#1a1a1e',
+  colorTextDescription: 'rgba(255, 255, 255, 0.51)',
+  colorTextTertiary: 'rgba(255, 255, 255, 0.51)',
 };
 const DARK_LAYOUT_TOKENS = {
   bodyBg: '#1a1b1f',
