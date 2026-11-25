@@ -52,6 +52,11 @@ const ULTRA_DARK_TOKENS = {
   colorTextDescription: 'rgba(255, 255, 255, 0.51)',
   colorTextTertiary: 'rgba(255, 255, 255, 0.51)',
 };
+// Switch paints its unchecked hover track with colorTextTertiary; the raised text alpha would
+// drop the white thumb under 3:1 (WCAG 1.4.11), so the track keeps darkAlgorithm's value.
+const DARK_SWITCH_TOKENS = {
+  colorTextTertiary: 'rgba(255, 255, 255, 0.45)',
+};
 const DARK_LAYOUT_TOKENS = {
   bodyBg: '#1a1b1f',
   headerBg: '#15161a',
@@ -139,6 +144,7 @@ export function buildAntdThemeConfig(isDark: boolean, isUltra: boolean): ThemeCo
       Menu: isUltra ? ULTRA_DARK_MENU_TOKENS : DARK_MENU_TOKENS,
       Card: isUltra ? ULTRA_DARK_CARD_TOKENS : DARK_CARD_TOKENS,
       Statistic: STATISTIC_TOKENS,
+      Switch: DARK_SWITCH_TOKENS,
     },
   };
 }
