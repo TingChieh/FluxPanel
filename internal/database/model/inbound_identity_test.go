@@ -8,9 +8,8 @@ import (
 	"github.com/TingChieh/FluxPanel/internal/xray"
 )
 
-// The live AddInbound path and the full config both build through
-// GenXrayInboundConfig; each must name clients per inbound, or a hot re-add
-// brings the core back with names the hot user ops and the stats decoder miss.
+// Live AddInbound and the full config both build through GenXrayInboundConfig; unnamed
+// clients there would come back under names the hot user ops and stats decoder miss.
 func TestGenXrayInboundConfigNamesClientsPerInbound(t *testing.T) {
 	cases := []struct {
 		name     string

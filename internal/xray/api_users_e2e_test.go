@@ -456,9 +456,8 @@ func TestXrayAPI_E2E_TestRoutePortRange(t *testing.T) {
 	}
 }
 
-// TestXrayAPI_E2E_HotOpsReachPerInboundNames runs hot user ops against a core whose
-// config names one client per inbound, as GenXrayInboundConfig emits it: an op by
-// panel email must hit that inbound's name and leave the other inbound's copy alone.
+// With one client named per inbound (as GenXrayInboundConfig emits), an op by panel email
+// must hit that inbound's name and leave the other inbound's copy alone.
 func TestXrayAPI_E2E_HotOpsReachPerInboundNames(t *testing.T) {
 	const method = "2022-blake3-aes-256-gcm"
 	clientKey := ssKey(32, 9)
