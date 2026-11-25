@@ -38,6 +38,7 @@ export const keys = {
     activeInbounds: () => ['clients', 'activeInbounds'] as const,
     lastOnline: () => ['clients', 'lastOnline'] as const,
     groups: () => ['clients', 'groups'] as const,
+    accounts: () => ['clients', 'accounts'] as const,
   },
   traffic: {
     root: () => ['traffic'] as const,
@@ -53,6 +54,9 @@ export const keys = {
       page: number,
       pageSize: number,
     ) => ['traffic', 'nodeDetail', nodeId, period, anchor, search, page, pageSize] as const,
+    landings: (params: unknown) => ['traffic', 'landings', params] as const,
+    accountDetail: (accountId: number, period: string, anchor: string) =>
+      ['traffic', 'accountDetail', accountId, period, anchor] as const,
   },
   xray: {
     root: () => ['xray'] as const,

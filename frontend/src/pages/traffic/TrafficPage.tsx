@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import dayjs, { type Dayjs } from 'dayjs';
 import {
@@ -30,26 +30,37 @@ import {
   ThunderboltOutlined,
 } from '@ant-design/icons';
 
-import { useTrafficClientsQuery, useTrafficOverviewQuery } from '@/api/queries/useTrafficQueries';
+import {
+  useTrafficClientsQuery,
+  useTrafficLandingsQuery,
+  useTrafficOverviewQuery,
+} from '@/api/queries/useTrafficQueries';
+import { useClientAccountsQuery } from '@/api/queries/useClientAccountsQuery';
 import { useLiveTrafficSpeeds } from '@/hooks/useLiveTrafficSpeeds';
 import { useTheme } from '@/hooks/useTheme';
 import AppSidebar from '@/layouts/AppSidebar';
 import TrafficTrendChart from '@/components/viz/TrafficTrendChart';
 import { ClientSpeedTag, isActiveSpeed } from '@/components/clients/ClientSpeedTag';
 import { SizeFormatter } from '@/utils';
-import type { LiveSpeed, TrafficPeriod, TrafficSort } from '@/schemas/traffic';
+import type {
+  LiveSpeed,
+  TrafficAccountLandingItem,
+  TrafficPeriod,
+  TrafficSort,
+} from '@/schemas/traffic';
 import TrafficDetailDrawer, { type TrafficDrawerTarget } from './TrafficDetailDrawer';
+import TrafficAccountDrawer, {
+  type TrafficAccountDrawerTarget,
+  type TrafficWindow,
+} from './TrafficAccountDrawer';
+import LandingMatrixTable from './LandingMatrixTable';
+import { childEmailsByAccount, mergeLiveForEmails, shiftAnchor } from './landingMatrix';
 import './TrafficPage.css';
 
 const MAX_VISIBLE_CLIENT_NODES = 6;
+const PAGE_SIZE = 25;
 
-function shiftAnchor(anchor: string, period: TrafficPeriod, delta: number): string {
-  const base = dayjs(anchor);
-  if (!base.isValid()) return anchor;
-  if (period === 'day') return base.add(delta, 'day').format('YYYY-MM-DD');
-  if (period === 'week') return base.add(delta * 7, 'day').format('YYYY-MM-DD');
-  return base.startOf('month').add(delta, 'month').format('YYYY-MM-DD');
-}
+type TrafficView = 'accounts' | 'emails';
 
 function formatChangeText(changePct: number | null | undefined): string {
   if (changePct == null) return '—';
@@ -70,8 +81,18 @@ export default function TrafficPage() {
   const [activeOnly, setActiveOnly] = useState(false);
   const [page, setPage] = useState(1);
   const [drawerTarget, setDrawerTarget] = useState<TrafficDrawerTarget>(null);
+  const [accountTarget, setAccountTarget] = useState<TrafficAccountDrawerTarget | null>(null);
+  // Set when a child is opened from the account drawer, which owns its own period and anchor.
+  const [clientWindow, setClientWindow] = useState<TrafficWindow | null>(null);
+  const [viewChoice, setViewChoice] = useState<TrafficView | null>(null);
 
   const live = useLiveTrafficSpeeds();
+
+  // Until the account list says otherwise this is the raw page, so panels without logical accounts never change.
+  const accountsQuery = useClientAccountsQuery();
+  const hasAccounts = (accountsQuery.data?.length ?? 0) > 0;
+  const view: TrafficView = hasAccounts ? (viewChoice ?? 'accounts') : 'emails';
+  const childEmails = useMemo(() => childEmailsByAccount(accountsQuery.data), [accountsQuery.data]);
 
   useEffect(() => {
     const timer = window.setTimeout(() => {
@@ -98,10 +119,25 @@ export default function TrafficPage() {
       sort: clientSort,
       activeOnly,
       page,
-      pageSize: 25,
+      pageSize: PAGE_SIZE,
     },
     isViewingCurrent,
+    view === 'emails',
   );
+
+  const landingsQuery = useTrafficLandingsQuery(
+    {
+      period,
+      anchor,
+      search,
+      sort: clientSort,
+      activeOnly,
+      page,
+      pageSize: PAGE_SIZE,
+    },
+    { enabled: view === 'accounts', autoRefresh: isViewingCurrent },
+  );
+  const rankingQuery = view === 'accounts' ? landingsQuery : clientsQuery;
 
   // When sorted by live speed, throttle lightweight server re-sorts on live WS updates.
   const lastSpeedRefetchRef = useRef(0);
@@ -109,8 +145,8 @@ export default function TrafficPage() {
     if (clientSort !== 'speed' || !live.receivedLive || !live.lastUpdatedAt) return;
     if (live.lastUpdatedAt - lastSpeedRefetchRef.current < 5000) return;
     lastSpeedRefetchRef.current = live.lastUpdatedAt;
-    void clientsQuery.refetch();
-  }, [clientSort, live.lastUpdatedAt, live.receivedLive, clientsQuery]);
+    void rankingQuery.refetch();
+  }, [clientSort, live.lastUpdatedAt, live.receivedLive, rankingQuery]);
 
   const totalLiveSpeed: LiveSpeed = live.receivedLive
     ? live.totalSpeed
@@ -147,6 +183,21 @@ export default function TrafficPage() {
     });
   }, [clientsQuery.data?.items, live.receivedLive, live.userSpeeds, live.onlineEmails]);
 
+  const accountItems = useMemo(() => {
+    return (landingsQuery.data?.items ?? []).map((item) => ({
+      ...item,
+      ...mergeLiveForEmails(
+        childEmails.get(item.accountId),
+        { online: item.online, upSpeed: item.upSpeed, downSpeed: item.downSpeed },
+        live,
+      ),
+    }));
+  }, [landingsQuery.data?.items, childEmails, live]);
+
+  const openAccount = useCallback((item: TrafficAccountLandingItem) => {
+    setAccountTarget({ accountId: item.accountId, name: item.name });
+  }, []);
+
   const handleShift = (delta: number) => {
     const base = effectiveAnchor || dayjs().format('YYYY-MM-DD');
     setAnchor(shiftAnchor(base, period, delta));
@@ -179,6 +230,119 @@ export default function TrafficPage() {
   ]
     .filter(Boolean)
     .join(' ');
+
+  const rankingToolbar = (placeholder: string): ReactNode => (
+    <div className="traffic-toolbar">
+      <Input.Search
+        allowClear
+        size="small"
+        aria-label={placeholder}
+        value={searchInput}
+        onChange={(e) => setSearchInput(e.target.value)}
+        placeholder={placeholder}
+        className="traffic-search-input"
+      />
+      <Space size="small" wrap>
+        <Segmented<TrafficSort>
+          size="small"
+          value={clientSort}
+          onChange={(v) => {
+            setClientSort(v);
+            setPage(1);
+          }}
+          options={[
+            { value: 'traffic', label: t('pages.traffic.sortTraffic') },
+            { value: 'speed', label: t('pages.traffic.sortSpeed') },
+          ]}
+        />
+        <label className="traffic-active-toggle">
+          <Switch
+            size="small"
+            checked={activeOnly}
+            onChange={(checked) => {
+              setActiveOnly(checked);
+              setPage(1);
+            }}
+          />
+          <span>{t('pages.traffic.activeOnly')}</span>
+        </label>
+      </Space>
+    </div>
+  );
+
+  const nodesCard = (
+    <Card
+      size="small"
+      className="traffic-panel-card"
+      title={
+        <div className="traffic-card-title-row">
+          <span>
+            <ClusterOutlined aria-hidden style={{ marginRight: 6 }} />
+            {t('pages.traffic.nodesRanking')}
+          </span>
+          <Segmented<TrafficSort>
+            size="small"
+            value={nodeSort}
+            onChange={setNodeSort}
+            options={[
+              { value: 'traffic', label: t('pages.traffic.sortTraffic') },
+              { value: 'speed', label: t('pages.traffic.sortSpeed') },
+            ]}
+          />
+        </div>
+      }
+    >
+      {overviewQuery.isLoading && !overview ? (
+        <div className="traffic-drawer-loading">
+          <Spin />
+        </div>
+      ) : sortedNodes.length === 0 ? (
+        <Empty description={t('pages.traffic.emptyNodes')} image={Empty.PRESENTED_IMAGE_SIMPLE} />
+      ) : (
+        <div className="traffic-rank-list">
+          {sortedNodes.map((node) => {
+            const speed = { up: node.upSpeed, down: node.downSpeed };
+            const label = node.nodeId === 0 ? t('pages.traffic.localNode') : node.nodeName;
+            return (
+              <button
+                key={node.nodeId}
+                type="button"
+                data-testid={`traffic-node-row-${node.nodeId}`}
+                className="traffic-rank-row is-clickable"
+                onClick={() => setDrawerTarget({ kind: 'node', nodeId: node.nodeId })}
+              >
+                <div className="traffic-rank-row-top">
+                  <span className="traffic-rank-name">
+                    <span className={`traffic-status-dot is-${node.status}`} />
+                    <span className="traffic-rank-label">{label}</span>
+                    {node.deleted && <Tag>{t('pages.traffic.deleted')}</Tag>}
+                  </span>
+                  <span className="traffic-rank-speed">
+                    {isActiveSpeed(speed) ? (
+                      <ClientSpeedTag speed={speed} />
+                    ) : (
+                      <Typography.Text type="secondary" className="traffic-idle-text">
+                        {t('pages.traffic.idle')}
+                      </Typography.Text>
+                    )}
+                  </span>
+                </div>
+                <div className="traffic-rank-row-sub">
+                  <span>
+                    <strong>{SizeFormatter.sizeFormat(node.total)}</strong>
+                    {' · '}↑ {SizeFormatter.sizeFormat(node.up)} / ↓{' '}
+                    {SizeFormatter.sizeFormat(node.down)}
+                  </span>
+                  <span>{node.sharePct}%</span>
+                </div>
+                <Progress percent={node.sharePct} showInfo={false} size="small" />
+              </button>
+            );
+          })}
+        </div>
+      )}
+    </Card>
+  );
 
   return (
     <ConfigProvider theme={antdThemeConfig}>
@@ -246,14 +410,14 @@ export default function TrafficPage() {
             </Space>
           </div>
 
-          {(overviewQuery.isError || clientsQuery.isError) && (
+          {(overviewQuery.isError || rankingQuery.isError) && (
             <Alert
               type="error"
               showIcon
               className="traffic-banner"
               title={
                 overviewQuery.error?.message ||
-                clientsQuery.error?.message ||
+                rankingQuery.error?.message ||
                 t('somethingWentWrong')
               }
             />
@@ -394,276 +558,271 @@ export default function TrafficPage() {
             )}
           </Card>
 
-          <Row gutter={[16, 16]}>
-            <Col xs={24} xl={12}>
-              <Card
-                size="small"
-                className="traffic-panel-card"
-                title={
-                  <div className="traffic-card-title-row">
-                    <span>
-                      <TeamOutlined aria-hidden style={{ marginRight: 6 }} />
-                      {t('pages.traffic.clientsRanking')}
-                    </span>
-                    <Typography.Text type="secondary">
-                      {clientsQuery.data?.total ?? 0}
-                    </Typography.Text>
-                  </div>
-                }
-              >
-                <div className="traffic-toolbar">
-                  <Input.Search
-                    allowClear
-                    size="small"
-                    aria-label={t('pages.traffic.searchPlaceholder')}
-                    value={searchInput}
-                    onChange={(e) => setSearchInput(e.target.value)}
-                    placeholder={t('pages.traffic.searchPlaceholder')}
-                    className="traffic-search-input"
-                  />
-                  <Space size="small" wrap>
-                    <Segmented<TrafficSort>
-                      size="small"
-                      value={clientSort}
-                      onChange={(v) => {
-                        setClientSort(v);
-                        setPage(1);
-                      }}
-                      options={[
-                        { value: 'traffic', label: t('pages.traffic.sortTraffic') },
-                        { value: 'speed', label: t('pages.traffic.sortSpeed') },
-                      ]}
-                    />
-                    <label className="traffic-active-toggle">
-                      <Switch
-                        size="small"
-                        checked={activeOnly}
-                        onChange={(checked) => {
-                          setActiveOnly(checked);
-                          setPage(1);
-                        }}
-                      />
-                      <span>{t('pages.traffic.activeOnly')}</span>
-                    </label>
-                  </Space>
-                </div>
+          {hasAccounts && (
+            <div className="traffic-view-switch">
+              <Segmented<TrafficView>
+                value={view}
+                onChange={(next) => {
+                  setViewChoice(next);
+                  setPage(1);
+                }}
+                options={[
+                  { value: 'accounts', label: t('pages.traffic.viewByAccount') },
+                  { value: 'emails', label: t('pages.traffic.viewByEmail') },
+                ]}
+                data-testid="traffic-view-switch"
+              />
+            </div>
+          )}
 
-                {clientsQuery.isLoading && !clientsQuery.data ? (
-                  <div className="traffic-drawer-loading">
-                    <Spin />
-                  </div>
-                ) : clientItems.length === 0 ? (
-                  <Empty
-                    description={t('pages.traffic.emptyClients')}
-                    image={Empty.PRESENTED_IMAGE_SIMPLE}
-                  />
-                ) : (
-                  <>
-                    <div className="traffic-rank-list">
-                      {clientItems.map((item) => {
-                        const speed = { up: item.upSpeed, down: item.downSpeed };
-                        return (
-                          <button
-                            key={item.email}
-                            type="button"
-                            data-testid={`traffic-client-row-${item.email}`}
-                            className="traffic-rank-row is-clickable"
-                            onClick={() => setDrawerTarget({ kind: 'client', email: item.email })}
-                          >
-                            <div className="traffic-rank-row-top">
-                              <span className="traffic-rank-name">
-                                <span
-                                  className={`traffic-status-dot ${item.online ? 'is-online' : 'is-offline'}`}
-                                />
-                                <span className="traffic-rank-label">{item.email}</span>
-                                {item.deleted && <Tag>{t('pages.traffic.deleted')}</Tag>}
-                              </span>
-                              <span className="traffic-rank-speed">
-                                {isActiveSpeed(speed) ? (
-                                  <ClientSpeedTag speed={speed} />
-                                ) : (
-                                  <Typography.Text type="secondary" className="traffic-idle-text">
-                                    {t('pages.traffic.idle')}
-                                  </Typography.Text>
-                                )}
-                              </span>
-                            </div>
-                            <div className="traffic-rank-row-sub">
-                              <span>
-                                <strong>{SizeFormatter.sizeFormat(item.total)}</strong>
-                                {' · '}↑ {SizeFormatter.sizeFormat(item.up)} / ↓{' '}
-                                {SizeFormatter.sizeFormat(item.down)}
-                              </span>
-                              <span>{item.sharePct}%</span>
-                            </div>
-                            <Progress percent={item.sharePct} showInfo={false} size="small" />
-                            {item.nodes.length > 0 && (
-                              <div
-                                className="traffic-client-nodes"
-                                data-testid={`traffic-client-nodes-${item.email}`}
-                                aria-label={t('pages.traffic.nodeDistribution')}
-                              >
-                                <span className="traffic-client-nodes-label">
-                                  {t('pages.traffic.nodeDistribution')}
-                                </span>
-                                {item.nodes.slice(0, MAX_VISIBLE_CLIENT_NODES).map((node) => {
-                                  const nodeLabel =
-                                    node.nodeId === 0
-                                      ? t('pages.traffic.localNode')
-                                      : node.nodeName;
-                                  return (
-                                    <span
-                                      key={node.nodeId}
-                                      className="traffic-client-node-chip"
-                                      title={`${nodeLabel}: ${SizeFormatter.sizeFormat(node.total)} (${node.sharePct}%)`}
-                                    >
-                                      <span className={`traffic-status-dot is-${node.status}`} />
-                                      <span className="traffic-client-node-name">{nodeLabel}</span>
-                                      {node.deleted && (
-                                        <span className="traffic-client-node-deleted">
-                                          ({t('pages.traffic.deleted')})
-                                        </span>
-                                      )}
-                                      <span className="traffic-client-node-value">
-                                        {SizeFormatter.sizeFormat(node.total)}
-                                      </span>
-                                      <span className="traffic-client-node-share">
-                                        {node.sharePct}%
-                                      </span>
-                                    </span>
-                                  );
-                                })}
-                                {item.nodes.length > MAX_VISIBLE_CLIENT_NODES && (
-                                  <span
-                                    className="traffic-client-node-chip traffic-client-node-more"
-                                    title={item.nodes
-                                      .slice(MAX_VISIBLE_CLIENT_NODES)
-                                      .map((node) => {
-                                        const nodeLabel =
-                                          node.nodeId === 0
-                                            ? t('pages.traffic.localNode')
-                                            : node.nodeName;
-                                        return `${nodeLabel}: ${SizeFormatter.sizeFormat(node.total)} (${node.sharePct}%)`;
-                                      })
-                                      .join(', ')}
-                                  >
-                                    {t('pages.traffic.moreNodes', {
-                                      count: item.nodes.length - MAX_VISIBLE_CLIENT_NODES,
-                                    })}
-                                  </span>
-                                )}
-                              </div>
-                            )}
-                          </button>
-                        );
-                      })}
+          {view === 'accounts' ? (
+            <Row gutter={[16, 16]}>
+              <Col xs={24}>
+                <Card
+                  size="small"
+                  className="traffic-panel-card"
+                  title={
+                    <div className="traffic-card-title-row">
+                      <span>
+                        <TeamOutlined aria-hidden style={{ marginRight: 6 }} />
+                        {t('pages.traffic.accountMatrixTitle')}
+                      </span>
+                      <Typography.Text type="secondary">
+                        {landingsQuery.data?.total ?? 0}
+                      </Typography.Text>
                     </div>
-
-                    {(clientsQuery.data?.total ?? 0) > 25 && (
-                      <div className="traffic-pagination">
-                        <Pagination
-                          size="small"
-                          current={page}
-                          pageSize={25}
-                          total={clientsQuery.data?.total ?? 0}
-                          showSizeChanger={false}
-                          onChange={(p) => setPage(p)}
-                        />
-                      </div>
-                    )}
-                  </>
-                )}
-              </Card>
-            </Col>
-
-            <Col xs={24} xl={12}>
-              <Card
-                size="small"
-                className="traffic-panel-card"
-                title={
-                  <div className="traffic-card-title-row">
-                    <span>
-                      <ClusterOutlined aria-hidden style={{ marginRight: 6 }} />
-                      {t('pages.traffic.nodesRanking')}
-                    </span>
-                    <Segmented<TrafficSort>
-                      size="small"
-                      value={nodeSort}
-                      onChange={setNodeSort}
-                      options={[
-                        { value: 'traffic', label: t('pages.traffic.sortTraffic') },
-                        { value: 'speed', label: t('pages.traffic.sortSpeed') },
-                      ]}
+                  }
+                >
+                  {rankingToolbar(t('pages.traffic.searchAccountPlaceholder'))}
+                  {landingsQuery.isLoading && !landingsQuery.data ? (
+                    <div className="traffic-drawer-loading">
+                      <Spin />
+                    </div>
+                  ) : landingsQuery.isError && !landingsQuery.data ? (
+                    <Empty
+                      description={t('somethingWentWrong')}
+                      image={Empty.PRESENTED_IMAGE_SIMPLE}
+                    >
+                      <Button
+                        size="small"
+                        data-testid="traffic-landings-retry"
+                        onClick={() => void landingsQuery.refetch()}
+                      >
+                        {t('pages.traffic.retry')}
+                      </Button>
+                    </Empty>
+                  ) : accountItems.length === 0 ? (
+                    <Empty
+                      description={t('pages.traffic.emptyAccounts')}
+                      image={Empty.PRESENTED_IMAGE_SIMPLE}
                     />
-                  </div>
-                }
-              >
-                {overviewQuery.isLoading && !overview ? (
-                  <div className="traffic-drawer-loading">
-                    <Spin />
-                  </div>
-                ) : sortedNodes.length === 0 ? (
-                  <Empty
-                    description={t('pages.traffic.emptyNodes')}
-                    image={Empty.PRESENTED_IMAGE_SIMPLE}
-                  />
-                ) : (
-                  <div className="traffic-rank-list">
-                    {sortedNodes.map((node) => {
-                      const speed = { up: node.upSpeed, down: node.downSpeed };
-                      const label =
-                        node.nodeId === 0 ? t('pages.traffic.localNode') : node.nodeName;
-                      return (
-                        <button
-                          key={node.nodeId}
-                          type="button"
-                          data-testid={`traffic-node-row-${node.nodeId}`}
-                          className="traffic-rank-row is-clickable"
-                          onClick={() => setDrawerTarget({ kind: 'node', nodeId: node.nodeId })}
-                        >
-                          <div className="traffic-rank-row-top">
-                            <span className="traffic-rank-name">
-                              <span className={`traffic-status-dot is-${node.status}`} />
-                              <span className="traffic-rank-label">{label}</span>
-                              {node.deleted && <Tag>{t('pages.traffic.deleted')}</Tag>}
-                            </span>
-                            <span className="traffic-rank-speed">
-                              {isActiveSpeed(speed) ? (
-                                <ClientSpeedTag speed={speed} />
-                              ) : (
-                                <Typography.Text type="secondary" className="traffic-idle-text">
-                                  {t('pages.traffic.idle')}
-                                </Typography.Text>
+                  ) : (
+                    <>
+                      <LandingMatrixTable
+                        landings={landingsQuery.data?.landings ?? []}
+                        items={accountItems}
+                        showLegacy={landingsQuery.data?.hasUnattributedHistory ?? false}
+                        onOpenAccount={openAccount}
+                      />
+                      {(landingsQuery.data?.total ?? 0) > PAGE_SIZE && (
+                        <div className="traffic-pagination">
+                          <Pagination
+                            size="small"
+                            current={page}
+                            pageSize={PAGE_SIZE}
+                            total={landingsQuery.data?.total ?? 0}
+                            showSizeChanger={false}
+                            onChange={(p) => setPage(p)}
+                          />
+                        </div>
+                      )}
+                    </>
+                  )}
+                </Card>
+              </Col>
+              <Col xs={24}>{nodesCard}</Col>
+            </Row>
+          ) : (
+            <Row gutter={[16, 16]}>
+              <Col xs={24} xl={12}>
+                <Card
+                  size="small"
+                  className="traffic-panel-card"
+                  title={
+                    <div className="traffic-card-title-row">
+                      <span>
+                        <TeamOutlined aria-hidden style={{ marginRight: 6 }} />
+                        {t('pages.traffic.clientsRanking')}
+                      </span>
+                      <Typography.Text type="secondary">
+                        {clientsQuery.data?.total ?? 0}
+                      </Typography.Text>
+                    </div>
+                  }
+                >
+                  {rankingToolbar(t('pages.traffic.searchPlaceholder'))}
+
+                  {clientsQuery.isLoading && !clientsQuery.data ? (
+                    <div className="traffic-drawer-loading">
+                      <Spin />
+                    </div>
+                  ) : clientItems.length === 0 ? (
+                    <Empty
+                      description={t('pages.traffic.emptyClients')}
+                      image={Empty.PRESENTED_IMAGE_SIMPLE}
+                    />
+                  ) : (
+                    <>
+                      <div className="traffic-rank-list">
+                        {clientItems.map((item) => {
+                          const speed = { up: item.upSpeed, down: item.downSpeed };
+                          return (
+                            <button
+                              key={item.email}
+                              type="button"
+                              data-testid={`traffic-client-row-${item.email}`}
+                              className="traffic-rank-row is-clickable"
+                              onClick={() => setDrawerTarget({ kind: 'client', email: item.email })}
+                            >
+                              <div className="traffic-rank-row-top">
+                                <span className="traffic-rank-name">
+                                  <span
+                                    className={`traffic-status-dot ${item.online ? 'is-online' : 'is-offline'}`}
+                                  />
+                                  <span className="traffic-rank-label">{item.email}</span>
+                                  {item.deleted && <Tag>{t('pages.traffic.deleted')}</Tag>}
+                                </span>
+                                <span className="traffic-rank-speed">
+                                  {isActiveSpeed(speed) ? (
+                                    <ClientSpeedTag speed={speed} />
+                                  ) : (
+                                    <Typography.Text type="secondary" className="traffic-idle-text">
+                                      {t('pages.traffic.idle')}
+                                    </Typography.Text>
+                                  )}
+                                </span>
+                              </div>
+                              <div className="traffic-rank-row-sub">
+                                <span>
+                                  <strong>{SizeFormatter.sizeFormat(item.total)}</strong>
+                                  {' · '}↑ {SizeFormatter.sizeFormat(item.up)} / ↓{' '}
+                                  {SizeFormatter.sizeFormat(item.down)}
+                                </span>
+                                <span>{item.sharePct}%</span>
+                              </div>
+                              <Progress percent={item.sharePct} showInfo={false} size="small" />
+                              {item.nodes.length > 0 && (
+                                <div
+                                  className="traffic-client-nodes"
+                                  data-testid={`traffic-client-nodes-${item.email}`}
+                                  aria-label={t('pages.traffic.nodeDistribution')}
+                                >
+                                  <span className="traffic-client-nodes-label">
+                                    {t('pages.traffic.nodeDistribution')}
+                                  </span>
+                                  {item.nodes.slice(0, MAX_VISIBLE_CLIENT_NODES).map((node) => {
+                                    const nodeLabel =
+                                      node.nodeId === 0
+                                        ? t('pages.traffic.localNode')
+                                        : node.nodeName;
+                                    return (
+                                      <span
+                                        key={node.nodeId}
+                                        className="traffic-client-node-chip"
+                                        title={`${nodeLabel}: ${SizeFormatter.sizeFormat(node.total)} (${node.sharePct}%)`}
+                                      >
+                                        <span className={`traffic-status-dot is-${node.status}`} />
+                                        <span className="traffic-client-node-name">
+                                          {nodeLabel}
+                                        </span>
+                                        {node.deleted && (
+                                          <span className="traffic-client-node-deleted">
+                                            ({t('pages.traffic.deleted')})
+                                          </span>
+                                        )}
+                                        <span className="traffic-client-node-value">
+                                          {SizeFormatter.sizeFormat(node.total)}
+                                        </span>
+                                        <span className="traffic-client-node-share">
+                                          {node.sharePct}%
+                                        </span>
+                                      </span>
+                                    );
+                                  })}
+                                  {item.nodes.length > MAX_VISIBLE_CLIENT_NODES && (
+                                    <span
+                                      className="traffic-client-node-chip traffic-client-node-more"
+                                      title={item.nodes
+                                        .slice(MAX_VISIBLE_CLIENT_NODES)
+                                        .map((node) => {
+                                          const nodeLabel =
+                                            node.nodeId === 0
+                                              ? t('pages.traffic.localNode')
+                                              : node.nodeName;
+                                          return `${nodeLabel}: ${SizeFormatter.sizeFormat(node.total)} (${node.sharePct}%)`;
+                                        })
+                                        .join(', ')}
+                                    >
+                                      {t('pages.traffic.moreNodes', {
+                                        count: item.nodes.length - MAX_VISIBLE_CLIENT_NODES,
+                                      })}
+                                    </span>
+                                  )}
+                                </div>
                               )}
-                            </span>
-                          </div>
-                          <div className="traffic-rank-row-sub">
-                            <span>
-                              <strong>{SizeFormatter.sizeFormat(node.total)}</strong>
-                              {' · '}↑ {SizeFormatter.sizeFormat(node.up)} / ↓{' '}
-                              {SizeFormatter.sizeFormat(node.down)}
-                            </span>
-                            <span>{node.sharePct}%</span>
-                          </div>
-                          <Progress percent={node.sharePct} showInfo={false} size="small" />
-                        </button>
-                      );
-                    })}
-                  </div>
-                )}
-              </Card>
-            </Col>
-          </Row>
+                            </button>
+                          );
+                        })}
+                      </div>
+
+                      {(clientsQuery.data?.total ?? 0) > 25 && (
+                        <div className="traffic-pagination">
+                          <Pagination
+                            size="small"
+                            current={page}
+                            pageSize={25}
+                            total={clientsQuery.data?.total ?? 0}
+                            showSizeChanger={false}
+                            onChange={(p) => setPage(p)}
+                          />
+                        </div>
+                      )}
+                    </>
+                  )}
+                </Card>
+              </Col>
+
+              <Col xs={24} xl={12}>
+                {nodesCard}
+              </Col>
+            </Row>
+          )}
 
           <TrafficDetailDrawer
             target={drawerTarget}
-            period={period}
-            anchor={effectiveAnchor}
+            period={clientWindow?.period ?? period}
+            anchor={clientWindow ? clientWindow.anchor : effectiveAnchor}
             liveUserSpeeds={live.userSpeeds}
             liveNodeSpeeds={live.nodeSpeeds}
             receivedLive={live.receivedLive}
-            onClose={() => setDrawerTarget(null)}
+            onClose={() => {
+              setDrawerTarget(null);
+              setClientWindow(null);
+            }}
             onSelectClient={(email) => setDrawerTarget({ kind: 'client', email })}
+          />
+          <TrafficAccountDrawer
+            target={accountTarget}
+            period={period}
+            anchor={anchor}
+            today={today}
+            live={live}
+            onClose={() => setAccountTarget(null)}
+            onSelectClient={(email, window) => {
+              setAccountTarget(null);
+              setClientWindow(window);
+              setDrawerTarget({ kind: 'client', email });
+            }}
           />
         </Layout.Content>
       </Layout>

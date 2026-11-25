@@ -1,6 +1,7 @@
 package service
 
 import (
+	"errors"
 	"slices"
 	"strconv"
 	"testing"
@@ -666,5 +667,113 @@ func TestCaseVariants(t *testing.T) {
 	}
 	if got := caseVariants("abc"); !slices.Equal(got, []string{"abc", "ABC", "Abc"}) {
 		t.Fatalf("ASCII variants = %v", got)
+	}
+}
+
+// seedPagingAccounts binds alpha/bravo/golf to one logical account and juliet to
+// another, leaving every other seeded client unbound.
+func seedPagingAccounts(t *testing.T) (aliceID, bobID int) {
+	t.Helper()
+	db := database.GetDB()
+	alice := model.ClientAccount{Name: "alice"}
+	bob := model.ClientAccount{Name: "bob"}
+	for _, acc := range []*model.ClientAccount{&alice, &bob} {
+		if err := db.Create(acc).Error; err != nil {
+			t.Fatalf("create account %s: %v", acc.Name, err)
+		}
+	}
+	bind := func(accountID int, landing string, emails ...string) {
+		if err := db.Model(&model.ClientRecord{}).Where("email IN ?", emails).
+			Updates(map[string]any{"account_id": accountID, "landing_tag": landing}).Error; err != nil {
+			t.Fatalf("bind %v to %d: %v", emails, accountID, err)
+		}
+	}
+	bind(alice.Id, "legacy", "alpha@x")
+	bind(alice.Id, "to-exit-a", "bravo@x")
+	bind(alice.Id, "to-exit-b", "golf@x")
+	bind(bob.Id, "to-exit-a", "juliet@x")
+	return alice.Id, bob.Id
+}
+
+func TestListPagedAccountFilter(t *testing.T) {
+	svc, inboundSvc, settingSvc := setupPagingServices(t)
+	seedPagingClients(t)
+	aliceID, bobID := seedPagingAccounts(t)
+	alice := strconv.Itoa(aliceID)
+
+	tests := []struct {
+		name         string
+		params       ClientPageParams
+		want         []string
+		wantFiltered int
+	}{
+		{
+			name:         "account id lists exactly that account's children",
+			params:       ClientPageParams{PageSize: 50, Account: alice},
+			want:         []string{"alpha@x", "bravo@x", "golf@x"},
+			wantFiltered: 3,
+		},
+		{
+			name:         "another account id does not leak alice's children",
+			params:       ClientPageParams{PageSize: 50, Account: strconv.Itoa(bobID)},
+			want:         []string{"juliet@x"},
+			wantFiltered: 1,
+		},
+		{
+			name:         "none lists only clients without an account",
+			params:       ClientPageParams{PageSize: 50, Account: "none"},
+			want:         []string{"charlie@x", "delta@x", "echo@x", "foxtrot@x", "hotel@x", "india@x", "kilo_1@x", "kilo1@x"},
+			wantFiltered: 8,
+		},
+		{
+			name:         "account combines with search",
+			params:       ClientPageParams{PageSize: 50, Account: alice, Search: "golf"},
+			want:         []string{"golf@x"},
+			wantFiltered: 1,
+		},
+		{
+			name:         "account combines with sort",
+			params:       ClientPageParams{PageSize: 50, Account: alice, Sort: "email", Order: "descend"},
+			want:         []string{"golf@x", "bravo@x", "alpha@x"},
+			wantFiltered: 3,
+		},
+		{
+			name:         "account filter pages over every match, not one page",
+			params:       ClientPageParams{Page: 2, PageSize: 2, Account: alice, Sort: "email", Order: "ascend"},
+			want:         []string{"golf@x"},
+			wantFiltered: 3,
+		},
+		{
+			name:         "unknown account id is an honest empty result",
+			params:       ClientPageParams{PageSize: 50, Account: "999999"},
+			want:         []string{},
+			wantFiltered: 0,
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			resp, err := svc.ListPaged(inboundSvc, settingSvc, tc.params)
+			if err != nil {
+				t.Fatalf("ListPaged: %v", err)
+			}
+			if got := pagedEmails(resp.Items); !slices.Equal(got, tc.want) {
+				t.Fatalf("emails = %v, want %v", got, tc.want)
+			}
+			if resp.Filtered != tc.wantFiltered {
+				t.Fatalf("filtered = %d, want %d", resp.Filtered, tc.wantFiltered)
+			}
+			if resp.Total != 12 {
+				t.Fatalf("total = %d, want 12", resp.Total)
+			}
+		})
+	}
+
+	for _, raw := range []string{"abc", "0", "-3", "1,2", "1.5"} {
+		t.Run("rejects malformed account "+strconv.Quote(raw), func(t *testing.T) {
+			_, err := svc.ListPaged(inboundSvc, settingSvc, ClientPageParams{PageSize: 50, Account: raw})
+			if !errors.Is(err, ErrInvalidClientAccountFilter) {
+				t.Fatalf("err = %v, want ErrInvalidClientAccountFilter", err)
+			}
+		})
 	}
 }

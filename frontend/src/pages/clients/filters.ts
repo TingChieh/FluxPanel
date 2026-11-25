@@ -13,6 +13,8 @@ export interface ClientFilters {
   autoRenew: '' | 'on' | 'off';
   hasTgId: '' | 'yes' | 'no';
   hasComment: '' | 'yes' | 'no';
+  // '' (any), 'none' (unbound) or a logical account id.
+  account: string;
 }
 
 export function emptyFilters(): ClientFilters {
@@ -25,6 +27,7 @@ export function emptyFilters(): ClientFilters {
     autoRenew: '',
     hasTgId: '',
     hasComment: '',
+    account: '',
   };
 }
 
@@ -40,5 +43,6 @@ export function activeFilterCount(f: ClientFilters): number {
   if (f.autoRenew) n++;
   if (f.hasTgId) n++;
   if (f.hasComment) n++;
+  if (f.account) n++;
   return n;
 }

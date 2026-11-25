@@ -93,6 +93,8 @@ const BulkDetachInboundsModal = lazy(() => import('./BulkDetachInboundsModal'));
 const TextModal = lazy(() => import('@/components/feedback/TextModal'));
 const PromptModal = lazy(() => import('@/components/feedback/PromptModal'));
 import { ClientInboundChips, ClientRowActions } from './RowCells';
+import { ClientAccountTag, accountBindingsByEmail } from './ClientAccountTag';
+import { useClientAccountsQuery } from '@/api/queries/useClientAccountsQuery';
 import { emptyFilters, activeFilterCount } from './filters';
 import type { ClientFilters } from './filters';
 import './ClientsPage.css';
@@ -524,6 +526,7 @@ export default function ClientsPage() {
       hasTgId: filters.hasTgId || undefined,
       hasComment: filters.hasComment || undefined,
       group: filters.groups.join(',') || undefined,
+      account: filters.account || undefined,
       sort: sortColumn || undefined,
       order: sortOrder || undefined,
     });
@@ -566,6 +569,14 @@ export default function ClientsPage() {
     );
     return [...values].sort();
   }, [inbounds]);
+
+  const accountsQuery = useClientAccountsQuery();
+  const accounts = useMemo(() => accountsQuery.data ?? [], [accountsQuery.data]);
+  const accountByEmail = useMemo(() => accountBindingsByEmail(accounts), [accounts]);
+  const filterByAccount = useCallback(
+    (accountId: number) => setFilters((prev) => ({ ...prev, account: String(accountId) })),
+    [],
+  );
 
   const groupOptions = useMemo(() => {
     const values = new Set<string>(allGroups);
@@ -1127,6 +1138,19 @@ export default function ClientsPage() {
               </span>
             )}
             <ClientCardComment comment={record.comment} className="sub" />
+            {(() => {
+              const binding = accountByEmail.get(record.email);
+              if (!binding) return null;
+              return (
+                <span className="client-account-line">
+                  <ClientAccountTag
+                    binding={binding}
+                    active={filters.account === String(binding.accountId)}
+                    onFilter={filterByAccount}
+                  />
+                </span>
+              );
+            })()}
           </div>
         ),
       },
@@ -1232,6 +1256,8 @@ export default function ClientsPage() {
       inboundsById,
       filters,
       allGroups,
+      accountByEmail,
+      filterByAccount,
       datepicker,
       trafficDiff,
       clientSpeed,
@@ -1647,6 +1673,20 @@ export default function ClientsPage() {
                               {t('pages.clients.group')}: {g}
                             </Tag>
                           ))}
+                          {filters.account && (
+                            <Tag
+                              closable
+                              color="purple"
+                              data-testid="client-account-filter-chip"
+                              onClose={() => clearOneFilter('account')}
+                            >
+                              {t('pages.clients.filters.account')}:{' '}
+                              {filters.account === 'none'
+                                ? t('pages.clients.filters.noAccount')
+                                : (accounts.find((a) => String(a.id) === filters.account)?.name ??
+                                  `#${filters.account}`)}
+                            </Tag>
+                          )}
                           {(filters.expiryFrom || filters.expiryTo) && (
                             <Tag
                               closable
@@ -1866,6 +1906,19 @@ export default function ClientsPage() {
                                     </div>
                                   </div>
                                   <ClientCardComment comment={row.comment} />
+                                  {(() => {
+                                    const binding = accountByEmail.get(row.email);
+                                    if (!binding) return null;
+                                    return (
+                                      <div className="client-card-account">
+                                        <ClientAccountTag
+                                          binding={binding}
+                                          active={filters.account === String(binding.accountId)}
+                                          onFilter={filterByAccount}
+                                        />
+                                      </div>
+                                    );
+                                  })()}
                                   <ClientTrafficCell
                                     compact
                                     up={row.traffic?.up}
@@ -2026,6 +2079,7 @@ export default function ClientsPage() {
             protocols={protocolOptions}
             groups={groupOptions}
             nodes={nodes}
+            accounts={accounts}
           />
         </LazyMount>
         <LazyMount when={textOpen}>
