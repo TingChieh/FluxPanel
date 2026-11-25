@@ -382,6 +382,9 @@ func (i *Inbound) GenXrayInboundConfig() *xray.InboundConfig {
 			settings = converted
 		}
 	}
+	if named, ok := NameCoreUsersPerInbound(settings, i.Tag); ok {
+		settings = named
+	}
 	streamSettings := i.StreamSettings
 	if stripped, ok := StripInboundXhttpClientFields(streamSettings); ok {
 		streamSettings = stripped
@@ -400,6 +403,41 @@ func (i *Inbound) GenXrayInboundConfig() *xray.InboundConfig {
 		Tag:            i.Tag,
 		Sniffing:       json_util.RawMessage(i.Sniffing),
 	}
+}
+
+// NameCoreUsersPerInbound gives every client and WireGuard peer its per-inbound core
+// name (xray.InboundIdentity); ok is false when settings has nothing to rename.
+func NameCoreUsersPerInbound(settings, tag string) (string, bool) {
+	if settings == "" || tag == "" {
+		return settings, false
+	}
+	var parsed map[string]any
+	if err := json.Unmarshal([]byte(settings), &parsed); err != nil {
+		return settings, false
+	}
+	changed := false
+	for _, key := range []string{"clients", "peers"} {
+		entries, _ := parsed[key].([]any)
+		for _, raw := range entries {
+			entry, ok := raw.(map[string]any)
+			if !ok {
+				continue
+			}
+			email, _ := entry["email"].(string)
+			if named := xray.InboundIdentity(email, tag); named != email {
+				entry["email"] = named
+				changed = true
+			}
+		}
+	}
+	if !changed {
+		return settings, false
+	}
+	out, err := json.MarshalIndent(parsed, "", "  ")
+	if err != nil {
+		return settings, false
+	}
+	return string(out), true
 }
 
 func StripVmessClientSecurity(settings string) (string, bool) {

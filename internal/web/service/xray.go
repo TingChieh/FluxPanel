@@ -180,6 +180,7 @@ func (s *XrayService) GetXrayConfig() (*xray.Config, error) {
 	xrayConfig.API = ensureAPIServices(xrayConfig.API)
 	xrayConfig.Policy = ensureStatsPolicy(xrayConfig.Policy)
 	xrayConfig.RouterConfig = stripDisabledRules(xrayConfig.RouterConfig)
+	xrayConfig.RouterConfig = matchUserRulesOnInboundIdentities(xrayConfig.RouterConfig)
 	// A pasted or restored template can carry pre-#6258 XHTTP keys, a pre-26.10.10 xdns mask or a
 	// pre-26.9.9 quicParams.udpHop, which the core ignores, or a udphop not last, which it cannot dial.
 	xrayConfig.OutboundConfigs = healOutboundStreams(xrayConfig.OutboundConfigs,
@@ -839,6 +840,52 @@ func resolveXrayLogPaths(logCfg json_util.RawMessage) json_util.RawMessage {
 	out, err := json.Marshal(parsed)
 	if err != nil {
 		return logCfg
+	}
+	return out
+}
+
+// matchUserRulesOnInboundIdentities keeps template rules written against panel emails
+// matching clients that reach the core under per-inbound names (xray.InboundIdentity).
+func matchUserRulesOnInboundIdentities(routerCfg json_util.RawMessage) json_util.RawMessage {
+	if len(routerCfg) == 0 {
+		return routerCfg
+	}
+	var parsed map[string]any
+	if err := json.Unmarshal(routerCfg, &parsed); err != nil {
+		return routerCfg
+	}
+	rules, _ := parsed["rules"].([]any)
+	changed := false
+	for _, rawRule := range rules {
+		rule, ok := rawRule.(map[string]any)
+		if !ok {
+			continue
+		}
+		var entries []any
+		switch users := rule["user"].(type) {
+		case string:
+			entries = []any{users}
+		case []any:
+			entries = users
+		default:
+			continue
+		}
+		rewritten := make([]any, 0, len(entries))
+		for _, raw := range entries {
+			if entry, ok := raw.(string); ok {
+				raw = xray.UserRulePattern(entry)
+			}
+			rewritten = append(rewritten, raw)
+		}
+		rule["user"] = rewritten
+		changed = true
+	}
+	if !changed {
+		return routerCfg
+	}
+	out, err := json.Marshal(parsed)
+	if err != nil {
+		return routerCfg
 	}
 	return out
 }

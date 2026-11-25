@@ -966,10 +966,11 @@ func masqueUserPassword(user map[string]any) (string, error) {
 // does not reject a duplicate email, and a later removal would then drop just
 // one of the two registrations, leaving a disabled client able to connect.
 func (x *XrayAPI) AddUser(Protocol string, inboundTag string, user map[string]any) error {
-	userEmail, err := getRequiredUserString(user, "email")
+	panelEmail, err := getRequiredUserString(user, "email")
 	if err != nil {
 		return err
 	}
+	userEmail := InboundIdentity(panelEmail, inboundTag)
 
 	account, err := buildUserAccount(Protocol, user)
 	if err != nil {
@@ -1012,7 +1013,7 @@ func (x *XrayAPI) RemoveUser(inboundTag, email string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
-	op := &command.RemoveUserOperation{Email: email}
+	op := &command.RemoveUserOperation{Email: InboundIdentity(email, inboundTag)}
 	req := &command.AlterInboundRequest{
 		Tag:       inboundTag,
 		Operation: serial.ToTypedMessage(op),
@@ -1142,20 +1143,38 @@ func (x *XrayAPI) GetOnlineUsers() ([]OnlineUser, error) {
 	}
 
 	users := make([]OnlineUser, 0, len(resp.GetUsers()))
+	indexByEmail := make(map[string]int, len(resp.GetUsers()))
 	for _, u := range resp.GetUsers() {
 		if u == nil || u.GetEmail() == "" {
 			continue
 		}
-		ips := make([]OnlineIP, 0, len(u.GetIps()))
+		email, _ := SplitInboundIdentity(u.GetEmail())
+		i, seen := indexByEmail[email]
+		if !seen {
+			i = len(users)
+			indexByEmail[email] = i
+			users = append(users, OnlineUser{Email: email, IPs: make([]OnlineIP, 0, len(u.GetIps()))})
+		}
 		for _, entry := range u.GetIps() {
 			if entry == nil || entry.GetIp() == "" {
 				continue
 			}
-			ips = append(ips, OnlineIP{IP: entry.GetIp(), LastSeen: entry.GetLastSeen()})
+			users[i].IPs = mergeOnlineIP(users[i].IPs, OnlineIP{IP: entry.GetIp(), LastSeen: entry.GetLastSeen()})
 		}
-		users = append(users, OnlineUser{Email: u.GetEmail(), IPs: ips})
 	}
 	return users, nil
+}
+
+// mergeOnlineIP adds ip to ips, keeping the latest LastSeen when one inbound name
+// of the same client already reported that address.
+func mergeOnlineIP(ips []OnlineIP, ip OnlineIP) []OnlineIP {
+	for i := range ips {
+		if ips[i].IP == ip.IP {
+			ips[i].LastSeen = max(ips[i].LastSeen, ip.LastSeen)
+			return ips
+		}
+	}
+	return append(ips, ip)
 }
 
 // IsUnimplementedErr reports whether err is the running core saying it lacks an
@@ -1193,7 +1212,7 @@ func processTraffic(matches []string, value int64, trafficMap map[string]*Traffi
 
 // processClientTraffic updates clientTrafficMap with upload/download values for a client email.
 func processClientTraffic(matches []string, value int64, clientTrafficMap map[string]*ClientTraffic) {
-	email := matches[1]
+	email, _ := SplitInboundIdentity(matches[1])
 	isDown := matches[2] == "downlink"
 
 	traffic, ok := clientTrafficMap[email]
@@ -1203,9 +1222,9 @@ func processClientTraffic(matches []string, value int64, clientTrafficMap map[st
 	}
 
 	if isDown {
-		traffic.Down = value
+		traffic.Down += value
 	} else {
-		traffic.Up = value
+		traffic.Up += value
 	}
 }
 

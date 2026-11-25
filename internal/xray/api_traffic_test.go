@@ -19,6 +19,11 @@ type fakeStatsServer struct {
 	rounds [][]*statsService.Stat
 	calls  map[string]int
 	fail   map[string]error
+	users  []*statsService.UserStat
+}
+
+func (f *fakeStatsServer) GetUsersStats(context.Context, *statsService.GetUsersStatsRequest) (*statsService.GetUsersStatsResponse, error) {
+	return &statsService.GetUsersStatsResponse{Users: f.users}, nil
 }
 
 // QueryStats answers each pattern from its own round counter and, like the core, matches
@@ -235,5 +240,36 @@ func TestGetTrafficCountsClientsPastAnOversizedOutboundFamily(t *testing.T) {
 		if alice := clientTrafficByEmail(t, clients)["alice"]; alice == nil || alice.Up != 300 {
 			t.Fatalf("%s: alice = %+v, want 300 bytes up", name, alice)
 		}
+	}
+}
+
+// A client on two inbounds reports one counter per inbound name; the panel's
+// per-email accounting must see one row carrying the sum, keyed by the bare email.
+func TestGetTrafficMergesInboundIdentitiesPerEmail(t *testing.T) {
+	api := startFakeStats(t, [][]*statsService.Stat{
+		{
+			stat("user>>>alice/inbound-20001>>>traffic>>>uplink", 0),
+			stat("user>>>alice/inbound-20002>>>traffic>>>uplink", 0),
+		},
+		{
+			stat("user>>>alice/inbound-20001>>>traffic>>>uplink", 300),
+			stat("user>>>alice/inbound-20001>>>traffic>>>downlink", 1000),
+			stat("user>>>alice/inbound-20002>>>traffic>>>uplink", 50),
+			stat("user>>>alice/inbound-20002>>>traffic>>>downlink", 7000),
+		},
+	})
+
+	if _, _, err := api.GetTraffic(); err != nil {
+		t.Fatalf("GetTraffic (baseline): %v", err)
+	}
+	_, clients, err := api.GetTraffic()
+	if err != nil {
+		t.Fatalf("GetTraffic: %v", err)
+	}
+	if len(clients) != 1 {
+		t.Fatalf("got %d client rows %+v, want one row for alice", len(clients), clients)
+	}
+	if got := clients[0]; got.Email != "alice" || got.Up != 350 || got.Down != 8000 {
+		t.Fatalf("alice = %q up %d / down %d, want \"alice\" up 350 / down 8000", got.Email, got.Up, got.Down)
 	}
 }

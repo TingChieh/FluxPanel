@@ -74,7 +74,7 @@ func TestRuntimeDropsDepletedClientWhoseStatsRowPointsAtSibling(t *testing.T) {
 			t.Fatalf("generated clients = %#v, want only healthy client", value)
 		}
 		client, ok := list[0].(map[string]any)
-		if !ok || client["email"] != "h" || client["id"] != "11111111-1111-1111-1111-11111111111e" {
+		if !ok || client["email"] != xray.InboundIdentity("h", a.Tag) || client["id"] != "11111111-1111-1111-1111-11111111111e" {
 			t.Fatalf("generated client = %#v, want exact healthy identity", list[0])
 		}
 	})

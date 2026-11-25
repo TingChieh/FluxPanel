@@ -55,7 +55,7 @@ func TestGetXrayConfig_AggregatesExcludedClientLogs(t *testing.T) {
 				clients := make([]map[string]string, 0)
 				for _, client := range ds.perInbound[i] {
 					if !excluded[client.Email] && client.Email != ds.emails[tc.clients-1] {
-						clients = append(clients, map[string]string{"email": client.Email, "id": client.ID})
+						clients = append(clients, map[string]string{"email": xray.InboundIdentity(client.Email, tag), "id": client.ID})
 					}
 				}
 				for k := range want.InboundConfigs {
@@ -255,7 +255,7 @@ func TestGetXrayConfig_EnabledClientsStillEmitted(t *testing.T) {
 	if !ok {
 		t.Fatalf("client entry must be an object, got %T", list[0])
 	}
-	if entry["email"] != "live@x" {
+	if entry["email"] != xray.InboundIdentity("live@x", "vless-mixed") {
 		t.Errorf("wrong client emitted: %#v", entry)
 	}
 	if entry["id"] != "22222222-2222-2222-2222-222222222222" {

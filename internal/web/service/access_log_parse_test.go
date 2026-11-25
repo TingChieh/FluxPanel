@@ -56,6 +56,16 @@ func TestParseAccessLogFields(t *testing.T) {
 	}
 }
 
+// The core logs a client under its per-inbound name; the audit and the log view
+// attribute lines by panel email, so the parser must hand back the bare email.
+func TestParseAccessLogFieldsDecodesInboundIdentity(t *testing.T) {
+	line := "2024/01/02 15:04:05.123456 from 1.2.3.4:555 accepted tcp:example.com:443 [inbound-20001 >> to-exit-a] email: alice/inbound-20001"
+	entry := parseAccessLogFields(line)
+	if entry.Email != "alice" || entry.Inbound != "inbound-20001" {
+		t.Fatalf("Email, Inbound = %q, %q, want \"alice\", \"inbound-20001\"", entry.Email, entry.Inbound)
+	}
+}
+
 // writeAccessLog points Xray's config at a fresh access log holding the lines
 // that line(i) yields for i in [0, n).
 func writeAccessLog(t *testing.T, n int, line func(i int) string) {

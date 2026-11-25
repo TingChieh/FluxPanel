@@ -1,0 +1,123 @@
+package service
+
+import (
+	"encoding/json"
+	"slices"
+	"testing"
+
+	"github.com/xtls/xray-core/app/router"
+	"github.com/xtls/xray-core/features/routing"
+	"github.com/xtls/xray-core/infra/conf"
+
+	"github.com/TingChieh/FluxPanel/internal/database"
+	"github.com/TingChieh/FluxPanel/internal/database/model"
+	"github.com/TingChieh/FluxPanel/internal/xray"
+)
+
+// A client attached to two inbounds must carry a different core name on each, so
+// Xray's per-user counters split its traffic by inbound and therefore by landing.
+func TestGetXrayConfig_NamesEachClientPerInbound(t *testing.T) {
+	setupSettingTestDB(t)
+	ds := seedScaleDataset(t, 2, 2)
+	shared := ds.emails[0]
+	var record model.ClientRecord
+	if err := database.GetDB().Where("email = ?", shared).First(&record).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := database.GetDB().Create(&model.ClientInbound{ClientId: record.Id, InboundId: ds.inboundIds[1]}).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	cfg, err := (&XrayService{}).GetXrayConfig()
+	if err != nil {
+		t.Fatalf("GetXrayConfig: %v", err)
+	}
+	for _, tag := range ds.tags {
+		var names []string
+		for _, ib := range cfg.InboundConfigs {
+			if ib.Tag != tag {
+				continue
+			}
+			var settings struct {
+				Clients []struct {
+					Email string `json:"email"`
+				} `json:"clients"`
+			}
+			if err := json.Unmarshal(ib.Settings, &settings); err != nil {
+				t.Fatal(err)
+			}
+			for _, c := range settings.Clients {
+				names = append(names, c.Email)
+			}
+		}
+		if want := xray.InboundIdentity(shared, tag); !slices.Contains(names, want) {
+			t.Fatalf("inbound %s emits %q, want the shared client as %q", tag, names, want)
+		}
+	}
+}
+
+type userOnlyContext struct {
+	routing.Context
+	user string
+}
+
+func (c userOnlyContext) GetUser() string { return c.user }
+
+// Template rules that route by user must keep matching once clients reach the core
+// under per-inbound names; the check runs the core's own rule parser and matcher.
+func TestGetXrayConfig_UserRoutingRulesMatchInboundNames(t *testing.T) {
+	setupSettingTestDB(t)
+	template := `{"outbounds":[{"protocol":"freedom","tag":"direct"},{"protocol":"freedom","tag":"exit-a"}],
+		"routing":{"rules":[
+			{"type":"field","inboundTag":["api"],"outboundTag":"api"},
+			{"type":"field","user":["kui.plane"],"outboundTag":"exit-a"},
+			{"type":"field","user":["regexp:^bob$"],"outboundTag":"exit-a"},
+			{"type":"field","user":["regexp:^(carol|dave)$"],"outboundTag":"exit-a"}
+		]}}`
+	if err := (&SettingService{}).saveSetting("xrayTemplateConfig", template); err != nil {
+		t.Fatalf("seed template: %v", err)
+	}
+
+	cfg, err := (&XrayService{}).GetXrayConfig()
+	if err != nil {
+		t.Fatalf("GetXrayConfig: %v", err)
+	}
+	routerConf := new(conf.RouterConfig)
+	if err := json.Unmarshal(cfg.RouterConfig, routerConf); err != nil {
+		t.Fatalf("decode routing: %v", err)
+	}
+	built, err := routerConf.Build()
+	if err != nil {
+		t.Fatalf("xray-core refuses the emitted routing: %v", err)
+	}
+	var userRules [][]string
+	for _, rule := range built.GetRule() {
+		if len(rule.GetUserEmail()) > 0 {
+			userRules = append(userRules, rule.GetUserEmail())
+		}
+	}
+	if len(userRules) != 3 {
+		t.Fatalf("emitted %d user rules %q, want 3", len(userRules), userRules)
+	}
+
+	cases := []struct {
+		rule  int
+		user  string
+		match bool
+	}{
+		{0, "kui.plane/in-443-tcp", true},
+		{0, "kui.plane", true},
+		{0, "kuixplane/in-443-tcp", false},
+		{0, "kui.plane2/in-443-tcp", false},
+		{1, "bob/inbound-20001", true},
+		{1, "bobby/inbound-20001", false},
+		{2, "dave/inbound-20002", true},
+		{2, "carolyn/inbound-20002", false},
+	}
+	for _, tc := range cases {
+		got := router.NewUserMatcher(userRules[tc.rule]).Apply(userOnlyContext{user: tc.user})
+		if got != tc.match {
+			t.Errorf("rule %q on %q matched = %v, want %v", userRules[tc.rule], tc.user, got, tc.match)
+		}
+	}
+}
