@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"database/sql"
+	"maps"
 	"math/big"
 	"strings"
 	"time"
@@ -19,7 +20,8 @@ import (
 const (
 	// landingExportMaxAge bounds how far back one export scans the hourly ledger.
 	landingExportMaxAge = 7 * 24 * time.Hour
-	// nodeLandingSplitWindow is how far back the master keeps splitting node hours.
+	// nodeLandingSplitWindow is how long an hour keeps following the node's shares; older
+	// hours keep their last split, so a node offline longer is never back-filled.
 	nodeLandingSplitWindow = 48 * time.Hour
 	nodeLandingPullTimeout = 20 * time.Second
 )
@@ -93,6 +95,7 @@ func (s *TrafficAnalyticsService) ApplyNodeLandingSplit(nodeID int, exp entity.T
 				return err
 			}
 			totals := map[hourClient]TrafficDelta{}
+			current := map[hourClient]map[string]TrafficDelta{}
 			ids := map[hourClient][]uint{}
 			for _, r := range rows {
 				k := hourClient{r.HourBucket, r.Email}
@@ -101,16 +104,24 @@ func (s *TrafficAnalyticsService) ApplyNodeLandingSplit(nodeID int, exp entity.T
 				}
 				d := totals[k]
 				totals[k] = TrafficDelta{Up: d.Up + r.Up, Down: d.Down + r.Down}
+				if current[k] == nil {
+					current[k] = map[string]TrafficDelta{}
+				}
+				c := current[k][r.LandingTag]
+				current[k][r.LandingTag] = TrafficDelta{Up: c.Up + r.Up, Down: c.Down + r.Down}
 				ids[k] = append(ids[k], r.Id)
 			}
 			for k, total := range totals {
+				split := splitByShares(total, shares[k])
+				maps.DeleteFunc(split, func(_ string, d TrafficDelta) bool { return d.Up == 0 && d.Down == 0 })
+				// Every pull re-splits the whole window; an unchanged hour keeps its rows.
+				if maps.Equal(split, current[k]) {
+					continue
+				}
 				if err := tx.Where("id IN ?", ids[k]).Delete(&model.TrafficHourly{}).Error; err != nil {
 					return err
 				}
-				for landing, d := range splitByShares(total, shares[k]) {
-					if d.Up == 0 && d.Down == 0 {
-						continue
-					}
+				for landing, d := range split {
 					row := model.TrafficHourly{HourBucket: k.hour, NodeId: nodeID, Email: k.email, LandingTag: landing, Up: d.Up, Down: d.Down}
 					if err := tx.Create(&row).Error; err != nil {
 						return err
@@ -154,8 +165,8 @@ func proportion(total, part, whole int64) int64 {
 	return new(big.Int).Div(new(big.Int).Mul(big.NewInt(total), big.NewInt(part)), big.NewInt(whole)).Int64()
 }
 
-// PullNodeLandingSplits fetches each online node's landing shares for the hours where
-// the master still holds unattributed traffic from it, and redistributes that traffic.
+// PullNodeLandingSplits re-splits every node hour in the window from the node's current shares,
+// so an exit the node reports late still corrects an hour that was already split.
 func (s *TrafficAnalyticsService) PullNodeLandingSplits(ctx context.Context) {
 	mgr := runtime.GetManager()
 	db := database.GetDB()
@@ -174,7 +185,7 @@ func (s *TrafficAnalyticsService) PullNodeLandingSplits(ctx context.Context) {
 		}
 		var since sql.NullInt64
 		if err := db.Model(&model.TrafficHourly{}).
-			Where("node_id = ? AND email <> '' AND landing_tag = '' AND hour_bucket >= ?", n.Id, floor).
+			Where("node_id = ? AND email <> '' AND hour_bucket >= ?", n.Id, floor).
 			Select("MIN(hour_bucket)").Scan(&since).Error; err != nil || !since.Valid {
 			continue
 		}

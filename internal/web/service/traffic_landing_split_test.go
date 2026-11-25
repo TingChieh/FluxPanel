@@ -1,17 +1,23 @@
 package service
 
 import (
+	"context"
+	"encoding/json"
 	"errors"
 	"maps"
+	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/TingChieh/FluxPanel/internal/database"
 	"github.com/TingChieh/FluxPanel/internal/database/model"
 	"github.com/TingChieh/FluxPanel/internal/web/entity"
+	"github.com/TingChieh/FluxPanel/internal/web/runtime"
 )
 
 func exportKey(since int64, r entity.TrafficLandingExportRow) string {
@@ -132,5 +138,91 @@ func TestExportLandingTrafficRejectsWindowsBeyondAWeek(t *testing.T) {
 		if _, err := svc.ExportLandingTraffic(since); !errors.Is(err, ErrInvalidTrafficQuery) {
 			t.Fatalf("ExportLandingTraffic(%d) error = %v, want ErrInvalidTrafficQuery", since, err)
 		}
+	}
+}
+
+// landingExportNode serves a node's landing export over real HTTP, so the master's Remote,
+// node-sync auth path and PullNodeLandingSplits all run for real.
+type landingExportNode struct {
+	mu   sync.Mutex
+	rows []entity.TrafficLandingExportRow
+	node *model.Node
+}
+
+func newLandingExportNode(t *testing.T) *landingExportNode {
+	t.Helper()
+	f := &landingExportNode{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !strings.HasSuffix(r.URL.Path, "/traffic/landingExport") {
+			http.NotFound(w, r)
+			return
+		}
+		since, _ := strconv.ParseInt(r.URL.Query().Get("sinceHour"), 10, 64)
+		f.mu.Lock()
+		body, _ := json.Marshal(map[string]any{"success": true, "obj": entity.TrafficLandingExport{SinceHour: since, Rows: f.rows}})
+		f.mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write(body)
+	}))
+	t.Cleanup(srv.Close)
+	host, portStr, _ := strings.Cut(strings.TrimPrefix(srv.URL, "http://"), ":")
+	port, _ := strconv.Atoi(portStr)
+	f.node = &model.Node{
+		Name: "landing-node", Scheme: "http", Address: host, Port: port, BasePath: "/", ApiToken: "tok",
+		Enable: true, Status: "online", AllowPrivateAddress: true, TlsVerifyMode: "verify",
+	}
+	if err := database.GetDB().Create(f.node).Error; err != nil {
+		t.Fatal(err)
+	}
+	prev := runtime.GetManager()
+	runtime.SetManager(runtime.NewManager(runtime.LocalDeps{}))
+	t.Cleanup(func() { runtime.SetManager(prev) })
+	return f
+}
+
+func (f *landingExportNode) setRows(rows ...entity.TrafficLandingExportRow) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.rows = rows
+}
+
+// A node can report the second exit of an hour after the master already split that hour
+// onto the first; later pulls must re-split it from the fresh shares, not freeze it.
+func TestPullNodeLandingSplitsRefreshesAnHourTheNodeReportsLate(t *testing.T) {
+	db := initTrafficLedgerTestDB(t)
+	node := newLandingExportNode(t)
+	hour := time.Now().UTC().Truncate(time.Hour).Add(-time.Hour).Unix()
+	if err := db.Create(&model.TrafficHourly{HourBucket: hour, NodeId: node.node.Id, Email: "alice", Up: 100, Down: 1000}).Error; err != nil {
+		t.Fatal(err)
+	}
+	svc := &TrafficAnalyticsService{}
+
+	node.setRows(entity.TrafficLandingExportRow{HourBucket: hour, Email: "alice", LandingTag: "to-exit-a", Up: 60, Down: 600})
+	svc.PullNodeLandingSplits(context.Background())
+	if got, want := nodeHourRows(t, node.node.Id, hour, "alice"), map[string][2]int64{"to-exit-a": {100, 1000}}; !maps.Equal(got, want) {
+		t.Fatalf("after the first report: %v, want %v", got, want)
+	}
+
+	node.setRows(
+		entity.TrafficLandingExportRow{HourBucket: hour, Email: "alice", LandingTag: "to-exit-a", Up: 60, Down: 600},
+		entity.TrafficLandingExportRow{HourBucket: hour, Email: "alice", LandingTag: "to-exit-b", Up: 40, Down: 400},
+	)
+	svc.PullNodeLandingSplits(context.Background())
+	want := map[string][2]int64{"to-exit-a": {60, 600}, "to-exit-b": {40, 400}}
+	if got := nodeHourRows(t, node.node.Id, hour, "alice"); !maps.Equal(got, want) {
+		t.Fatalf("after the late report: %v, want %v (total kept at 100/1000)", got, want)
+	}
+
+	var before []uint
+	if err := db.Model(&model.TrafficHourly{}).Where("node_id = ?", node.node.Id).Order("id").Pluck("id", &before).Error; err != nil {
+		t.Fatal(err)
+	}
+	svc.PullNodeLandingSplits(context.Background())
+	var after []uint
+	if err := db.Model(&model.TrafficHourly{}).Where("node_id = ?", node.node.Id).Order("id").Pluck("id", &after).Error; err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(before, after) {
+		t.Fatalf("an unchanged split rewrote its rows: ids %v -> %v", before, after)
 	}
 }
