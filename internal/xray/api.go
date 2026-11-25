@@ -75,6 +75,20 @@ type XrayAPI struct {
 	isConnected          bool
 	StatsLastValues      map[string]int64
 	statsBaselined       map[string]bool
+	// perInboundNames is set only for a core this panel started with per-inbound names; any
+	// other core reports bare emails, which must not be split by the panel's issued names.
+	perInboundNames bool
+}
+
+// UsePerInboundNames says whether the connected core's user names are per-inbound names.
+func (x *XrayAPI) UsePerInboundNames(on bool) { x.perInboundNames = on }
+
+// coreUser maps a user name the connected core reported to the panel email and inbound tag.
+func (x *XrayAPI) coreUser(name string) (email, inboundTag string) {
+	if !x.perInboundNames {
+		return name, ""
+	}
+	return SplitInboundIdentity(name)
 }
 
 func getRequiredUserString(user map[string]any, key string) (string, error) {
@@ -1080,7 +1094,7 @@ func (x *XrayAPI) GetTraffic() ([]*Traffic, []*ClientTraffic, error) {
 			if matches := trafficRegex.FindStringSubmatch(stat.Name); len(matches) == 4 {
 				processTraffic(matches, value, tagTrafficMap)
 			} else if matches := clientTrafficRegex.FindStringSubmatch(stat.Name); len(matches) == 3 {
-				processClientTraffic(matches, value, emailTrafficMap)
+				x.processClientTraffic(matches, value, emailTrafficMap)
 			}
 		}
 	}
@@ -1148,7 +1162,7 @@ func (x *XrayAPI) GetOnlineUsers() ([]OnlineUser, error) {
 		if u == nil || u.GetEmail() == "" {
 			continue
 		}
-		email, _ := SplitInboundIdentity(u.GetEmail())
+		email, _ := x.coreUser(u.GetEmail())
 		i, seen := indexByEmail[email]
 		if !seen {
 			i = len(users)
@@ -1211,8 +1225,8 @@ func processTraffic(matches []string, value int64, trafficMap map[string]*Traffi
 }
 
 // processClientTraffic updates clientTrafficMap with upload/download values for a client email.
-func processClientTraffic(matches []string, value int64, clientTrafficMap map[string]*ClientTraffic) {
-	email, _ := SplitInboundIdentity(matches[1])
+func (x *XrayAPI) processClientTraffic(matches []string, value int64, clientTrafficMap map[string]*ClientTraffic) {
+	email, _ := x.coreUser(matches[1])
 	isDown := matches[2] == "downlink"
 
 	traffic, ok := clientTrafficMap[email]

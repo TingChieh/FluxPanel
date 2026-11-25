@@ -65,7 +65,8 @@ func TestSplitInboundIdentityKeepsUnknownNamesWhole(t *testing.T) {
 func TestSplitLoggedInboundIdentityUsesTheLineTime(t *testing.T) {
 	prev := inboundNamesSince.Load()
 	t.Cleanup(func() { inboundNamesSince.Store(prev) })
-	switchedAt := time.Date(2026, 11, 25, 12, 0, 0, 0, time.UTC)
+	// Mid-second on purpose: access-log times carry microseconds.
+	switchedAt := time.Date(2026, 11, 25, 12, 0, 0, 800_000_000, time.UTC)
 	issued := InboundIdentity("team", "inbound-1")
 	legacyIssued := InboundIdentity("team/inbound-1", "inbound-1")
 
@@ -81,8 +82,10 @@ func TestSplitLoggedInboundIdentityUsesTheLineTime(t *testing.T) {
 		wantEmail  string
 		wantTag    string
 	}{
-		{"pre-upgrade bare legacy email equal to an issued name", issued, switchedAt.Add(-time.Second), issued, ""},
-		{"issued name after the switch", issued, switchedAt.Add(time.Second), "team", "inbound-1"},
+		{"pre-upgrade bare legacy email a second before", issued, switchedAt.Add(-time.Second), issued, ""},
+		{"pre-upgrade line 500ms before, same second", issued, switchedAt.Add(-500 * time.Millisecond), issued, ""},
+		{"issued name 500ms after, same second", issued, switchedAt.Add(500 * time.Millisecond), "team", "inbound-1"},
+		{"issued name a second after", issued, switchedAt.Add(time.Second), "team", "inbound-1"},
 		{"legacy slash email issued after the switch", legacyIssued, switchedAt.Add(time.Second), "team/inbound-1", "inbound-1"},
 		{"line with no parsable time", issued, time.Time{}, issued, ""},
 	}

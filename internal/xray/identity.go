@@ -39,18 +39,33 @@ func SplitInboundIdentity(name string) (email, inboundTag string) {
 	return name, ""
 }
 
-// inboundNamesSince is when this panel's core first ran with per-inbound names (unix seconds,
+// inboundNamesSince is when this panel's core first ran with per-inbound names (unix nanoseconds,
 // persisted by the panel); a log line written before it holds bare emails only.
 var inboundNamesSince atomic.Int64
 
-// SetInboundNamesSince records the moment the core first ran with per-inbound names.
-func SetInboundNamesSince(at time.Time) { inboundNamesSince.Store(at.Unix()) }
+// SetInboundNamesSince records the moment the core first ran with per-inbound names; the zero
+// time clears it (its UnixNano would overflow into a bogus switch).
+func SetInboundNamesSince(at time.Time) {
+	if at.IsZero() {
+		inboundNamesSince.Store(0)
+		return
+	}
+	inboundNamesSince.Store(at.UnixNano())
+}
+
+// InboundNamesSince returns the recorded switch, or the zero time when none is recorded.
+func InboundNamesSince() time.Time {
+	if since := inboundNamesSince.Load(); since != 0 {
+		return time.Unix(0, since)
+	}
+	return time.Time{}
+}
 
 // SplitLoggedInboundIdentity decodes a name from an access-log line written at loggedAt. A line
 // from before the switch keeps its bare email even when it equals a name issued since.
 func SplitLoggedInboundIdentity(name string, loggedAt time.Time) (email, inboundTag string) {
-	since := inboundNamesSince.Load()
-	if since == 0 || loggedAt.IsZero() || loggedAt.Before(time.Unix(since, 0)) {
+	since := InboundNamesSince()
+	if since.IsZero() || loggedAt.IsZero() || loggedAt.Before(since) {
 		return name, ""
 	}
 	return SplitInboundIdentity(name)

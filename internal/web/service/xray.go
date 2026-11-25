@@ -963,6 +963,7 @@ func (s *XrayService) GetXrayTraffic() ([]*xray.Traffic, []*xray.ClientTraffic, 
 	}
 	defer s.xrayAPI.Close()
 
+	s.xrayAPI.UsePerInboundNames(process.PerInboundNames())
 	traffic, clientTraffic, err := s.xrayAPI.GetTraffic()
 	if err != nil {
 		logger.Debug("Failed to fetch Xray traffic:", err)
@@ -992,6 +993,7 @@ func (s *XrayService) GetOnlineUsers() ([]xray.OnlineUser, bool, error) {
 	}
 	defer s.xrayAPI.Close()
 
+	s.xrayAPI.UsePerInboundNames(process.PerInboundNames())
 	users, err := s.xrayAPI.GetOnlineUsers()
 	if err != nil {
 		if xray.IsUnimplementedErr(err) {
@@ -1143,18 +1145,12 @@ func (s *XrayService) RestartXray(isForce bool) error {
 		logger.Warning("xray config may not start:", conflicts[0].String())
 	}
 
-	// Before the core logs anything: the access-log decoder needs the switch to per-inbound names.
-	if err := s.settingService.EnsureInboundNamesSince(time.Now()); err != nil {
-		logger.Warning("record per-inbound core name switch failed:", err)
-	}
 	process = xray.NewProcess(xrayConfig)
+	// GetXrayConfig names every client per inbound (model.GenXrayInboundConfig).
+	process.SetPerInboundNames(true)
 	xrayState.replace(process)
 	s.xrayAPI.StatsLastValues = nil
-	if err := process.Start(); err != nil {
-		return err
-	}
-
-	return nil
+	return s.settingService.StartCoreWithInboundNamesSince(time.Now(), process.Start)
 }
 
 // restartToDropClients reports whether a diff that strands clients must be

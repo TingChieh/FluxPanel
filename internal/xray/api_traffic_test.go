@@ -74,6 +74,8 @@ func startFakeStatsServer(t *testing.T, fake *fakeStatsServer) *XrayAPI {
 		t.Fatalf("api init: %v", err)
 	}
 	t.Cleanup(api.Close)
+	// The fake stands in for the panel's own core; tests of a foreign core turn this off.
+	api.UsePerInboundNames(true)
 	return api
 }
 
@@ -279,5 +281,48 @@ func TestGetTrafficMergesInboundIdentitiesPerEmail(t *testing.T) {
 	}
 	if got := byEmail["team/inbound-20001"]; got == nil || got.Down != 9 {
 		t.Fatalf("legacy team/inbound-20001 = %+v, want its own row with 9 bytes down", got)
+	}
+}
+
+// A core this panel did not start with per-inbound names (one an older panel left running)
+// reports bare emails; one may equal a name issued today and must not be split by it.
+func TestGetTrafficAndOnlineKeepOldCoreNamesWhole(t *testing.T) {
+	issued := InboundIdentity("team", "inbound-1")
+	for _, tc := range []struct {
+		core       string
+		perInbound bool
+		wantEmail  string
+	}{
+		{"old core", false, issued},
+		{"panel core", true, "team"},
+	} {
+		t.Run(tc.core, func(t *testing.T) {
+			fake := &fakeStatsServer{
+				rounds: [][]*statsService.Stat{
+					{stat("user>>>"+issued+">>>traffic>>>downlink", 0)},
+					{stat("user>>>"+issued+">>>traffic>>>downlink", 64)},
+				},
+				users: []*statsService.UserStat{{Email: issued, Ips: []*statsService.OnlineIPEntry{{Ip: "1.1.1.1", LastSeen: 1}}}},
+			}
+			api := startFakeStatsServer(t, fake)
+			api.UsePerInboundNames(tc.perInbound)
+			if _, _, err := api.GetTraffic(); err != nil {
+				t.Fatalf("GetTraffic (baseline): %v", err)
+			}
+			_, clients, err := api.GetTraffic()
+			if err != nil {
+				t.Fatalf("GetTraffic: %v", err)
+			}
+			if len(clients) != 1 || clients[0].Email != tc.wantEmail || clients[0].Down != 64 {
+				t.Fatalf("traffic rows = %+v, want one row for %q with 64 bytes", clientTrafficByEmail(t, clients), tc.wantEmail)
+			}
+			online, err := api.GetOnlineUsers()
+			if err != nil {
+				t.Fatalf("GetOnlineUsers: %v", err)
+			}
+			if len(online) != 1 || online[0].Email != tc.wantEmail {
+				t.Fatalf("online users = %+v, want %q", online, tc.wantEmail)
+			}
+		})
 	}
 }
