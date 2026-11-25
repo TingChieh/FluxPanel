@@ -776,7 +776,10 @@ export default function TrafficPage() {
                                   data-testid={`traffic-client-landings-${item.email}`}
                                   aria-label={t('pages.traffic.landingDistribution')}
                                 >
-                                  <span className="traffic-client-nodes-label">
+                                  <span
+                                    className="traffic-client-nodes-label"
+                                    title={t('pages.traffic.landingBlockedNote')}
+                                  >
                                     {t('pages.traffic.landingDistribution')}
                                   </span>
                                   {item.landings.map((landing) => {

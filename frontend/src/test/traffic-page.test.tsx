@@ -600,6 +600,9 @@ describe('TrafficPage', () => {
     expect(row.textContent).toContain('75%');
     expect(row.textContent).toContain('Unattributed');
     expect(row.textContent).toContain('150.00 MB');
+    expect(row.querySelector('.traffic-client-nodes-label')?.getAttribute('title')).toBe(
+      'Includes connections blocked by routing rules (mainly BitTorrent and QUIC over UDP).',
+    );
 
     fireEvent.click(screen.getByTestId('traffic-client-row-alice'));
     const drawer = await screen.findByTestId('traffic-client-landing-breakdown');
@@ -607,5 +610,8 @@ describe('TrafficPage', () => {
     expect(drawer.textContent).toContain('exit-a');
     expect(drawer.textContent).toContain('Unattributed');
     expect(drawer.textContent).toContain('25%');
+    expect(drawer.textContent).toContain(
+      'Includes connections blocked by routing rules (mainly BitTorrent and QUIC over UDP).',
+    );
   });
 });

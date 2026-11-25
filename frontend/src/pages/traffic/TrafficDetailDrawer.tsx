@@ -218,6 +218,9 @@ export default function TrafficDetailDrawer({
           {clientData.landings.length > 0 && (
             <div className="traffic-drawer-section" data-testid="traffic-client-landing-breakdown">
               <Typography.Title level={5}>{t('pages.traffic.landingBreakdown')}</Typography.Title>
+              <Typography.Text type="secondary" className="traffic-sub-line">
+                {t('pages.traffic.landingBlockedNote')}
+              </Typography.Text>
               <div className="traffic-rank-list">
                 {clientData.landings.map((item) => (
                   <div key={item.tag} className="traffic-rank-row is-static">

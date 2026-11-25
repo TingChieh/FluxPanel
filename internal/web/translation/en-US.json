@@ -2205,6 +2205,7 @@
       "landingBreakdown": "Usage by Landing",
       "landingDistribution": "By landing",
       "landingUnresolved": "Unattributed",
+      "landingBlockedNote": "Includes connections blocked by routing rules (mainly BitTorrent and QUIC over UDP).",
       "childAccounts": "Child accounts",
       "legacyTag": "Legacy",
       "unassigned": "Not assigned",
