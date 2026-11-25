@@ -1293,7 +1293,7 @@ func parseAccessLogFields(line string) LogEntry {
 		} else if strings.HasSuffix(part, "]") {
 			entry.Outbound = part[:len(part)-1]
 		} else if part == "email:" && i+1 < len(parts) {
-			entry.Email, _ = xray.SplitInboundIdentity(parts[i+1])
+			entry.Email, _ = xray.SplitLoggedInboundIdentity(parts[i+1], entry.DateTime)
 		}
 	}
 

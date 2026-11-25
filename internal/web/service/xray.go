@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/TingChieh/FluxPanel/internal/config"
 	"github.com/TingChieh/FluxPanel/internal/database/model"
@@ -1142,6 +1143,10 @@ func (s *XrayService) RestartXray(isForce bool) error {
 		logger.Warning("xray config may not start:", conflicts[0].String())
 	}
 
+	// Before the core logs anything: the access-log decoder needs the switch to per-inbound names.
+	if err := s.settingService.EnsureInboundNamesSince(time.Now()); err != nil {
+		logger.Warning("record per-inbound core name switch failed:", err)
+	}
 	process = xray.NewProcess(xrayConfig)
 	xrayState.replace(process)
 	s.xrayAPI.StatsLastValues = nil

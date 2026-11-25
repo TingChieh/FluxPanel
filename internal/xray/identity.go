@@ -5,6 +5,8 @@ import (
 	"regexp/syntax"
 	"strings"
 	"sync"
+	"sync/atomic"
+	"time"
 )
 
 const inboundIdentitySep = "/"
@@ -35,6 +37,23 @@ func SplitInboundIdentity(name string) (email, inboundTag string) {
 		return owner.email, owner.inboundTag
 	}
 	return name, ""
+}
+
+// inboundNamesSince is when this panel's core first ran with per-inbound names (unix seconds,
+// persisted by the panel); a log line written before it holds bare emails only.
+var inboundNamesSince atomic.Int64
+
+// SetInboundNamesSince records the moment the core first ran with per-inbound names.
+func SetInboundNamesSince(at time.Time) { inboundNamesSince.Store(at.Unix()) }
+
+// SplitLoggedInboundIdentity decodes a name from an access-log line written at loggedAt. A line
+// from before the switch keeps its bare email even when it equals a name issued since.
+func SplitLoggedInboundIdentity(name string, loggedAt time.Time) (email, inboundTag string) {
+	since := inboundNamesSince.Load()
+	if since == 0 || loggedAt.IsZero() || loggedAt.Before(time.Unix(since, 0)) {
+		return name, ""
+	}
+	return SplitInboundIdentity(name)
 }
 
 const userRulePrefix = "regexp:"

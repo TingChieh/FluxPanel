@@ -1,6 +1,9 @@
 package xray
 
-import "testing"
+import (
+	"testing"
+	"time"
+)
 
 // A client on several inbounds must reach the core under a distinct name per inbound,
 // and every name must map back to exactly the panel email that produced it.
@@ -54,5 +57,41 @@ func TestSplitInboundIdentityKeepsUnknownNamesWhole(t *testing.T) {
 		if email, tag := SplitInboundIdentity(name); email != name || tag != "" {
 			t.Fatalf("SplitInboundIdentity(%q) = (%q, %q), want (%q, \"\")", name, email, tag, name)
 		}
+	}
+}
+
+// An access-log line can predate the switch to per-inbound names, and then a legacy email can
+// equal a name the panel issues today ("team/inbound-1"); the line's time decides which it is.
+func TestSplitLoggedInboundIdentityUsesTheLineTime(t *testing.T) {
+	prev := inboundNamesSince.Load()
+	t.Cleanup(func() { inboundNamesSince.Store(prev) })
+	switchedAt := time.Date(2026, 11, 25, 12, 0, 0, 0, time.UTC)
+	issued := InboundIdentity("team", "inbound-1")
+	legacyIssued := InboundIdentity("team/inbound-1", "inbound-1")
+
+	inboundNamesSince.Store(0)
+	if email, _ := SplitLoggedInboundIdentity(issued, switchedAt.Add(time.Hour)); email != issued {
+		t.Fatalf("with no switch recorded, %q decoded to %q; want it kept whole", issued, email)
+	}
+
+	SetInboundNamesSince(switchedAt)
+	cases := []struct {
+		name, line string
+		at         time.Time
+		wantEmail  string
+		wantTag    string
+	}{
+		{"pre-upgrade bare legacy email equal to an issued name", issued, switchedAt.Add(-time.Second), issued, ""},
+		{"issued name after the switch", issued, switchedAt.Add(time.Second), "team", "inbound-1"},
+		{"legacy slash email issued after the switch", legacyIssued, switchedAt.Add(time.Second), "team/inbound-1", "inbound-1"},
+		{"line with no parsable time", issued, time.Time{}, issued, ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			email, tag := SplitLoggedInboundIdentity(tc.line, tc.at)
+			if email != tc.wantEmail || tag != tc.wantTag {
+				t.Fatalf("SplitLoggedInboundIdentity(%q, %v) = (%q, %q), want (%q, %q)", tc.line, tc.at, email, tag, tc.wantEmail, tc.wantTag)
+			}
+		})
 	}
 }

@@ -1212,3 +1212,30 @@ func (s *SettingService) GetFactoryDefaults() map[string]string {
 	}
 	return result
 }
+
+// inboundNamesSinceKey stores when the core first ran with per-inbound names; it is internal
+// (not in defaultValueMap), so the settings page and API never see it.
+const inboundNamesSinceKey = "xrayInboundNamesSince"
+
+// EnsureInboundNamesSince records now as the switch to per-inbound core names the first time,
+// keeps the stored moment on every later start, and hands it to the access-log decoder.
+func (s *SettingService) EnsureInboundNamesSince(now time.Time) error {
+	at := now
+	setting, err := s.getSetting(inboundNamesSinceKey)
+	switch {
+	case database.IsNotFound(err):
+		if err := s.saveSetting(inboundNamesSinceKey, strconv.FormatInt(now.Unix(), 10)); err != nil {
+			return err
+		}
+	case err != nil:
+		return err
+	default:
+		stored, parseErr := strconv.ParseInt(setting.Value, 10, 64)
+		if parseErr != nil {
+			return parseErr
+		}
+		at = time.Unix(stored, 0)
+	}
+	xray.SetInboundNamesSince(at)
+	return nil
+}
