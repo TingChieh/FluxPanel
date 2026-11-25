@@ -9,12 +9,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"math"
 	"net"
 	"net/netip"
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -1048,20 +1050,21 @@ func (x *XrayAPI) RemoveUser(inboundTag, email string) error {
 // name the panel has not seen — xray creates a counter on a user's first use —
 // and a counter that moved backwards because the core restarted both count
 // from zero, so no client's traffic is dropped for a whole polling interval.
-func (x *XrayAPI) GetTraffic() ([]*Traffic, []*ClientTraffic, error) {
+func (x *XrayAPI) GetTraffic() ([]*Traffic, []*ClientTraffic, []*ClientInboundTraffic, error) {
 	if x.grpcClient == nil {
-		return nil, nil, common.NewError("xray api is not initialized")
+		return nil, nil, nil, common.NewError("xray api is not initialized")
 	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second*10)
 	defer cancel()
 
 	if x.StatsServiceClient == nil {
-		return nil, nil, common.NewError("xray StatusServiceClient is not initialized")
+		return nil, nil, nil, common.NewError("xray StatusServiceClient is not initialized")
 	}
 
 	tagTrafficMap := make(map[string]*Traffic)
 	emailTrafficMap := make(map[string]*ClientTraffic)
+	clientInboundMap := make(map[[2]string]*ClientInboundTraffic)
 	if x.statsBaselined == nil {
 		x.statsBaselined = make(map[string]bool, len(statsFamilies))
 	}
@@ -1094,14 +1097,14 @@ func (x *XrayAPI) GetTraffic() ([]*Traffic, []*ClientTraffic, error) {
 			if matches := trafficRegex.FindStringSubmatch(stat.Name); len(matches) == 4 {
 				processTraffic(matches, value, tagTrafficMap)
 			} else if matches := clientTrafficRegex.FindStringSubmatch(stat.Name); len(matches) == 3 {
-				x.processClientTraffic(matches, value, emailTrafficMap)
+				x.processClientTraffic(matches, value, emailTrafficMap, clientInboundMap)
 			}
 		}
 	}
 	if len(failed) == len(statsFamilies) {
 		err := errors.Join(failed...)
 		logger.Debug("Failed to query Xray stats:", err)
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	for _, err := range failed {
 		logger.Warning("Failed to query Xray stats, counting the other families:", err)
@@ -1120,7 +1123,7 @@ func (x *XrayAPI) GetTraffic() ([]*Traffic, []*ClientTraffic, error) {
 		x.StatsLastValues = pruned
 	}
 
-	return mapToSlice(tagTrafficMap), mapToSlice(emailTrafficMap), nil
+	return mapToSlice(tagTrafficMap), mapToSlice(emailTrafficMap), slices.Collect(maps.Values(clientInboundMap)), nil
 }
 
 // OnlineIP is one source address of a live connection, with the unix time (seconds)
@@ -1224,9 +1227,9 @@ func processTraffic(matches []string, value int64, trafficMap map[string]*Traffi
 	}
 }
 
-// processClientTraffic updates clientTrafficMap with upload/download values for a client email.
-func (x *XrayAPI) processClientTraffic(matches []string, value int64, clientTrafficMap map[string]*ClientTraffic) {
-	email, _ := x.coreUser(matches[1])
+// processClientTraffic adds a user counter's delta to its email and, for a per-inbound name, to that inbound.
+func (x *XrayAPI) processClientTraffic(matches []string, value int64, clientTrafficMap map[string]*ClientTraffic, clientInboundMap map[[2]string]*ClientInboundTraffic) {
+	email, inboundTag := x.coreUser(matches[1])
 	isDown := matches[2] == "downlink"
 
 	traffic, ok := clientTrafficMap[email]
@@ -1239,6 +1242,20 @@ func (x *XrayAPI) processClientTraffic(matches []string, value int64, clientTraf
 		traffic.Down += value
 	} else {
 		traffic.Up += value
+	}
+	if inboundTag == "" {
+		return
+	}
+	key := [2]string{email, inboundTag}
+	perInbound := clientInboundMap[key]
+	if perInbound == nil {
+		perInbound = &ClientInboundTraffic{Email: email, InboundTag: inboundTag}
+		clientInboundMap[key] = perInbound
+	}
+	if isDown {
+		perInbound.Down += value
+	} else {
+		perInbound.Up += value
 	}
 }
 

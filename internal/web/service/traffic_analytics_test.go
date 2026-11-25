@@ -103,7 +103,7 @@ func TestTrafficAnalytics_WeekAndMonthCross90DayCutoffNoDoubleCount(t *testing.T
 		t.Fatalf("seed hourly: %v", err)
 	}
 	// Unflushed in-memory delta on 2026-08-23 (within week, >= cutoffDate).
-	RecordTrafficDelta(time.Date(2026, 8, 23, 9, 15, 0, 0, loc), 0, "alice", 200, 300)
+	RecordTrafficDelta(time.Date(2026, 8, 23, 9, 15, 0, 0, loc), 0, "alice", "", 200, 300)
 
 	svc := TrafficAnalyticsService{nowFn: func() time.Time { return now }}
 	res, err := svc.GetOverview("week", "2026-08-22")
@@ -360,7 +360,7 @@ func TestTrafficAnalytics_ClientsPageNodeBreakdownMatchesDetailAndAvoidsNPlusOne
 		t.Fatalf("seed hourly: %v", err)
 	}
 	// Unflushed in-memory delta on node 1 for alice must be merged identically.
-	RecordTrafficDelta(now, 1, "alice", 50, 50)
+	RecordTrafficDelta(now, 1, "alice", "", 50, 50)
 
 	svc := TrafficAnalyticsService{nowFn: func() time.Time { return now }}
 	page, err := svc.GetClientsPage("day", "2026-11-20", "", "traffic", false, 1, 10)
@@ -507,7 +507,7 @@ func TestTrafficAnalytics_ClientsPageNodeBreakdownAcrossCutoffAndHalfHourTZ(t *t
 	}).Error; err != nil {
 		t.Fatalf("seed hourly: %v", err)
 	}
-	RecordTrafficDelta(time.Date(2026, 8, 23, 23, 45, 0, 0, loc), 0, "alice", 20, 80)
+	RecordTrafficDelta(time.Date(2026, 8, 23, 23, 45, 0, 0, loc), 0, "alice", "", 20, 80)
 
 	svc := TrafficAnalyticsService{nowFn: func() time.Time { return now }}
 	page, err := svc.GetClientsPage("week", "2026-08-22", "", "traffic", true, 1, 10)

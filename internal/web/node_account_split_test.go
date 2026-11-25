@@ -187,7 +187,7 @@ func TestRemoteNodeRetagInboundClientHotSwapsWithoutRestartAndRollsBack(t *testi
 	}); err != nil {
 		t.Fatalf("create alice on node: %v", err)
 	}
-	if _, _, err := inboundSvc.AddTraffic(nil, []*xray.ClientTraffic{{Email: "alice", Up: 4096, Down: 8192}}); err != nil {
+	if _, _, err := inboundSvc.AddTraffic(nil, []*xray.ClientTraffic{{Email: "alice", Up: 4096, Down: 8192}}, nil); err != nil {
 		t.Fatalf("seed alice traffic: %v", err)
 	}
 

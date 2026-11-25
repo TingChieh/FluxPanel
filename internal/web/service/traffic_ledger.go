@@ -16,15 +16,16 @@ import (
 const (
 	trafficHourlyRetentionDays = 90
 	trafficDailyRetentionDays  = 365
-	// 150 rows * 5 bind columns = 750 vars, safely below SQLite's 900-variable ceiling.
-	trafficLedgerBatchSize = 150
+	// 140 rows * 6 bind columns = 840 vars, safely below SQLite's 900-variable ceiling.
+	trafficLedgerBatchSize = 140
 )
 
-// TrafficLedgerKey identifies one (UTC hour, node, client email) bucket in memory.
+// TrafficLedgerKey identifies one (UTC hour, node, client email, landing) bucket in memory.
 type TrafficLedgerKey struct {
 	HourBucket int64
 	NodeId     int
 	Email      string
+	LandingTag string
 }
 
 // TrafficDelta holds accumulated upload and download byte increments.
@@ -47,8 +48,9 @@ func WithTrafficLedgerReadLock(fn func() error) error {
 	return fn()
 }
 
-// RecordTrafficDelta accumulates positive traffic increments in memory for periodic flushing.
-func RecordTrafficDelta(at time.Time, nodeID int, email string, up, down int64) {
+// RecordTrafficDelta accumulates positive traffic increments in memory for periodic flushing;
+// landingTag is the exit that carried them, "" when unknown.
+func RecordTrafficDelta(at time.Time, nodeID int, email, landingTag string, up, down int64) {
 	if up < 0 {
 		up = 0
 	}
@@ -65,6 +67,7 @@ func RecordTrafficDelta(at time.Time, nodeID int, email string, up, down int64) 
 		HourBucket: at.UTC().Truncate(time.Hour).Unix(),
 		NodeId:     nodeID,
 		Email:      email,
+		LandingTag: landingTag,
 	}
 	trafficLedgerMu.Lock()
 	cur := trafficLedgerPending[key]
@@ -113,7 +116,7 @@ func renamePendingTraffic(oldEmail, newEmail string) {
 		if k.Email != oldEmail {
 			continue
 		}
-		dst := TrafficLedgerKey{HourBucket: k.HourBucket, NodeId: k.NodeId, Email: newEmail}
+		dst := TrafficLedgerKey{HourBucket: k.HourBucket, NodeId: k.NodeId, Email: newEmail, LandingTag: k.LandingTag}
 		cur := trafficLedgerPending[dst]
 		cur.Up += d.Up
 		cur.Down += d.Down
@@ -153,6 +156,7 @@ func FlushTrafficLedger() error {
 				HourBucket: k.HourBucket,
 				NodeId:     k.NodeId,
 				Email:      k.Email,
+				LandingTag: k.LandingTag,
 				Up:         d.Up,
 				Down:       d.Down,
 			})
@@ -169,6 +173,7 @@ func FlushTrafficLedger() error {
 						{Name: "hour_bucket"},
 						{Name: "node_id"},
 						{Name: "email"},
+						{Name: "landing_tag"},
 					},
 					DoUpdates: clause.Assignments(map[string]any{
 						"up":   gorm.Expr("traffic_hourlies.up + excluded.up"),
@@ -195,9 +200,9 @@ func RenameTrafficHistoryTx(tx *gorm.DB, oldEmail, newEmail string) error {
 	}
 
 	if err := tx.Exec(
-		`INSERT INTO traffic_hourlies (hour_bucket, node_id, email, up, down)
-		 SELECT hour_bucket, node_id, ?, up, down FROM traffic_hourlies WHERE email = ?
-		 ON CONFLICT(hour_bucket, node_id, email) DO UPDATE SET
+		`INSERT INTO traffic_hourlies (hour_bucket, node_id, email, landing_tag, up, down)
+		 SELECT hour_bucket, node_id, ?, landing_tag, up, down FROM traffic_hourlies WHERE email = ?
+		 ON CONFLICT(hour_bucket, node_id, email, landing_tag) DO UPDATE SET
 		   up = traffic_hourlies.up + excluded.up,
 		   down = traffic_hourlies.down + excluded.down`,
 		newEmail, oldEmail,
@@ -209,9 +214,9 @@ func RenameTrafficHistoryTx(tx *gorm.DB, oldEmail, newEmail string) error {
 	}
 
 	if err := tx.Exec(
-		`INSERT INTO traffic_dailies (date, node_id, email, up, down)
-		 SELECT date, node_id, ?, up, down FROM traffic_dailies WHERE email = ?
-		 ON CONFLICT(date, node_id, email) DO UPDATE SET
+		`INSERT INTO traffic_dailies (date, node_id, email, landing_tag, up, down)
+		 SELECT date, node_id, ?, landing_tag, up, down FROM traffic_dailies WHERE email = ?
+		 ON CONFLICT(date, node_id, email, landing_tag) DO UPDATE SET
 		   up = traffic_dailies.up + excluded.up,
 		   down = traffic_dailies.down + excluded.down`,
 		newEmail, oldEmail,
@@ -266,16 +271,18 @@ func RollupAndPruneTrafficHistory(now time.Time, loc *time.Location) error {
 			}
 			if len(oldHours) > 0 {
 				type dailyKey struct {
-					date   string
-					nodeID int
-					email  string
+					date       string
+					nodeID     int
+					email      string
+					landingTag string
 				}
 				agg := make(map[dailyKey]TrafficDelta, len(oldHours))
 				for _, h := range oldHours {
 					dk := dailyKey{
-						date:   time.Unix(h.HourBucket, 0).In(loc).Format("2006-01-02"),
-						nodeID: h.NodeId,
-						email:  h.Email,
+						date:       time.Unix(h.HourBucket, 0).In(loc).Format("2006-01-02"),
+						nodeID:     h.NodeId,
+						email:      h.Email,
+						landingTag: h.LandingTag,
 					}
 					cur := agg[dk]
 					cur.Up += h.Up
@@ -285,11 +292,12 @@ func RollupAndPruneTrafficHistory(now time.Time, loc *time.Location) error {
 				dailies := make([]model.TrafficDaily, 0, len(agg))
 				for k, d := range agg {
 					dailies = append(dailies, model.TrafficDaily{
-						Date:   k.date,
-						NodeId: k.nodeID,
-						Email:  k.email,
-						Up:     d.Up,
-						Down:   d.Down,
+						Date:       k.date,
+						NodeId:     k.nodeID,
+						Email:      k.email,
+						LandingTag: k.landingTag,
+						Up:         d.Up,
+						Down:       d.Down,
 					})
 				}
 				for i := 0; i < len(dailies); i += trafficLedgerBatchSize {
@@ -299,6 +307,7 @@ func RollupAndPruneTrafficHistory(now time.Time, loc *time.Location) error {
 							{Name: "date"},
 							{Name: "node_id"},
 							{Name: "email"},
+							{Name: "landing_tag"},
 						},
 						DoUpdates: clause.Assignments(map[string]any{
 							"up":   gorm.Expr("traffic_dailies.up + excluded.up"),

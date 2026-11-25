@@ -42,6 +42,7 @@ func TestTrafficCollection_LocalClientAndUnattributedInbound(t *testing.T) {
 	_, _, err := ibSvc.AddTraffic(
 		[]*xray.Traffic{{IsInbound: true, Tag: "local-vless", Up: 500, Down: 1000}},
 		[]*xray.ClientTraffic{{Email: "alice", Up: 300, Down: 800}},
+		nil,
 	)
 	if err != nil {
 		t.Fatalf("AddTraffic: %v", err)
@@ -52,6 +53,50 @@ func TestTrafficCollection_LocalClientAndUnattributedInbound(t *testing.T) {
 	}
 	if got := sumPendingByKey(0, ""); got != (TrafficDelta{Up: 200, Down: 200}) {
 		t.Fatalf("local unattributed pending = %+v, want {200 200}", got)
+	}
+}
+
+// Each local client's per-inbound delta must land in the ledger under the exit its
+// inbound routes to; bytes the core reported without an inbound stay unattributed.
+func TestTrafficCollection_LocalClientTrafficSplitsByLanding(t *testing.T) {
+	db := initTrafficLedgerTestDB(t)
+	restore := SetXrayProcessForTest(xray.NewProcess(&xray.Config{
+		OutboundConfigs: []byte(`[{"tag":"to-exit-a","protocol":"vless"},{"tag":"to-exit-b","protocol":"vless"}]`),
+		RouterConfig:    []byte(`{"rules":[{"type":"field","inboundTag":["in-a"],"outboundTag":"to-exit-a"},{"type":"field","inboundTag":["in-b"],"outboundTag":"to-exit-b"}]}`),
+	}))
+	t.Cleanup(restore)
+	if err := db.Create(&xray.ClientTraffic{Email: "alice", Enable: true}).Error; err != nil {
+		t.Fatalf("create client traffic: %v", err)
+	}
+
+	alice := &xray.ClientTraffic{Email: "alice", Up: 360, Down: 8100}
+	perInbound := []*xray.ClientInboundTraffic{
+		{Email: "alice", InboundTag: "in-a", Up: 300, Down: 1000},
+		{Email: "alice", InboundTag: "in-b", Up: 50, Down: 7000},
+	}
+	if _, _, err := (&InboundService{}).AddTraffic(nil, []*xray.ClientTraffic{alice}, perInbound); err != nil {
+		t.Fatalf("AddTraffic: %v", err)
+	}
+	if err := FlushTrafficLedger(); err != nil {
+		t.Fatalf("FlushTrafficLedger: %v", err)
+	}
+
+	var rows []model.TrafficHourly
+	if err := db.Where("email = ?", "alice").Order("landing_tag").Find(&rows).Error; err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]TrafficDelta{}
+	for _, r := range rows {
+		got[r.LandingTag] = TrafficDelta{Up: r.Up, Down: r.Down}
+	}
+	want := map[string]TrafficDelta{"": {Up: 10, Down: 100}, "to-exit-a": {Up: 300, Down: 1000}, "to-exit-b": {Up: 50, Down: 7000}}
+	if len(got) != len(want) {
+		t.Fatalf("alice hourly rows by landing = %+v, want %+v", got, want)
+	}
+	for landing, w := range want {
+		if got[landing] != w {
+			t.Fatalf("alice on landing %q = %+v, want %+v (all rows %+v)", landing, got[landing], w, got)
+		}
 	}
 }
 
@@ -186,7 +231,7 @@ func TestTrafficCollection_ClientRenameMigratesHistory(t *testing.T) {
 	}).Error; err != nil {
 		t.Fatalf("seed hourly: %v", err)
 	}
-	RecordTrafficDelta(time.Unix(hour, 0), 0, "alice", 10, 20)
+	RecordTrafficDelta(time.Unix(hour, 0), 0, "alice", "", 10, 20)
 
 	clientSvc := ClientService{}
 	ibSvc := InboundService{}

@@ -153,7 +153,7 @@ func TestAutoRenewClients_RestoresOnlyWhatTheLifecycleJobDisabled(t *testing.T) 
 	if _, err := clientSvc.Update(inboundSvc, rec.Id, *edited); err != nil {
 		t.Fatalf("Update: %v", err)
 	}
-	if _, _, err := inboundSvc.AddTraffic(nil, []*xray.ClientTraffic{{Email: "quota-spent@x", Up: 60, Down: 60}}); err != nil {
+	if _, _, err := inboundSvc.AddTraffic(nil, []*xray.ClientTraffic{{Email: "quota-spent@x", Up: 60, Down: 60}}, nil); err != nil {
 		t.Fatalf("AddTraffic: %v", err)
 	}
 	if time.Now().UnixMilli() >= deadline {
@@ -172,7 +172,7 @@ func TestAutoRenewClients_RestoresOnlyWhatTheLifecycleJobDisabled(t *testing.T) 
 	}
 
 	time.Sleep(time.Until(time.UnixMilli(deadline + 1000)))
-	if _, _, err := inboundSvc.AddTraffic(nil, nil); err != nil {
+	if _, _, err := inboundSvc.AddTraffic(nil, nil, nil); err != nil {
 		t.Fatalf("AddTraffic: %v", err)
 	}
 	for email, want := range wantEnable {

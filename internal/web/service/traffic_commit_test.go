@@ -35,7 +35,7 @@ func TestAddTrafficCommitsDespiteDisableHelperError(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = db.Callback().Update().Remove(cbName) })
 
-	if _, _, err := svc.AddTraffic([]*xray.Traffic{{IsInbound: true, Tag: "in-normal", Up: 500, Down: 700}}, nil); err != nil {
+	if _, _, err := svc.AddTraffic([]*xray.Traffic{{IsInbound: true, Tag: "in-normal", Up: 500, Down: 700}}, nil, nil); err != nil {
 		t.Fatalf("AddTraffic: %v", err)
 	}
 

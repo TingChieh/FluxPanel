@@ -106,7 +106,7 @@ func TestTrafficLandings_MatrixAssignedZeroLegacyNoProrationAndNodes(t *testing.
 		t.Fatalf("seed hourly: %v", err)
 	}
 	// Unflushed in-memory delta on node 0 for alice__exit-b (+100 -> exit-b = 300).
-	RecordTrafficDelta(now, 0, "alice__exit-b", 40, 60)
+	RecordTrafficDelta(now, 0, "alice__exit-b", "", 40, 60)
 
 	UpdateLocalLiveSpeeds(
 		now,
@@ -425,7 +425,7 @@ func TestTrafficAccountDetail_SeriesLandingsNodesChildrenQuotaGlobalMaxAndZeroNP
 	}).Error; err != nil {
 		t.Fatalf("seed hourly: %v", err)
 	}
-	RecordTrafficDelta(time.Date(2026, 11, 20, 11, 30, 0, 0, time.UTC), 1, "alice__exit-b", 50, 50) // +100 exit-b on HK-01
+	RecordTrafficDelta(time.Date(2026, 11, 20, 11, 30, 0, 0, time.UTC), 1, "alice__exit-b", "", 50, 50) // +100 exit-b on HK-01
 
 	UpdateNodeLiveSpeeds(
 		now,
@@ -730,7 +730,7 @@ func TestTrafficLandings_ConcurrentFlushAndLandingReassignStayConsistent(t *test
 	accSvc := &AccountService{}
 	for round := range 5 {
 		// Seed unflushed in-memory delta and race FlushTrafficLedger against landing reassignment attempts.
-		RecordTrafficDelta(now.Add(time.Duration(round)*time.Hour), 0, "alice__exit-a", 50, 50)
+		RecordTrafficDelta(now.Add(time.Duration(round)*time.Hour), 0, "alice__exit-a", "", 50, 50)
 
 		var wg sync.WaitGroup
 		var bindErrs [4]error

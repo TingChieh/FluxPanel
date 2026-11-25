@@ -105,7 +105,7 @@ func TestSplitInboundClientEnforcesRemoveBeforeAddAndPreservesHistory(t *testing
 	}
 
 	// Seed pre-split traffic + hourly ledger for alice.
-	if _, _, err := inboundSvc.AddTraffic(nil, []*xray.ClientTraffic{{Email: "alice", Up: 1234, Down: 5678}}); err != nil {
+	if _, _, err := inboundSvc.AddTraffic(nil, []*xray.ClientTraffic{{Email: "alice", Up: 1234, Down: 5678}}, nil); err != nil {
 		t.Fatalf("seed alice traffic: %v", err)
 	}
 	if err := FlushTrafficLedger(); err != nil {
@@ -726,7 +726,7 @@ func TestSplitInboundClientRejectsReusingDeletedEmailWithTrafficHistory(t *testi
 	}
 
 	// Also verify a deleted target with only an unflushed pending delta racing with FlushTrafficLedger is rejected.
-	RecordTrafficDelta(time.Date(2026, 11, 20, 11, 0, 0, 0, time.UTC), 0, "alice__pending-b", 50, 50)
+	RecordTrafficDelta(time.Date(2026, 11, 20, 11, 0, 0, 0, time.UTC), 0, "alice__pending-b", "", 50, 50)
 	var wg sync.WaitGroup
 	var splitErr error
 	wg.Add(2)

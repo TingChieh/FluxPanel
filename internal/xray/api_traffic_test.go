@@ -96,7 +96,7 @@ func TestGetTrafficFirstPollIsBaselineOnly(t *testing.T) {
 		{stat("user>>>alice>>>traffic>>>uplink", 5000)},
 	})
 
-	_, clients, err := api.GetTraffic()
+	_, clients, _, err := api.GetTraffic()
 	if err != nil {
 		t.Fatalf("GetTraffic: %v", err)
 	}
@@ -121,10 +121,10 @@ func TestGetTrafficCountsNewStatFromZero(t *testing.T) {
 		},
 	})
 
-	if _, _, err := api.GetTraffic(); err != nil {
+	if _, _, _, err := api.GetTraffic(); err != nil {
 		t.Fatalf("GetTraffic (baseline): %v", err)
 	}
-	_, clients, err := api.GetTraffic()
+	_, clients, _, err := api.GetTraffic()
 	if err != nil {
 		t.Fatalf("GetTraffic: %v", err)
 	}
@@ -156,13 +156,13 @@ func TestGetTrafficCountsAfterCounterReset(t *testing.T) {
 		{stat("user>>>alice>>>traffic>>>uplink", 250)},
 	})
 
-	if _, _, err := api.GetTraffic(); err != nil {
+	if _, _, _, err := api.GetTraffic(); err != nil {
 		t.Fatalf("GetTraffic (baseline): %v", err)
 	}
-	if _, _, err := api.GetTraffic(); err != nil {
+	if _, _, _, err := api.GetTraffic(); err != nil {
 		t.Fatalf("GetTraffic (delta): %v", err)
 	}
-	_, clients, err := api.GetTraffic()
+	_, clients, _, err := api.GetTraffic()
 	if err != nil {
 		t.Fatalf("GetTraffic (after reset): %v", err)
 	}
@@ -197,10 +197,10 @@ func TestGetTrafficSkipsAPIInboundAndPrunes(t *testing.T) {
 		},
 	})
 
-	if _, _, err := api.GetTraffic(); err != nil {
+	if _, _, _, err := api.GetTraffic(); err != nil {
 		t.Fatalf("GetTraffic (baseline): %v", err)
 	}
-	tags, _, err := api.GetTraffic()
+	tags, _, _, err := api.GetTraffic()
 	if err != nil {
 		t.Fatalf("GetTraffic: %v", err)
 	}
@@ -232,10 +232,10 @@ func TestGetTrafficCountsClientsPastAnOversizedOutboundFamily(t *testing.T) {
 		"family that fails":               {rounds: rounds, fail: map[string]error{"outbound>>>": status.Error(codes.ResourceExhausted, "too large")}},
 	} {
 		api := startFakeStatsServer(t, fake)
-		if _, _, err := api.GetTraffic(); err != nil {
+		if _, _, _, err := api.GetTraffic(); err != nil {
 			t.Fatalf("%s: GetTraffic (baseline): %v", name, err)
 		}
-		_, clients, err := api.GetTraffic()
+		_, clients, _, err := api.GetTraffic()
 		if err != nil {
 			t.Fatalf("%s: GetTraffic: %v", name, err)
 		}
@@ -265,10 +265,10 @@ func TestGetTrafficMergesInboundIdentitiesPerEmail(t *testing.T) {
 		},
 	})
 
-	if _, _, err := api.GetTraffic(); err != nil {
+	if _, _, _, err := api.GetTraffic(); err != nil {
 		t.Fatalf("GetTraffic (baseline): %v", err)
 	}
-	_, clients, err := api.GetTraffic()
+	_, clients, _, err := api.GetTraffic()
 	if err != nil {
 		t.Fatalf("GetTraffic: %v", err)
 	}
@@ -306,10 +306,10 @@ func TestGetTrafficAndOnlineKeepOldCoreNamesWhole(t *testing.T) {
 			}
 			api := startFakeStatsServer(t, fake)
 			api.UsePerInboundNames(tc.perInbound)
-			if _, _, err := api.GetTraffic(); err != nil {
+			if _, _, _, err := api.GetTraffic(); err != nil {
 				t.Fatalf("GetTraffic (baseline): %v", err)
 			}
-			_, clients, err := api.GetTraffic()
+			_, clients, _, err := api.GetTraffic()
 			if err != nil {
 				t.Fatalf("GetTraffic: %v", err)
 			}
@@ -324,5 +324,46 @@ func TestGetTrafficAndOnlineKeepOldCoreNamesWhole(t *testing.T) {
 				t.Fatalf("online users = %+v, want %q", online, tc.wantEmail)
 			}
 		})
+	}
+}
+
+// Each per-inbound name must come back as its own delta, since the inbound decides the
+// landing; a bare pre-suffix name has no inbound to report and stays out of the split.
+func TestGetTrafficReportsPerInboundDeltas(t *testing.T) {
+	api := startFakeStats(t, [][]*statsService.Stat{
+		{},
+		{
+			stat("user>>>alice/inbound-20001>>>traffic>>>uplink", 300),
+			stat("user>>>alice/inbound-20001>>>traffic>>>downlink", 1000),
+			stat("user>>>alice/inbound-20002>>>traffic>>>downlink", 7000),
+			stat("user>>>bob>>>traffic>>>downlink", 40),
+		},
+	})
+
+	if _, _, _, err := api.GetTraffic(); err != nil {
+		t.Fatalf("GetTraffic (baseline): %v", err)
+	}
+	_, clients, perInbound, err := api.GetTraffic()
+	if err != nil {
+		t.Fatalf("GetTraffic: %v", err)
+	}
+	got := map[string]ClientInboundTraffic{}
+	for _, ci := range perInbound {
+		got[ci.Email+" "+ci.InboundTag] = *ci
+	}
+	want := map[string]ClientInboundTraffic{
+		"alice inbound-20001": {Email: "alice", InboundTag: "inbound-20001", Up: 300, Down: 1000},
+		"alice inbound-20002": {Email: "alice", InboundTag: "inbound-20002", Down: 7000},
+	}
+	if len(got) != len(want) {
+		t.Fatalf("per-inbound deltas = %+v, want %+v", got, want)
+	}
+	for k, w := range want {
+		if got[k] != w {
+			t.Fatalf("delta %s = %+v, want %+v", k, got[k], w)
+		}
+	}
+	if bob := clientTrafficByEmail(t, clients)["bob"]; bob == nil || bob.Down != 40 {
+		t.Fatalf("bob = %+v, want 40 bytes down in the per-email rows", bob)
 	}
 }

@@ -46,7 +46,7 @@ func TestAddTrafficPollScale(t *testing.T) {
 					const reps = 3
 					start := time.Now()
 					for range reps {
-						if _, _, err := svc.AddTraffic(traffics, clientTraffics); err != nil {
+						if _, _, err := svc.AddTraffic(traffics, clientTraffics, nil); err != nil {
 							t.Fatalf("AddTraffic steady: %v", err)
 						}
 					}
@@ -69,7 +69,7 @@ func TestAddTrafficPollScale(t *testing.T) {
 					t.Fatalf("mark depleted: %v", err)
 				}
 				start := time.Now()
-				if _, _, err := svc.AddTraffic(nil, nil); err != nil {
+				if _, _, err := svc.AddTraffic(nil, nil, nil); err != nil {
 					t.Fatalf("AddTraffic disable: %v", err)
 				}
 				t.Logf("N=%-7d shape=%-8s disable100=%v", n, shape.name, time.Since(start).Round(time.Millisecond))
@@ -89,7 +89,7 @@ func TestAddTrafficPollScale(t *testing.T) {
 					t.Fatalf("mark renewable: %v", err)
 				}
 				start = time.Now()
-				if _, _, err := svc.AddTraffic(nil, nil); err != nil {
+				if _, _, err := svc.AddTraffic(nil, nil, nil); err != nil {
 					t.Fatalf("AddTraffic renew: %v", err)
 				}
 				t.Logf("N=%-7d shape=%-8s renew100=%v", n, shape.name, time.Since(start).Round(time.Millisecond))

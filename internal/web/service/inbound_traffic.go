@@ -24,7 +24,7 @@ import (
 // depleted — otherwise the operator's purge deletes it between cycles (#6239).
 const depletedClientsClause = "reset = 0 and reset_day = 0 and reset_weekday = 0 and ((total > 0 and up + down >= total) or (expiry_time > 0 and expiry_time <= ?))"
 
-func (s *InboundService) AddTraffic(inboundTraffics []*xray.Traffic, clientTraffics []*xray.ClientTraffic) (needRestart bool, clientsDisabled bool, err error) {
+func (s *InboundService) AddTraffic(inboundTraffics []*xray.Traffic, clientTraffics []*xray.ClientTraffic, clientInboundTraffics []*xray.ClientInboundTraffic) (needRestart bool, clientsDisabled bool, err error) {
 	var disabledNodeIDs []int
 	var remotePlans []trafficInboundUpdatePlan
 	var renewed []string
@@ -32,7 +32,7 @@ func (s *InboundService) AddTraffic(inboundTraffics []*xray.Traffic, clientTraff
 	// queued while a poll runs must not sit behind the next merge batch.
 	err = submitTrafficWriteBackground(func() error {
 		var inner error
-		needRestart, clientsDisabled, disabledNodeIDs, remotePlans, renewed, inner = s.addTrafficLocked(inboundTraffics, clientTraffics)
+		needRestart, clientsDisabled, disabledNodeIDs, remotePlans, renewed, inner = s.addTrafficLocked(inboundTraffics, clientTraffics, clientInboundTraffics)
 		return inner
 	})
 	if err != nil {
@@ -47,7 +47,7 @@ func (s *InboundService) AddTraffic(inboundTraffics []*xray.Traffic, clientTraff
 	return
 }
 
-func (s *InboundService) addTrafficLocked(inboundTraffics []*xray.Traffic, clientTraffics []*xray.ClientTraffic) (bool, bool, []int, []trafficInboundUpdatePlan, []string, error) {
+func (s *InboundService) addTrafficLocked(inboundTraffics []*xray.Traffic, clientTraffics []*xray.ClientTraffic, clientInboundTraffics []*xray.ClientInboundTraffic) (bool, bool, []int, []trafficInboundUpdatePlan, []string, error) {
 	db := database.GetDB()
 	var committedClients []*xray.ClientTraffic
 	// Commit durable traffic before best-effort lifecycle maintenance so helper
@@ -65,7 +65,7 @@ func (s *InboundService) addTrafficLocked(inboundTraffics []*xray.Traffic, clien
 	}); err != nil {
 		return false, false, nil, nil, nil, err
 	}
-	recordLocalTrafficLedger(time.Now(), inboundTraffics, committedClients)
+	recordLocalTrafficLedger(time.Now(), inboundTraffics, committedClients, clientInboundTraffics, localLandingResolver())
 
 	var (
 		needRestart          bool
@@ -145,14 +145,30 @@ func (s *InboundService) addInboundTraffic(tx *gorm.DB, traffics []*xray.Traffic
 	return nil
 }
 
-func recordLocalTrafficLedger(now time.Time, inboundTraffics []*xray.Traffic, clientTraffics []*xray.ClientTraffic) {
+// recordLocalTrafficLedger books each committed client's bytes under the landing its
+// inbounds route to; bytes the core reported without an inbound stay unattributed ("").
+func recordLocalTrafficLedger(now time.Time, inboundTraffics []*xray.Traffic, clientTraffics []*xray.ClientTraffic,
+	clientInboundTraffics []*xray.ClientInboundTraffic, landings *xray.LandingResolver,
+) {
+	byEmail := make(map[string][]*xray.ClientInboundTraffic, len(clientInboundTraffics))
+	for _, ci := range clientInboundTraffics {
+		if ci != nil {
+			byEmail[ci.Email] = append(byEmail[ci.Email], ci)
+		}
+	}
 	var cliUp, cliDown int64
 	for _, ct := range clientTraffics {
 		if ct == nil || (ct.Up <= 0 && ct.Down <= 0) {
 			continue
 		}
 		u, d := max(ct.Up, 0), max(ct.Down, 0)
-		RecordTrafficDelta(now, 0, ct.Email, u, d)
+		restUp, restDown := u, d
+		for _, ci := range byEmail[ct.Email] {
+			ciUp, ciDown := min(max(ci.Up, 0), restUp), min(max(ci.Down, 0), restDown)
+			RecordTrafficDelta(now, 0, ct.Email, landings.Landing(ci.InboundTag, ct.Email), ciUp, ciDown)
+			restUp, restDown = restUp-ciUp, restDown-ciDown
+		}
+		RecordTrafficDelta(now, 0, ct.Email, "", restUp, restDown)
 		cliUp += u
 		cliDown += d
 	}
@@ -169,8 +185,17 @@ func recordLocalTrafficLedger(now time.Time, inboundTraffics []*xray.Traffic, cl
 		}
 	}
 	if inUp > cliUp || inDown > cliDown {
-		RecordTrafficDelta(now, 0, "", max(inUp-cliUp, 0), max(inDown-cliDown, 0))
+		RecordTrafficDelta(now, 0, "", "", max(inUp-cliUp, 0), max(inDown-cliDown, 0))
 	}
+}
+
+// localLandingResolver reads the running core's routing; with no core every landing is "".
+func localLandingResolver() *xray.LandingResolver {
+	process := currentXrayProcess()
+	if process == nil {
+		return xray.NewLandingResolver(nil)
+	}
+	return xray.NewLandingResolver(process.GetConfig())
 }
 
 func (s *InboundService) addClientTraffic(tx *gorm.DB, traffics []*xray.ClientTraffic) error {

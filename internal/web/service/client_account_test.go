@@ -341,7 +341,7 @@ func TestAccountSharedQuotaAndGlobalTrafficMaxDisablesAllChildren(t *testing.T) 
 		{Email: "alice__exit-a", Up: 200, Down: 0},
 		{Email: "alice__exit-b", Up: 200, Down: 0},
 		{Email: "solo", Up: 100, Down: 100},
-	})
+	}, nil)
 	if err != nil {
 		t.Fatalf("AddTraffic below quota: %v", err)
 	}
@@ -357,7 +357,7 @@ func TestAccountSharedQuotaAndGlobalTrafficMaxDisablesAllChildren(t *testing.T) 
 	}
 	_, disabled, err = inboundSvc.AddTraffic(nil, []*xray.ClientTraffic{
 		{Email: "alice__exit-b", Up: 1, Down: 0},
-	})
+	}, nil)
 	if err != nil {
 		t.Fatalf("AddTraffic tripping quota: %v", err)
 	}
@@ -455,7 +455,7 @@ func TestAccountDelayedExpiryActivationAutoRenewAndManualReset(t *testing.T) {
 	// Clear child1's single-row expiry to isolate parent delayed-expiry test, after verifying skip below.
 	if _, _, err := inboundSvc.AddTraffic(nil, []*xray.ClientTraffic{
 		{Email: "bob__exit-a", Up: 500, Down: 0},
-	}); err != nil {
+	}, nil); err != nil {
 		t.Fatalf("AddTraffic first tick: %v", err)
 	}
 
@@ -500,7 +500,7 @@ func TestAccountDelayedExpiryActivationAutoRenewAndManualReset(t *testing.T) {
 		t.Fatalf("disable children: %v", err)
 	}
 
-	if _, _, err := inboundSvc.AddTraffic(nil, []*xray.ClientTraffic{}); err != nil {
+	if _, _, err := inboundSvc.AddTraffic(nil, []*xray.ClientTraffic{}, nil); err != nil {
 		t.Fatalf("AddTraffic auto-renew tick: %v", err)
 	}
 
@@ -538,7 +538,7 @@ func TestAccountDelayedExpiryActivationAutoRenewAndManualReset(t *testing.T) {
 	if _, disabled, err := inboundSvc.AddTraffic(nil, []*xray.ClientTraffic{
 		{Email: "bob__exit-a", Up: 600, Down: 0},
 		{Email: "bob__exit-b", Up: 500, Down: 0},
-	}); err != nil || !disabled {
+	}, nil); err != nil || !disabled {
 		t.Fatalf("expected quota trip before manual reset, disabled=%v err=%v", disabled, err)
 	}
 	affected, _, err := accSvc.ResetTraffic(inboundSvc, clientSvc, acc.Id)
@@ -664,7 +664,7 @@ func TestAccountRestorePreservesManuallyDisabledChildren(t *testing.T) {
 	if _, disabled, err := inboundSvc.AddTraffic(nil, []*xray.ClientTraffic{
 		{Email: "u__auto-a", Up: 600, Down: 0},
 		{Email: "u__auto-b", Up: 500, Down: 0},
-	}); err != nil || !disabled {
+	}, nil); err != nil || !disabled {
 		t.Fatalf("expected quota depletion, disabled=%v err=%v", disabled, err)
 	}
 	assertState := func(step string, wantAutoEnable bool) {
@@ -722,7 +722,7 @@ func TestAccountRestorePreservesManuallyDisabledChildren(t *testing.T) {
 	// 4) ResetTraffic after quota trip restores only auto-disabled children.
 	if _, disabled, err := inboundSvc.AddTraffic(nil, []*xray.ClientTraffic{
 		{Email: "u__auto-a", Up: 1000, Down: 0},
-	}); err != nil || !disabled {
+	}, nil); err != nil || !disabled {
 		t.Fatalf("expected second quota trip, disabled=%v err=%v", disabled, err)
 	}
 	if _, _, err := accSvc.ResetTraffic(inboundSvc, clientSvc, acc.Id); err != nil {
@@ -736,7 +736,7 @@ func TestAccountRestorePreservesManuallyDisabledChildren(t *testing.T) {
 		Update("expiry_time", past).Error; err != nil {
 		t.Fatalf("set past expiry: %v", err)
 	}
-	if _, _, err := inboundSvc.AddTraffic(nil, []*xray.ClientTraffic{}); err != nil {
+	if _, _, err := inboundSvc.AddTraffic(nil, []*xray.ClientTraffic{}, nil); err != nil {
 		t.Fatalf("AddTraffic auto-renew: %v", err)
 	}
 	assertState("after auto-renew", true)

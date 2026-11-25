@@ -20,7 +20,7 @@ func TestTrafficDisableImmediatelyUpdatesNodeRuntime(t *testing.T) {
 		t.Fatalf("seed traffic: %v", err)
 	}
 
-	if _, _, err := (&InboundService{}).AddTraffic(nil, nil); err != nil {
+	if _, _, err := (&InboundService{}).AddTraffic(nil, nil, nil); err != nil {
 		t.Fatalf("AddTraffic: %v", err)
 	}
 	if got := fake.updateInbound.Load(); got != 1 {
