@@ -177,7 +177,8 @@ jobs:
           file: x-ui-linux-${{ matrix.platform }}.tar.gz*
           file_glob: true
           overwrite: true
-          prerelease: true
+          # install.sh and the panel's stable channel resolve releases/latest, which skips pre-releases.
+          prerelease: false
 
   # =================================
   #  Rolling dev channel (per-commit)
