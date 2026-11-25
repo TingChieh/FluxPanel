@@ -3,6 +3,7 @@ package service
 import (
 	"fmt"
 	"reflect"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -523,5 +524,50 @@ func TestTrafficAnalytics_ClientsPageNodeBreakdownAcrossCutoffAndHalfHourTZ(t *t
 	}
 	if !reflect.DeepEqual(page.Items[0].Nodes, detail.Nodes) {
 		t.Fatalf("week rank nodes != detail nodes:\nrank:   %+v\ndetail: %+v", page.Items[0].Nodes, detail.Nodes)
+	}
+}
+
+// The Traffic page shows each user's landing split from the ledger alone, across local and
+// node rows and unflushed deltas; unattributed bytes keep their own entry so shares add up.
+func TestTrafficAnalytics_ClientsPageAndDetailLandingBreakdown(t *testing.T) {
+	db := initTrafficLedgerTestDB(t)
+	ResetLiveSpeedsForTest()
+	t.Cleanup(ResetLiveSpeedsForTest)
+	setPanelTimeLocationForTest(t, "UTC")
+
+	now := time.Date(2026, 11, 20, 12, 0, 0, 0, time.UTC)
+	if err := db.Create(&model.ClientRecord{Email: "alice", UUID: "u1", SubID: "s1", Enable: true}).Error; err != nil {
+		t.Fatal(err)
+	}
+	h := now.Truncate(time.Hour).Unix()
+	if err := db.Create(&[]model.TrafficHourly{
+		{HourBucket: h, NodeId: 0, Email: "alice", LandingTag: "to-exit-a", Up: 100, Down: 500},
+		{HourBucket: h, NodeId: 1, Email: "alice", LandingTag: "to-exit-a", Up: 50, Down: 50},
+		{HourBucket: h, NodeId: 1, Email: "alice", LandingTag: "to-exit-b", Up: 10, Down: 90},
+		{HourBucket: h, NodeId: 0, Email: "alice", LandingTag: "", Up: 20, Down: 30},
+	}).Error; err != nil {
+		t.Fatal(err)
+	}
+	RecordTrafficDelta(now, 0, "alice", "to-exit-b", 0, 100)
+
+	want := []TrafficClientLandingItem{
+		{Tag: "to-exit-a", Label: "exit-a", Up: 150, Down: 550, Total: 700, SharePct: 73.68},
+		{Tag: "to-exit-b", Label: "exit-b", Up: 10, Down: 190, Total: 200, SharePct: 21.05},
+		{Tag: "", Label: "", Up: 20, Down: 30, Total: 50, SharePct: 5.26},
+	}
+	svc := TrafficAnalyticsService{nowFn: func() time.Time { return now }}
+	page, err := svc.GetClientsPage("day", "2026-11-20", "", "traffic", false, 1, 10)
+	if err != nil {
+		t.Fatalf("GetClientsPage: %v", err)
+	}
+	if len(page.Items) != 1 || !slices.Equal(page.Items[0].Landings, want) {
+		t.Fatalf("clients page landings = %+v, want %+v", page.Items, want)
+	}
+	detail, err := svc.GetClientDetail("alice", "day", "2026-11-20")
+	if err != nil {
+		t.Fatalf("GetClientDetail: %v", err)
+	}
+	if !slices.Equal(detail.Landings, want) {
+		t.Fatalf("client detail landings = %+v, want %+v", detail.Landings, want)
 	}
 }

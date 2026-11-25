@@ -109,6 +109,7 @@ function rawClientsPage(): TrafficClientsPageResponse {
         upSpeed: 0,
         downSpeed: 0,
         deleted: false,
+        landings: [],
         nodes: [],
       },
     ],
@@ -365,6 +366,7 @@ function mockApi(routes: Route) {
         downSpeed: 0,
         summary: { totalUp: 0, totalDown: 0, total: 0, prevTotal: 0, changePct: null },
         series: [],
+        landings: [],
         nodes: [],
       });
     return new Msg(false, `unexpected ${url}`, null);

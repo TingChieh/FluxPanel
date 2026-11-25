@@ -214,6 +214,36 @@ export default function TrafficDetailDrawer({
               </div>
             )}
           </div>
+
+          {clientData.landings.length > 0 && (
+            <div className="traffic-drawer-section" data-testid="traffic-client-landing-breakdown">
+              <Typography.Title level={5}>{t('pages.traffic.landingBreakdown')}</Typography.Title>
+              <div className="traffic-rank-list">
+                {clientData.landings.map((item) => (
+                  <div key={item.tag} className="traffic-rank-row is-static">
+                    <div className="traffic-rank-row-top">
+                      <span className="traffic-rank-name">
+                        {item.label || t('pages.traffic.landingUnresolved')}
+                      </span>
+                      <span className="traffic-rank-total">
+                        <strong>{SizeFormatter.sizeFormat(item.total)}</strong>
+                        <span className="traffic-rank-share">
+                          {t('pages.traffic.share')} {item.sharePct}%
+                        </span>
+                      </span>
+                    </div>
+                    <div className="traffic-rank-row-sub">
+                      <span>
+                        ↑ {SizeFormatter.sizeFormat(item.up)} / ↓{' '}
+                        {SizeFormatter.sizeFormat(item.down)}
+                      </span>
+                    </div>
+                    <Progress percent={item.sharePct} showInfo={false} size="small" />
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
         </div>
       ) : !isClient && nodeData ? (
         <div className="traffic-drawer-body">

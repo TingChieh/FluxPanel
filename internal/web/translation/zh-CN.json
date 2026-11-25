@@ -2203,6 +2203,8 @@
       "entryNodes": "入口节点",
       "accountDetailTitle": "逻辑用户流量详情",
       "landingBreakdown": "落地出口分布",
+      "landingDistribution": "落地分布",
+      "landingUnresolved": "未区分",
       "childAccounts": "下属子账号",
       "legacyTag": "历史",
       "unassigned": "未分配",

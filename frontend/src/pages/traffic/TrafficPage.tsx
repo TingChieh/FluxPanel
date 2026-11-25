@@ -770,6 +770,38 @@ export default function TrafficPage() {
                                   )}
                                 </div>
                               )}
+                              {item.landings.length > 0 && (
+                                <div
+                                  className="traffic-client-nodes"
+                                  data-testid={`traffic-client-landings-${item.email}`}
+                                  aria-label={t('pages.traffic.landingDistribution')}
+                                >
+                                  <span className="traffic-client-nodes-label">
+                                    {t('pages.traffic.landingDistribution')}
+                                  </span>
+                                  {item.landings.map((landing) => {
+                                    const landingName =
+                                      landing.label || t('pages.traffic.landingUnresolved');
+                                    return (
+                                      <span
+                                        key={landing.tag}
+                                        className="traffic-client-node-chip"
+                                        title={`${landingName}: ${SizeFormatter.sizeFormat(landing.total)} (${landing.sharePct}%)`}
+                                      >
+                                        <span className="traffic-client-node-name">
+                                          {landingName}
+                                        </span>
+                                        <span className="traffic-client-node-value">
+                                          {SizeFormatter.sizeFormat(landing.total)}
+                                        </span>
+                                        <span className="traffic-client-node-share">
+                                          {landing.sharePct}%
+                                        </span>
+                                      </span>
+                                    );
+                                  })}
+                                </div>
+                              )}
                             </button>
                           );
                         })}

@@ -5684,6 +5684,12 @@ export const SCHEMAS: Record<string, unknown> = {
         "example": "alice@example.com",
         "type": "string"
       },
+      "landings": {
+        "items": {
+          "$ref": "#/components/schemas/TrafficClientLandingItem"
+        },
+        "type": "array"
+      },
       "nodes": {
         "items": {
           "$ref": "#/components/schemas/TrafficNodeBreakdownItem"
@@ -5713,11 +5719,53 @@ export const SCHEMAS: Record<string, unknown> = {
       "deleted",
       "downSpeed",
       "email",
+      "landings",
       "nodes",
       "online",
       "series",
       "summary",
       "upSpeed"
+    ],
+    "type": "object"
+  },
+  "TrafficClientLandingItem": {
+    "description": "TrafficClientLandingItem holds one landing exit's share of a client's traffic; an empty\nTag is traffic the routing could not attribute to one exit.",
+    "properties": {
+      "down": {
+        "example": 1073741824,
+        "format": "int64",
+        "type": "integer"
+      },
+      "label": {
+        "example": "exit-a",
+        "type": "string"
+      },
+      "sharePct": {
+        "example": 75,
+        "type": "number"
+      },
+      "tag": {
+        "example": "to-exit-a",
+        "type": "string"
+      },
+      "total": {
+        "example": 1342177280,
+        "format": "int64",
+        "type": "integer"
+      },
+      "up": {
+        "example": 268435456,
+        "format": "int64",
+        "type": "integer"
+      }
+    },
+    "required": [
+      "down",
+      "label",
+      "sharePct",
+      "tag",
+      "total",
+      "up"
     ],
     "type": "object"
   },
@@ -5741,6 +5789,12 @@ export const SCHEMAS: Record<string, unknown> = {
       "email": {
         "example": "alice@example.com",
         "type": "string"
+      },
+      "landings": {
+        "items": {
+          "$ref": "#/components/schemas/TrafficClientLandingItem"
+        },
+        "type": "array"
       },
       "nodes": {
         "items": {
@@ -5777,6 +5831,7 @@ export const SCHEMAS: Record<string, unknown> = {
       "down",
       "downSpeed",
       "email",
+      "landings",
       "nodes",
       "online",
       "sharePct",

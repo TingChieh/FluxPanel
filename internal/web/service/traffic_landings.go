@@ -235,7 +235,7 @@ func queryTrafficByEmailAndNodeChunked(db *gorm.DB, plan trafficWindowPlan, pend
 		}
 		for em, nodes := range part {
 			for nid, d := range nodes {
-				addEmailNodeDelta(merged, em, nid, d.Up, d.Down)
+				addEmailDimDelta(merged, em, nid, d.Up, d.Down)
 			}
 		}
 	}
