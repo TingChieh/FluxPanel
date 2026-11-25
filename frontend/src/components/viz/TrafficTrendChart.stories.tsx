@@ -10,6 +10,40 @@ const PHONE_DRAWER_WIDTH = 342;
 const MIN_CHART_WIDTH = 280;
 const AXIS_FONT = '11px system-ui, -apple-system, sans-serif';
 const MIN_CLEAR_GAP = 8;
+const LABEL_ALIGN_TOLERANCE = 1.5;
+
+interface DrawnText {
+  text: string;
+  x: number;
+}
+
+// fillText calls since each canvas was last fully cleared, i.e. its current frame.
+const drawnText = new WeakMap<HTMLCanvasElement, DrawnText[]>();
+
+function recordCanvasText() {
+  const proto = CanvasRenderingContext2D.prototype;
+  const { fillText, clearRect } = proto;
+  proto.fillText = function (this: CanvasRenderingContext2D, ...args: Parameters<typeof fillText>) {
+    const [text, x, y] = args;
+    const at = this.getTransform().transformPoint(new DOMPoint(x, y));
+    const frame = drawnText.get(this.canvas) ?? [];
+    frame.push({ text, x: at.x });
+    drawnText.set(this.canvas, frame);
+    fillText.apply(this, args);
+  };
+  proto.clearRect = function (
+    this: CanvasRenderingContext2D,
+    ...args: Parameters<typeof clearRect>
+  ) {
+    const [, , w, h] = args;
+    if (w >= this.canvas.width && h >= this.canvas.height) drawnText.delete(this.canvas);
+    clearRect.apply(this, args);
+  };
+  return () => {
+    proto.fillText = fillText;
+    proto.clearRect = clearRect;
+  };
+}
 
 function makeSeries(labels: string[], futureFrom = labels.length): TrafficSeriesPoint[] {
   return labels.map((label, i) => {
@@ -57,7 +91,40 @@ function xAxisLabelRuns(root: HTMLElement) {
   };
 }
 
-async function expectReadableXAxis(root: HTMLElement) {
+function drawnXLabels(root: HTMLElement, labels: string[]) {
+  const canvas = root.querySelector<HTMLCanvasElement>('.traffic-trend-host canvas')!;
+  const over = root.querySelector<HTMLElement>('.traffic-trend-host .u-over')!;
+  const box = canvas.getBoundingClientRect();
+  const dpr = canvas.width / box.width;
+  const known = new Set(labels);
+  return {
+    drawn: (drawnText.get(canvas) ?? [])
+      .filter(({ text }) => known.has(text))
+      .map(({ text, x }) => ({ text, x: x / dpr })),
+    plotLeft: over.getBoundingClientRect().left - box.left,
+    plotRight: over.getBoundingClientRect().right - box.left,
+  };
+}
+
+// The first and final buckets must be drawn as text at the plot edges, each matching its own ink run.
+async function expectEdgeLabelsDrawn(root: HTMLElement, series: TrafficSeriesPoint[]) {
+  const labels = series.map((pt) => pt.label);
+  const { runs } = xAxisLabelRuns(root)!;
+  const { drawn, plotLeft, plotRight } = drawnXLabels(root, labels);
+  await expect(drawn.at(0)?.text).toBe(labels.at(0));
+  await expect(drawn.at(-1)?.text).toBe(labels.at(-1));
+  await expect(drawn.length).toBe(runs.length);
+  const center = ([start, end]: readonly [number, number]) => (start + end) / 2;
+  await expect(Math.abs(drawn[0]!.x - plotLeft)).toBeLessThanOrEqual(LABEL_ALIGN_TOLERANCE);
+  await expect(Math.abs(drawn[drawn.length - 1]!.x - plotRight)).toBeLessThanOrEqual(
+    LABEL_ALIGN_TOLERANCE,
+  );
+  for (const [i, { x }] of drawn.entries()) {
+    await expect(Math.abs(center(runs[i]!) - x)).toBeLessThanOrEqual(LABEL_ALIGN_TOLERANCE);
+  }
+}
+
+async function expectReadableXAxis(root: HTMLElement, series: TrafficSeriesPoint[]) {
   await waitFor(() => expect(xAxisLabelRuns(root)?.runs.length ?? 0).toBeGreaterThan(1));
   const { runs, canvasWidth, labelWidth } = xAxisLabelRuns(root)!;
   await expect(runs.length).toBeGreaterThanOrEqual(4);
@@ -69,12 +136,14 @@ async function expectReadableXAxis(root: HTMLElement) {
   }
   await expect(runs[0]![0]).toBeGreaterThan(0);
   await expect(runs[runs.length - 1]![1]).toBeLessThan(canvasWidth - 1);
+  await expectEdgeLabelsDrawn(root, series);
 }
 
 const meta = {
   title: 'Viz/TrafficTrendChart',
   component: TrafficTrendChart,
   tags: ['autodocs'],
+  beforeEach: recordCanvasText,
   decorators: [
     (Story, { parameters }) => (
       <ThemeProvider>
@@ -108,18 +177,18 @@ export const Day: Story = {};
 
 export const PhoneDay: Story = {
   parameters: { chartWidth: PHONE_DRAWER_WIDTH },
-  play: async ({ canvasElement }) => expectReadableXAxis(canvasElement),
+  play: async ({ canvasElement, args }) => expectReadableXAxis(canvasElement, args.series),
 };
 
 // 28 buckets put the last label three buckets after a regular tick.
 export const PhoneFebruary: Story = {
   args: { series: makeSeries(monthLabels('02', 28), 20) },
   parameters: { chartWidth: PHONE_DRAWER_WIDTH },
-  play: async ({ canvasElement }) => expectReadableXAxis(canvasElement),
+  play: async ({ canvasElement, args }) => expectReadableXAxis(canvasElement, args.series),
 };
 
 export const MinWidthMonth: Story = {
   args: { series: makeSeries(monthLabels('11', 30), 25) },
   parameters: { chartWidth: MIN_CHART_WIDTH },
-  play: async ({ canvasElement }) => expectReadableXAxis(canvasElement),
+  play: async ({ canvasElement, args }) => expectReadableXAxis(canvasElement, args.series),
 };
