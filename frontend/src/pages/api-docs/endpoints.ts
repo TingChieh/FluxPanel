@@ -3239,6 +3239,21 @@ export const sections: readonly Section[] = [
         ],
         responseSchema: 'TrafficAccountDetailResponse',
       },
+      {
+        method: 'GET',
+        path: '/panel/api/traffic/landingExport',
+        summary:
+          "Export this panel's own per-landing client traffic by UTC hour (pulled by its master to split node traffic by landing exit).",
+        params: [
+          {
+            name: 'sinceHour',
+            in: 'query',
+            type: 'integer',
+            desc: 'First UTC hour bucket as unix seconds; at most 7 days ago.',
+          },
+        ],
+        responseSchema: 'TrafficLandingExport',
+      },
     ],
   },
 

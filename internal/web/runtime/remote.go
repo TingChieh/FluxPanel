@@ -989,6 +989,20 @@ func (r *Remote) FetchAuditExport(ctx context.Context, from, to string) (*entity
 	return &exp, nil
 }
 
+// FetchLandingExport pulls the node's own per-landing client traffic from sinceHour on.
+func (r *Remote) FetchLandingExport(ctx context.Context, sinceHour int64) (*entity.TrafficLandingExport, error) {
+	q := url.Values{"sinceHour": {strconv.FormatInt(sinceHour, 10)}}
+	env, err := r.do(ctx, http.MethodGet, "panel/api/traffic/landingExport?"+q.Encode(), nil)
+	if err != nil {
+		return nil, err
+	}
+	var exp entity.TrafficLandingExport
+	if err := decodeCappedValues(env.Obj, &exp, maxNodeLandingValues); err != nil {
+		return nil, fmt.Errorf("decode landing export: %w", err)
+	}
+	return &exp, nil
+}
+
 // RelayAuditTelegram asks the node to send text through its own Telegram bot,
 // for masters that cannot reach Telegram themselves.
 func (r *Remote) RelayAuditTelegram(ctx context.Context, text string) error {

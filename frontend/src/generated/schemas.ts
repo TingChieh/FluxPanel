@@ -5962,6 +5962,63 @@ export const SCHEMAS: Record<string, unknown> = {
     ],
     "type": "object"
   },
+  "TrafficLandingExport": {
+    "description": "TrafficLandingExport is a panel's own per-landing client traffic from SinceHour on,\npulled by a master to split the node traffic it booked as unattributed.",
+    "properties": {
+      "rows": {
+        "items": {
+          "$ref": "#/components/schemas/TrafficLandingExportRow"
+        },
+        "type": "array"
+      },
+      "sinceHour": {
+        "example": 1764000000,
+        "format": "int64",
+        "type": "integer"
+      }
+    },
+    "required": [
+      "rows",
+      "sinceHour"
+    ],
+    "type": "object"
+  },
+  "TrafficLandingExportRow": {
+    "description": "TrafficLandingExportRow is one UTC hour of one client's traffic on one landing exit;\nan empty LandingTag is traffic the panel could not attribute.",
+    "properties": {
+      "down": {
+        "example": 2097152,
+        "format": "int64",
+        "type": "integer"
+      },
+      "email": {
+        "example": "alice",
+        "type": "string"
+      },
+      "hourBucket": {
+        "example": 1764000000,
+        "format": "int64",
+        "type": "integer"
+      },
+      "landingTag": {
+        "example": "to-exit-a",
+        "type": "string"
+      },
+      "up": {
+        "example": 1048576,
+        "format": "int64",
+        "type": "integer"
+      }
+    },
+    "required": [
+      "down",
+      "email",
+      "hourBucket",
+      "landingTag",
+      "up"
+    ],
+    "type": "object"
+  },
   "TrafficLandingSeries": {
     "description": "TrafficLandingSeries holds one landing exit's (or legacy) time series for an account.",
     "properties": {

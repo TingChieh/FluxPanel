@@ -124,6 +124,7 @@ var nodeSyncScopeAllow = map[string]map[string]struct{}{
 	"/clients/clientIpsByGuid":     {http.MethodPost: {}},
 	"/hosts/list":                  {http.MethodGet: {}},
 	"/audit/export":                {http.MethodGet: {}},
+	"/traffic/landingExport":       {http.MethodGet: {}},
 	"/audit/telegram/relay":        {http.MethodPost: {}},
 }
 

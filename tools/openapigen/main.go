@@ -76,6 +76,8 @@ func run(root, outDir string) error {
 				"AuditExport",
 				"AuditExportDaily",
 				"AuditExportIP",
+				"TrafficLandingExport",
+				"TrafficLandingExportRow",
 			),
 		},
 		{

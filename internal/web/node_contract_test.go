@@ -296,6 +296,17 @@ func TestMasterNodeContract(t *testing.T) {
 					}
 					return nil
 				}, nil},
+				{"landing export is readable through the node-sync scope", []string{"FetchLandingExport"}, func() error {
+					since := time.Now().UTC().Truncate(time.Hour).Unix()
+					exp, err := master.FetchLandingExport(ctx, since)
+					if err != nil {
+						return err
+					}
+					if exp.SinceHour != since || exp.Rows == nil {
+						return fmt.Errorf("landing export = %+v, want the requested hour and a rows list", exp)
+					}
+					return nil
+				}, nil},
 				{"a digest relay reaches the node's Telegram sender", []string{"RelayAuditTelegram"}, func() error {
 					// No bot here: only the node's own "not configured" refusal may come back.
 					if err := master.RelayAuditTelegram(ctx, "digest"); err != nil && !strings.Contains(err.Error(), "telegram delivery is not configured") {

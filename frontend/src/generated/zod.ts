@@ -1407,6 +1407,21 @@ export const TrafficLandingColumnSchema = z.object({
 });
 export type TrafficLandingColumn = z.infer<typeof TrafficLandingColumnSchema>;
 
+export const TrafficLandingExportSchema = z.object({
+  rows: z.array(z.lazy(() => TrafficLandingExportRowSchema)),
+  sinceHour: z.number().int(),
+});
+export type TrafficLandingExport = z.infer<typeof TrafficLandingExportSchema>;
+
+export const TrafficLandingExportRowSchema = z.object({
+  down: z.number().int(),
+  email: z.string(),
+  hourBucket: z.number().int(),
+  landingTag: z.string(),
+  up: z.number().int(),
+});
+export type TrafficLandingExportRow = z.infer<typeof TrafficLandingExportRowSchema>;
+
 export const TrafficLandingSeriesSchema = z.object({
   isLegacy: z.boolean(),
   label: z.string(),

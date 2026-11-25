@@ -1,6 +1,7 @@
 package job
 
 import (
+	"context"
 	"time"
 
 	"github.com/TingChieh/FluxPanel/internal/logger"
@@ -14,10 +15,13 @@ func NewTrafficFlushJob() *TrafficFlushJob {
 	return &TrafficFlushJob{}
 }
 
+// Run flushes first so the node rows the landing split redistributes are current.
 func (j *TrafficFlushJob) Run() {
 	if err := service.FlushTrafficLedger(); err != nil {
 		logger.Warning("flush traffic ledger failed:", err)
+		return
 	}
+	(&service.TrafficAnalyticsService{}).PullNodeLandingSplits(context.Background())
 }
 
 // TrafficRollupJob archives hourly rows older than 90 days into daily rows and prunes >365d dailies.
