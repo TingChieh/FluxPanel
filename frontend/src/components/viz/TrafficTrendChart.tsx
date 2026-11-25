@@ -16,6 +16,36 @@ interface TrafficTrendChartProps {
 
 const DOWN_COLOR = '#1677ff';
 const UP_COLOR = '#13c2c2';
+const AXIS_FONT = '11px system-ui, -apple-system, sans-serif';
+const X_LABEL_GAP = 8;
+const MAX_X_LABELS = 8;
+const MIN_RIGHT_PADDING = 12;
+
+// First bucket, then every step that fits; the last bucket replaces a tick too close to it.
+function xTickIndices(count: number, plotWidth: number, minSpacing: number): number[] {
+  const last = count - 1;
+  if (last <= 0) return [0];
+  const pxPerBucket = plotWidth / last;
+  const capStep = count > 16 ? Math.ceil(count / MAX_X_LABELS) : 1;
+  const step = Math.max(capStep, Math.ceil(minSpacing / pxPerBucket));
+  const ticks: number[] = [];
+  for (let i = 0; i <= last; i += step) ticks.push(i);
+  const tail = ticks[ticks.length - 1]!;
+  if (tail !== last) {
+    if ((last - tail) * pxPerBucket < minSpacing) ticks.pop();
+    ticks.push(last);
+  }
+  return ticks;
+}
+
+function widestLabel(u: uPlot, labels: string[]): number {
+  u.ctx.save();
+  u.ctx.font = AXIS_FONT;
+  let widest = 0;
+  for (const label of labels) widest = Math.max(widest, u.ctx.measureText(label).width);
+  u.ctx.restore();
+  return widest;
+}
 
 interface HoverState {
   idx: number;
@@ -66,12 +96,15 @@ export default function TrafficTrendChart({
     };
 
     const width = Math.max(el.clientWidth, 280);
-    const step = series.length > 16 ? Math.ceil(series.length / 8) : 1;
+    const labels = series.map((pt) => pt.label);
+    let labelWidth: number | null = null;
+    const xLabelWidth = (u: uPlot) => (labelWidth ??= widestLabel(u, labels));
 
     const opts: uPlot.Options = {
       width,
       height,
-      padding: [12, 12, 0, 4],
+      // The last x label is centred on the plot's right edge, so half of it needs room.
+      padding: [12, (u) => Math.max(MIN_RIGHT_PADDING, Math.ceil(xLabelWidth(u) / 2) + 2), 0, 4],
       legend: { show: false },
       cursor: {
         drag: { x: false, y: false },
@@ -89,14 +122,9 @@ export default function TrafficTrendChart({
           stroke: axisStroke,
           grid: { show: false },
           ticks: { show: false },
-          font: '11px system-ui, -apple-system, sans-serif',
-          splits: () => {
-            const ticks: number[] = [];
-            for (let i = 0; i < series.length; i += step) ticks.push(i);
-            const last = series.length - 1;
-            if (last > 0 && ticks[ticks.length - 1] !== last) ticks.push(last);
-            return ticks;
-          },
+          font: AXIS_FONT,
+          splits: (u) =>
+            xTickIndices(series.length, u.bbox.width / uPlot.pxRatio, xLabelWidth(u) + X_LABEL_GAP),
           values: (_u, splits) => splits.map((idx) => series[idx]?.label ?? ''),
         },
         {
@@ -104,7 +132,7 @@ export default function TrafficTrendChart({
           grid: { stroke: gridStroke, width: 1 },
           ticks: { show: false },
           size: 64,
-          font: '11px system-ui, -apple-system, sans-serif',
+          font: AXIS_FONT,
           values: (_u, splits) => splits.map((v) => (v <= 0 ? '0' : SizeFormatter.sizeFormat(v))),
         },
       ],
