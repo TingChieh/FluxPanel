@@ -986,7 +986,7 @@ func (x *XrayAPI) AddUser(Protocol string, inboundTag string, user map[string]an
 	client := *x.HandlerServiceClient
 
 	if account.Type == legacyShadowsocksAccountType {
-		_ = x.RemoveUser(inboundTag, userEmail)
+		_ = x.RemoveUser(inboundTag, panelEmail)
 	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), handlerRPCTimeout)

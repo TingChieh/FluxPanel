@@ -12,6 +12,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/TingChieh/FluxPanel/internal/xray"
 )
 
 func TestParseAccessLogFields(t *testing.T) {
@@ -56,13 +58,24 @@ func TestParseAccessLogFields(t *testing.T) {
 	}
 }
 
-// The core logs a client under its per-inbound name; the audit and the log view
-// attribute lines by panel email, so the parser must hand back the bare email.
+// The core logs a client under its per-inbound name; the audit and the log view attribute
+// lines by panel email, so the parser must hand back the exact email, legacy slashes kept.
 func TestParseAccessLogFieldsDecodesInboundIdentity(t *testing.T) {
-	line := "2024/01/02 15:04:05.123456 from 1.2.3.4:555 accepted tcp:example.com:443 [inbound-20001 >> to-exit-a] email: alice/inbound-20001"
-	entry := parseAccessLogFields(line)
-	if entry.Email != "alice" || entry.Inbound != "inbound-20001" {
-		t.Fatalf("Email, Inbound = %q, %q, want \"alice\", \"inbound-20001\"", entry.Email, entry.Inbound)
+	cases := []struct{ email, inbound, wantEmail string }{
+		{"alice", "inbound-20001", "alice"},
+		{"team/inbound-1", "inbound-1", "team/inbound-1"},
+	}
+	for _, tc := range cases {
+		line := "2024/01/02 15:04:05.123456 from 1.2.3.4:555 accepted tcp:example.com:443 [" + tc.inbound +
+			" >> to-exit-a] email: " + xray.InboundIdentity(tc.email, tc.inbound)
+		if entry := parseAccessLogFields(line); entry.Email != tc.wantEmail || entry.Inbound != tc.inbound {
+			t.Fatalf("parse %q: Email, Inbound = %q, %q, want %q, %q", line, entry.Email, entry.Inbound, tc.wantEmail, tc.inbound)
+		}
+	}
+	// A line written before the upgrade carries the bare email, which must stay whole.
+	pre := "2024/01/02 15:04:05.123456 from 1.2.3.4:555 accepted tcp:example.com:443 [inbound-77 >> direct] email: legacy/inbound-77"
+	if entry := parseAccessLogFields(pre); entry.Email != "legacy/inbound-77" {
+		t.Fatalf("pre-upgrade line Email = %q, want the bare legacy/inbound-77", entry.Email)
 	}
 }
 

@@ -243,19 +243,23 @@ func TestGetTrafficCountsClientsPastAnOversizedOutboundFamily(t *testing.T) {
 	}
 }
 
-// A client on two inbounds reports one counter per inbound name; the panel's
-// per-email accounting must see one row carrying the sum, keyed by the bare email.
+// A client on two inbounds reports one counter per inbound name; the panel's per-email
+// accounting must see one row with the sum, keyed by the email, legacy slashes included.
 func TestGetTrafficMergesInboundIdentitiesPerEmail(t *testing.T) {
+	userStat := func(email, tag, dir string, v int64) *statsService.Stat {
+		return stat("user>>>"+InboundIdentity(email, tag)+">>>traffic>>>"+dir, v)
+	}
 	api := startFakeStats(t, [][]*statsService.Stat{
 		{
-			stat("user>>>alice/inbound-20001>>>traffic>>>uplink", 0),
-			stat("user>>>alice/inbound-20002>>>traffic>>>uplink", 0),
+			userStat("alice", "inbound-20001", "uplink", 0),
+			userStat("alice", "inbound-20002", "uplink", 0),
 		},
 		{
-			stat("user>>>alice/inbound-20001>>>traffic>>>uplink", 300),
-			stat("user>>>alice/inbound-20001>>>traffic>>>downlink", 1000),
-			stat("user>>>alice/inbound-20002>>>traffic>>>uplink", 50),
-			stat("user>>>alice/inbound-20002>>>traffic>>>downlink", 7000),
+			userStat("alice", "inbound-20001", "uplink", 300),
+			userStat("alice", "inbound-20001", "downlink", 1000),
+			userStat("alice", "inbound-20002", "uplink", 50),
+			userStat("alice", "inbound-20002", "downlink", 7000),
+			userStat("team/inbound-20001", "inbound-20001", "downlink", 9),
 		},
 	})
 
@@ -266,10 +270,14 @@ func TestGetTrafficMergesInboundIdentitiesPerEmail(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetTraffic: %v", err)
 	}
-	if len(clients) != 1 {
-		t.Fatalf("got %d client rows %+v, want one row for alice", len(clients), clients)
+	byEmail := clientTrafficByEmail(t, clients)
+	if len(clients) != 2 {
+		t.Fatalf("got %d client rows %+v, want alice and the legacy team/inbound-20001", len(clients), byEmail)
 	}
-	if got := clients[0]; got.Email != "alice" || got.Up != 350 || got.Down != 8000 {
-		t.Fatalf("alice = %q up %d / down %d, want \"alice\" up 350 / down 8000", got.Email, got.Up, got.Down)
+	if got := byEmail["alice"]; got == nil || got.Up != 350 || got.Down != 8000 {
+		t.Fatalf("alice = %+v, want up 350 / down 8000", got)
+	}
+	if got := byEmail["team/inbound-20001"]; got == nil || got.Down != 9 {
+		t.Fatalf("legacy team/inbound-20001 = %+v, want its own row with 9 bytes down", got)
 	}
 }

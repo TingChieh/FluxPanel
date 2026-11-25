@@ -72,7 +72,8 @@ func TestGetXrayConfig_UserRoutingRulesMatchInboundNames(t *testing.T) {
 			{"type":"field","inboundTag":["api"],"outboundTag":"api"},
 			{"type":"field","user":["kui.plane"],"outboundTag":"exit-a"},
 			{"type":"field","user":["regexp:^bob$"],"outboundTag":"exit-a"},
-			{"type":"field","user":["regexp:^(carol|dave)$"],"outboundTag":"exit-a"}
+			{"type":"field","user":["regexp:^(carol|dave)$"],"outboundTag":"exit-a"},
+			{"type":"field","user":["team"],"outboundTag":"exit-a"}
 		]}}`
 	if err := (&SettingService{}).saveSetting("xrayTemplateConfig", template); err != nil {
 		t.Fatalf("seed template: %v", err)
@@ -96,8 +97,8 @@ func TestGetXrayConfig_UserRoutingRulesMatchInboundNames(t *testing.T) {
 			userRules = append(userRules, rule.GetUserEmail())
 		}
 	}
-	if len(userRules) != 3 {
-		t.Fatalf("emitted %d user rules %q, want 3", len(userRules), userRules)
+	if len(userRules) != 4 {
+		t.Fatalf("emitted %d user rules %q, want 4", len(userRules), userRules)
 	}
 
 	cases := []struct {
@@ -113,6 +114,8 @@ func TestGetXrayConfig_UserRoutingRulesMatchInboundNames(t *testing.T) {
 		{1, "bobby/inbound-20001", false},
 		{2, "dave/inbound-20002", true},
 		{2, "carolyn/inbound-20002", false},
+		{3, "team/inbound-1", true},
+		{3, "team/inbound-1/inbound-1", false},
 	}
 	for _, tc := range cases {
 		got := router.NewUserMatcher(userRules[tc.rule]).Apply(userOnlyContext{user: tc.user})

@@ -65,15 +65,10 @@ func TestAddRemoveUserUseInboundIdentity(t *testing.T) {
 	if err := api.RemoveUser("inbound-20001", "alice"); err != nil {
 		t.Fatalf("RemoveUser: %v", err)
 	}
-	// The hot diff hands back names read from the generated config, already suffixed.
-	if err := api.RemoveUser("inbound-20002", "alice/inbound-20002"); err != nil {
-		t.Fatalf("RemoveUser (suffixed): %v", err)
-	}
 
 	want := []string{
 		"add inbound-20001 alice/inbound-20001",
 		"remove inbound-20001 alice/inbound-20001",
-		"remove inbound-20002 alice/inbound-20002",
 	}
 	if len(fake.ops) != len(want) {
 		t.Fatalf("core saw %q, want %q", fake.ops, want)

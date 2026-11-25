@@ -4,36 +4,43 @@ import (
 	"regexp"
 	"regexp/syntax"
 	"strings"
+	"sync"
 )
 
 const inboundIdentitySep = "/"
 
-// InboundIdentity is the name a panel client carries in the core on one inbound.
-// Xray keys user counters by name, so a per-inbound name is what splits traffic by landing.
+type panelIdentity struct{ email, inboundTag string }
+
+// coreNames maps every per-inbound name this process handed the core back to its owner.
+// A name built by string rules alone is ambiguous for legacy emails that hold a "/".
+var coreNames sync.Map
+
+// InboundIdentity is the name a panel client carries in the core on one inbound; callers pass
+// panel emails, never core names. Xray keys user counters by name, which splits them per inbound.
 func InboundIdentity(email, inboundTag string) string {
 	if email == "" || inboundTag == "" || strings.HasPrefix(email, inboundIdentitySep) ||
 		strings.Contains(inboundTag, inboundIdentitySep) {
 		return email
 	}
-	if strings.HasSuffix(email, inboundIdentitySep+inboundTag) {
-		return email
-	}
-	return email + inboundIdentitySep + inboundTag
+	name := email + inboundIdentitySep + inboundTag
+	coreNames.Store(name, panelIdentity{email, inboundTag})
+	return name
 }
 
-// SplitInboundIdentity maps a core user name back to the panel email and inbound tag.
-// It cuts at the last "/" so a legacy email holding one survives; "/locked" stays whole.
+// SplitInboundIdentity maps a core user name back to the panel email and inbound tag. A name
+// this process never issued (old core, pre-upgrade log line, "/locked") is a bare email.
 func SplitInboundIdentity(name string) (email, inboundTag string) {
-	i := strings.LastIndex(name, inboundIdentitySep)
-	if i <= 0 {
-		return name, ""
+	if id, ok := coreNames.Load(name); ok {
+		owner := id.(panelIdentity)
+		return owner.email, owner.inboundTag
 	}
-	return name[:i], name[i+1:]
+	return name, ""
 }
 
 const userRulePrefix = "regexp:"
 
-const inboundSuffixPattern = `(?:/.*)?`
+// A tag never holds "/", so the suffix is one segment and a rule for "team" stays off "team/x/tag".
+const inboundSuffixPattern = `(?:/[^/]*)?`
 
 // UserRulePattern rewrites one routing-rule user entry so it matches the panel email
 // both bare and as a per-inbound name; an entry the core cannot compile stays as is.

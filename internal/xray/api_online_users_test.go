@@ -14,9 +14,9 @@ func TestGetOnlineUsersMergesInboundIdentitiesPerEmail(t *testing.T) {
 	api := startFakeStatsServer(t, &fakeStatsServer{
 		rounds: [][]*statsService.Stat{{}},
 		users: []*statsService.UserStat{
-			{Email: "alice/inbound-20001", Ips: []*statsService.OnlineIPEntry{{Ip: "1.1.1.1", LastSeen: 100}, {Ip: "2.2.2.2", LastSeen: 150}}},
-			{Email: "alice/inbound-20002", Ips: []*statsService.OnlineIPEntry{{Ip: "1.1.1.1", LastSeen: 200}}},
-			{Email: "bob/inbound-20001", Ips: []*statsService.OnlineIPEntry{{Ip: "3.3.3.3", LastSeen: 90}}},
+			{Email: InboundIdentity("alice", "inbound-20001"), Ips: []*statsService.OnlineIPEntry{{Ip: "1.1.1.1", LastSeen: 100}, {Ip: "2.2.2.2", LastSeen: 150}}},
+			{Email: InboundIdentity("alice", "inbound-20002"), Ips: []*statsService.OnlineIPEntry{{Ip: "1.1.1.1", LastSeen: 200}}},
+			{Email: InboundIdentity("bob", "inbound-20001"), Ips: []*statsService.OnlineIPEntry{{Ip: "3.3.3.3", LastSeen: 90}}},
 		},
 	})
 
