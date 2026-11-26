@@ -31,6 +31,7 @@ func (tc *TrafficController) initRouter(g *gin.RouterGroup) {
 	g.GET("/node/:id", tc.nodeDetail)
 	g.GET("/landings", tc.landings)
 	g.GET("/account/:id", tc.accountDetail)
+	g.GET("/landingExport", tc.landingExport)
 }
 
 func writeTrafficError(c *gin.Context, err error) {
@@ -130,6 +131,21 @@ func (tc *TrafficController) landings(c *gin.Context) {
 	page, pageSize := parsePageParams(c)
 
 	res, err := tc.trafficService.GetLandingsPage(period, anchor, search, sortBy, activeOnly, page, pageSize)
+	if err != nil {
+		writeTrafficError(c, err)
+		return
+	}
+	jsonObj(c, res, nil)
+}
+
+// landingExport serves this panel's own per-landing client traffic to a pulling master.
+func (tc *TrafficController) landingExport(c *gin.Context) {
+	sinceHour, err := strconv.ParseInt(c.Query("sinceHour"), 10, 64)
+	if err != nil {
+		writeTrafficError(c, service.ErrInvalidTrafficQuery)
+		return
+	}
+	res, err := tc.trafficService.ExportLandingTraffic(sinceHour)
 	if err != nil {
 		writeTrafficError(c, err)
 		return

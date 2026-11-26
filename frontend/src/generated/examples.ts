@@ -1728,6 +1728,25 @@ export const EXAMPLES: Record<string, unknown> = {
     "total": 2684354560,
     "up": 536870912
   },
+  "TrafficLandingExport": {
+    "rows": [
+      {
+        "down": 2097152,
+        "email": "alice",
+        "hourBucket": 1764000000,
+        "landingTag": "to-exit-a",
+        "up": 1048576
+      }
+    ],
+    "sinceHour": 1764000000
+  },
+  "TrafficLandingExportRow": {
+    "down": 2097152,
+    "email": "alice",
+    "hourBucket": 1764000000,
+    "landingTag": "to-exit-a",
+    "up": 1048576
+  },
   "TrafficLandingSeries": {
     "isLegacy": false,
     "label": "exit-a",

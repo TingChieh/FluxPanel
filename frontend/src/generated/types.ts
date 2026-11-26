@@ -1299,6 +1299,19 @@ export interface TrafficLandingColumn {
   up: number;
 }
 
+export interface TrafficLandingExport {
+  rows: TrafficLandingExportRow[];
+  sinceHour: number;
+}
+
+export interface TrafficLandingExportRow {
+  down: number;
+  email: string;
+  hourBucket: number;
+  landingTag: string;
+  up: number;
+}
+
 export interface TrafficLandingSeries {
   isLegacy: boolean;
   label: string;

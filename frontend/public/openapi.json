@@ -5988,6 +5988,63 @@
         ],
         "type": "object"
       },
+      "TrafficLandingExport": {
+        "description": "TrafficLandingExport is a panel's own per-landing client traffic from SinceHour on,\npulled by a master to split the node traffic it booked as unattributed.",
+        "properties": {
+          "rows": {
+            "items": {
+              "$ref": "#/components/schemas/TrafficLandingExportRow"
+            },
+            "type": "array"
+          },
+          "sinceHour": {
+            "example": 1764000000,
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "rows",
+          "sinceHour"
+        ],
+        "type": "object"
+      },
+      "TrafficLandingExportRow": {
+        "description": "TrafficLandingExportRow is one UTC hour of one client's traffic on one landing exit;\nan empty LandingTag is traffic the panel could not attribute.",
+        "properties": {
+          "down": {
+            "example": 2097152,
+            "format": "int64",
+            "type": "integer"
+          },
+          "email": {
+            "example": "alice",
+            "type": "string"
+          },
+          "hourBucket": {
+            "example": 1764000000,
+            "format": "int64",
+            "type": "integer"
+          },
+          "landingTag": {
+            "example": "to-exit-a",
+            "type": "string"
+          },
+          "up": {
+            "example": 1048576,
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "down",
+          "email",
+          "hourBucket",
+          "landingTag",
+          "up"
+        ],
+        "type": "object"
+      },
       "TrafficLandingSeries": {
         "description": "TrafficLandingSeries holds one landing exit's (or legacy) time series for an account.",
         "properties": {
@@ -19766,6 +19823,64 @@
                       "totalUp": 1073741824
                     },
                     "upSpeed": 65536
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/panel/api/traffic/landingExport": {
+      "get": {
+        "tags": [
+          "Traffic Analytics"
+        ],
+        "summary": "Export this panel's own per-landing client traffic by UTC hour (pulled by its master to split node traffic by landing exit).",
+        "operationId": "get_panel_api_traffic_landingExport",
+        "parameters": [
+          {
+            "name": "sinceHour",
+            "in": "query",
+            "required": true,
+            "description": "First UTC hour bucket as unix seconds; at most 7 days ago.",
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean"
+                    },
+                    "msg": {
+                      "type": "string"
+                    },
+                    "obj": {
+                      "$ref": "#/components/schemas/TrafficLandingExport"
+                    }
+                  }
+                },
+                "example": {
+                  "success": true,
+                  "obj": {
+                    "rows": [
+                      {
+                        "down": 2097152,
+                        "email": "alice",
+                        "hourBucket": 1764000000,
+                        "landingTag": "to-exit-a",
+                        "up": 1048576
+                      }
+                    ],
+                    "sinceHour": 1764000000
                   }
                 }
               }

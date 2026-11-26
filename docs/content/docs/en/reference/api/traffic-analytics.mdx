@@ -29,6 +29,10 @@ _openapi:
       title: Return one logical account's time series (total and per-landing), landing
         and node breakdowns, child emails, and shared quota summary.
       url: '#return-one-logical-accounts-time-series-total-and-per-landing-landing-and-node-breakdowns-child-emails-and-shared-quota-summary'
+    - depth: 2
+      title: Export this panel's own per-landing client traffic by UTC hour (pulled by
+        its master to split node traffic by landing exit).
+      url: '#export-this-panels-own-per-landing-client-traffic-by-utc-hour-pulled-by-its-master-to-split-node-traffic-by-landing-exit'
   structuredData:
     headings:
       - content: Return global traffic KPIs, time series, and per-node rankings for a
@@ -48,6 +52,9 @@ _openapi:
       - content: Return one logical account's time series (total and per-landing),
           landing and node breakdowns, child emails, and shared quota summary.
         id: return-one-logical-accounts-time-series-total-and-per-landing-landing-and-node-breakdowns-child-emails-and-shared-quota-summary
+      - content: Export this panel's own per-landing client traffic by UTC hour (pulled
+          by its master to split node traffic by landing exit).
+        id: export-this-panels-own-per-landing-client-traffic-by-utc-hour-pulled-by-its-master-to-split-node-traffic-by-landing-exit
     contents:
       - content: Each returned client item includes its non-zero per-node traffic
           breakdown (`nodes`) for the same period, matching GET
@@ -67,7 +74,7 @@ export default function Layout(props) {
   return (
     <>
       {props.children}
-      <OpenAPIPage document="./public/openapi.json" webhooks={[]} operations={[{"path":"/panel/api/traffic/overview","method":"get"},{"path":"/panel/api/traffic/clients","method":"get"},{"path":"/panel/api/traffic/client/{email}","method":"get"},{"path":"/panel/api/traffic/node/{id}","method":"get"},{"path":"/panel/api/traffic/landings","method":"get"},{"path":"/panel/api/traffic/account/{id}","method":"get"}]} showTitle />
+      <OpenAPIPage document="./public/openapi.json" webhooks={[]} operations={[{"path":"/panel/api/traffic/overview","method":"get"},{"path":"/panel/api/traffic/clients","method":"get"},{"path":"/panel/api/traffic/client/{email}","method":"get"},{"path":"/panel/api/traffic/node/{id}","method":"get"},{"path":"/panel/api/traffic/landings","method":"get"},{"path":"/panel/api/traffic/account/{id}","method":"get"},{"path":"/panel/api/traffic/landingExport","method":"get"}]} showTitle />
     </>
   );
 }

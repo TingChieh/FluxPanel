@@ -20,6 +20,8 @@ const (
 	maxNodeMapValues = 1 << 20
 	// maxNodeAuditValues bounds a node's audit export (two days of daily and source-IP rows).
 	maxNodeAuditValues = 1 << 22
+	// maxNodeLandingValues bounds a node's landing export (a few hours of client x landing rows).
+	maxNodeLandingValues = 1 << 22
 )
 
 var errRemoteListTooLong = json_util.ErrListTooLong
