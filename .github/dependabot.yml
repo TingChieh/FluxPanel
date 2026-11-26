@@ -17,3 +17,9 @@ updates:
     directory: "/frontend"
     schedule:
       interval: "weekly"
+    groups:
+      # Storybook addons peer-pin storybook@^<own version>; bumped alone they fail npm ci (#28).
+      storybook:
+        patterns:
+          - "storybook"
+          - "@storybook/*"
