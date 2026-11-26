@@ -142,6 +142,7 @@ function makeClientsPage(
         upSpeed: 1024 * 50,
         downSpeed: 1024 * 500,
         deleted: false,
+        landings: [],
         nodes: [
           {
             nodeId: 1,
@@ -175,6 +176,7 @@ function makeClientsPage(
         upSpeed: 0,
         downSpeed: 0,
         deleted: false,
+        landings: [],
         nodes: [],
       },
     ],
@@ -197,6 +199,7 @@ function makeClientDetail(): TrafficClientDetailResponse {
       changePct: 20,
     },
     series: makeOverview().series,
+    landings: [],
     nodes: [
       {
         nodeId: 1,
@@ -441,6 +444,7 @@ describe('TrafficPage', () => {
                 upSpeed: 0,
                 downSpeed: 0,
                 deleted: false,
+                landings: [],
                 nodes: [
                   {
                     nodeId: 1,
@@ -484,6 +488,7 @@ describe('TrafficPage', () => {
                 upSpeed: 0,
                 downSpeed: 0,
                 deleted: false,
+                landings: [],
                 nodes: [],
               },
               {
@@ -496,6 +501,7 @@ describe('TrafficPage', () => {
                 upSpeed: 0,
                 downSpeed: 0,
                 deleted: false,
+                landings: [],
                 nodes: manyNodes,
               },
             ],
@@ -530,5 +536,82 @@ describe('TrafficPage', () => {
     expect(multiNodes.textContent).toContain('Edge-6');
     expect(multiNodes.textContent).not.toContain('Edge-7');
     expect(multiNodes.textContent).toContain('+2 more');
+  });
+
+  it("shows each user's traffic by landing on the row and in the client drawer", async () => {
+    const landings = [
+      {
+        tag: 'to-exit-a',
+        label: 'exit-a',
+        up: 1024 * 1024 * 50,
+        down: 1024 * 1024 * 400,
+        total: 1024 * 1024 * 450,
+        sharePct: 75,
+      },
+      {
+        tag: '',
+        label: '',
+        up: 1024 * 1024 * 10,
+        down: 1024 * 1024 * 140,
+        total: 1024 * 1024 * 150,
+        sharePct: 25,
+      },
+    ];
+    vi.spyOn(HttpUtil, 'get').mockImplementation(async (url: string) => {
+      if (url.startsWith('/panel/api/traffic/overview')) {
+        return new Msg(true, '', makeOverview());
+      }
+      if (url.startsWith('/panel/api/traffic/clients')) {
+        return new Msg(
+          true,
+          '',
+          makeClientsPage({
+            total: 1,
+            items: [
+              {
+                email: 'alice',
+                up: 1024 * 1024 * 60,
+                down: 1024 * 1024 * 540,
+                total: 1024 * 1024 * 600,
+                sharePct: 100,
+                online: true,
+                upSpeed: 0,
+                downSpeed: 0,
+                deleted: false,
+                nodes: [],
+                landings,
+              },
+            ],
+          }),
+        );
+      }
+      if (url.startsWith('/panel/api/traffic/client/')) {
+        return new Msg(true, '', { ...makeClientDetail(), landings });
+      }
+      return new Msg(true, '', {});
+    });
+
+    renderTrafficPage();
+
+    const row = await screen.findByTestId('traffic-client-landings-alice');
+    expect(row.textContent).toContain('By landing');
+    expect(row.textContent).toContain('exit-a');
+    expect(row.textContent).toContain('450.00 MB');
+    expect(row.textContent).toContain('75%');
+    expect(row.textContent).toContain('Unattributed');
+    expect(row.textContent).toContain('150.00 MB');
+    expect(row.querySelector('.traffic-client-nodes-label')?.getAttribute('title')).toBe(
+      'Includes connections blocked by routing rules (mainly BitTorrent and QUIC over UDP).',
+    );
+
+    fireEvent.click(screen.getByTestId('traffic-client-row-alice'));
+    const drawer = await screen.findByTestId('traffic-client-landing-breakdown');
+    expect(drawer.textContent).toContain('Usage by Landing');
+    expect(drawer.textContent).toContain('exit-a');
+    expect(drawer.textContent).toContain('Unattributed');
+    expect(drawer.textContent).toContain('25%');
+    expect(drawer.textContent).toContain(
+      'Includes connections blocked by routing rules (mainly BitTorrent and QUIC over UDP).',
+    );
   });
 });

@@ -148,6 +148,7 @@ func run(root, outDir string) error {
 				"TrafficOverviewResponse",
 				"TrafficClientsPageResponse",
 				"TrafficNodeBreakdownItem",
+				"TrafficClientLandingItem",
 				"TrafficClientDetailResponse",
 				"TrafficClientBreakdownItem",
 				"TrafficNodeDetailResponse",

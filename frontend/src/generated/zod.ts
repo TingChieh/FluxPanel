@@ -1343,6 +1343,7 @@ export const TrafficClientDetailResponseSchema = z.object({
   deleted: z.boolean(),
   downSpeed: z.number().int(),
   email: z.string(),
+  landings: z.array(z.lazy(() => TrafficClientLandingItemSchema)),
   nodes: z.array(z.lazy(() => TrafficNodeBreakdownItemSchema)),
   online: z.boolean(),
   series: z.array(z.lazy(() => TrafficSeriesPointSchema)),
@@ -1351,11 +1352,22 @@ export const TrafficClientDetailResponseSchema = z.object({
 });
 export type TrafficClientDetailResponse = z.infer<typeof TrafficClientDetailResponseSchema>;
 
+export const TrafficClientLandingItemSchema = z.object({
+  down: z.number().int(),
+  label: z.string(),
+  sharePct: z.number(),
+  tag: z.string(),
+  total: z.number().int(),
+  up: z.number().int(),
+});
+export type TrafficClientLandingItem = z.infer<typeof TrafficClientLandingItemSchema>;
+
 export const TrafficClientRankItemSchema = z.object({
   deleted: z.boolean(),
   down: z.number().int(),
   downSpeed: z.number().int(),
   email: z.string(),
+  landings: z.array(z.lazy(() => TrafficClientLandingItemSchema)),
   nodes: z.array(z.lazy(() => TrafficNodeBreakdownItemSchema)),
   online: z.boolean(),
   sharePct: z.number(),

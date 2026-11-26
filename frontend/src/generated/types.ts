@@ -1241,6 +1241,7 @@ export interface TrafficClientDetailResponse {
   deleted: boolean;
   downSpeed: number;
   email: string;
+  landings: TrafficClientLandingItem[];
   nodes: TrafficNodeBreakdownItem[];
   online: boolean;
   series: TrafficSeriesPoint[];
@@ -1248,11 +1249,21 @@ export interface TrafficClientDetailResponse {
   upSpeed: number;
 }
 
+export interface TrafficClientLandingItem {
+  down: number;
+  label: string;
+  sharePct: number;
+  tag: string;
+  total: number;
+  up: number;
+}
+
 export interface TrafficClientRankItem {
   deleted: boolean;
   down: number;
   downSpeed: number;
   email: string;
+  landings: TrafficClientLandingItem[];
   nodes: TrafficNodeBreakdownItem[];
   online: boolean;
   sharePct: number;

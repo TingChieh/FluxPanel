@@ -71,6 +71,7 @@ type TrafficClientRankItem struct {
 	DownSpeed int64                      `json:"downSpeed" example:"524288"`
 	Deleted   bool                       `json:"deleted" example:"false"`
 	Nodes     []TrafficNodeBreakdownItem `json:"nodes"`
+	Landings  []TrafficClientLandingItem `json:"landings"`
 }
 
 // TrafficNodeRankItem holds one node's period usage and live speed in the ranking list.
@@ -123,6 +124,17 @@ type TrafficNodeBreakdownItem struct {
 	Deleted  bool    `json:"deleted" example:"false"`
 }
 
+// TrafficClientLandingItem holds one landing exit's share of a client's traffic; an empty
+// Tag is traffic the routing could not attribute to one exit.
+type TrafficClientLandingItem struct {
+	Tag      string  `json:"tag" example:"to-exit-a"`
+	Label    string  `json:"label" example:"exit-a"`
+	Up       int64   `json:"up" example:"268435456"`
+	Down     int64   `json:"down" example:"1073741824"`
+	Total    int64   `json:"total" example:"1342177280"`
+	SharePct float64 `json:"sharePct" example:"75"`
+}
+
 // TrafficClientDetailResponse is returned by GET /panel/api/traffic/client/:email.
 type TrafficClientDetailResponse struct {
 	Email     string                     `json:"email" example:"alice@example.com"`
@@ -133,6 +145,7 @@ type TrafficClientDetailResponse struct {
 	Summary   TrafficSummaryMetrics      `json:"summary"`
 	Series    []TrafficSeriesPoint       `json:"series"`
 	Nodes     []TrafficNodeBreakdownItem `json:"nodes"`
+	Landings  []TrafficClientLandingItem `json:"landings"`
 }
 
 // TrafficClientBreakdownItem holds one client's (or unattributed) share inside a node's detail drawer.
@@ -695,75 +708,93 @@ func hourlyPlanNeedsDateFilter(plan trafficWindowPlan) bool {
 	return !startOK || !endOK
 }
 
-func addEmailNodeDelta(dst map[string]map[int]TrafficDelta, email string, nodeID int, up, down int64) {
-	byNode := dst[email]
-	if byNode == nil {
-		byNode = make(map[int]TrafficDelta)
-		dst[email] = byNode
-	}
-	cur := byNode[nodeID]
-	cur.Up += up
-	cur.Down += down
-	byNode[nodeID] = cur
+// trafficDim is the ledger's per-email breakdown key: the entry node and the landing exit.
+type trafficDim struct {
+	NodeId     int
+	LandingTag string
 }
 
-func queryTrafficByEmailAndNode(db *gorm.DB, plan trafficWindowPlan, pending map[TrafficLedgerKey]TrafficDelta, filter trafficFilter) (map[string]map[int]TrafficDelta, error) {
-	byEmailNode := make(map[string]map[int]TrafficDelta)
-	if len(plan.dailyDates) > 0 {
-		var rows []struct {
-			Email  string
-			NodeId int
-			Up     int64
-			Down   int64
+func addEmailDimDelta[K comparable](dst map[string]map[K]TrafficDelta, email string, key K, up, down int64) {
+	byKey := dst[email]
+	if byKey == nil {
+		byKey = make(map[K]TrafficDelta)
+		dst[email] = byKey
+	}
+	cur := byKey[key]
+	cur.Up += up
+	cur.Down += down
+	byKey[key] = cur
+}
+
+// projectByEmail folds an email x (node, landing) breakdown onto one of its two keys.
+func projectByEmail[K comparable](src map[string]map[trafficDim]TrafficDelta, key func(trafficDim) K) map[string]map[K]TrafficDelta {
+	out := make(map[string]map[K]TrafficDelta, len(src))
+	for email, byDim := range src {
+		for dim, d := range byDim {
+			addEmailDimDelta(out, email, key(dim), d.Up, d.Down)
 		}
+	}
+	return out
+}
+
+func nodeOfDim(d trafficDim) int       { return d.NodeId }
+func landingOfDim(d trafficDim) string { return d.LandingTag }
+
+func queryTrafficByEmailAndNode(db *gorm.DB, plan trafficWindowPlan, pending map[TrafficLedgerKey]TrafficDelta, filter trafficFilter) (map[string]map[int]TrafficDelta, error) {
+	byDim, err := queryTrafficByEmailAndDim(db, plan, pending, filter)
+	if err != nil {
+		return nil, err
+	}
+	return projectByEmail(byDim, nodeOfDim), nil
+}
+
+// queryTrafficByEmailAndDim sums the window per email, entry node and landing in one pass,
+// so callers needing both breakdowns pay for a single query per table.
+func queryTrafficByEmailAndDim(db *gorm.DB, plan trafficWindowPlan, pending map[TrafficLedgerKey]TrafficDelta, filter trafficFilter) (map[string]map[trafficDim]TrafficDelta, error) {
+	byEmail := make(map[string]map[trafficDim]TrafficDelta)
+	const sums = "email, node_id, landing_tag, COALESCE(SUM(up), 0) AS up, COALESCE(SUM(down), 0) AS down"
+	const group = "email, node_id, landing_tag"
+	type dimRow struct {
+		HourBucket int64
+		Email      string
+		NodeId     int
+		LandingTag string
+		Up, Down   int64
+	}
+	add := func(r dimRow) {
+		addEmailDimDelta(byEmail, r.Email, trafficDim{r.NodeId, r.LandingTag}, r.Up, r.Down)
+	}
+	if len(plan.dailyDates) > 0 {
+		var rows []dimRow
 		q := applyTrafficFilter(db.Model(&model.TrafficDaily{}).Where("date IN ?", plan.dailyDates), filter)
-		if err := q.Select("email, node_id, COALESCE(SUM(up), 0) AS up, COALESCE(SUM(down), 0) AS down").Group("email, node_id").Scan(&rows).Error; err != nil {
+		if err := q.Select(sums).Group(group).Scan(&rows).Error; err != nil {
 			return nil, err
 		}
 		for _, r := range rows {
-			addEmailNodeDelta(byEmailNode, r.Email, r.NodeId, r.Up, r.Down)
+			add(r)
 		}
 	}
 	if plan.hourlyEnd > plan.hourlyStart {
+		hourly := applyTrafficFilter(
+			db.Model(&model.TrafficHourly{}).Where("hour_bucket >= ? AND hour_bucket < ?", plan.hourlyStart, plan.hourlyEnd),
+			filter,
+		)
+		var rows []dimRow
 		if !hourlyPlanNeedsDateFilter(plan) {
-			var rows []struct {
-				Email  string
-				NodeId int
-				Up     int64
-				Down   int64
-			}
-			q := applyTrafficFilter(
-				db.Model(&model.TrafficHourly{}).Where("hour_bucket >= ? AND hour_bucket < ?", plan.hourlyStart, plan.hourlyEnd),
-				filter,
-			)
-			if err := q.Select("email, node_id, COALESCE(SUM(up), 0) AS up, COALESCE(SUM(down), 0) AS down").Group("email, node_id").Scan(&rows).Error; err != nil {
+			if err := hourly.Select(sums).Group(group).Scan(&rows).Error; err != nil {
 				return nil, err
 			}
-			for _, r := range rows {
-				addEmailNodeDelta(byEmailNode, r.Email, r.NodeId, r.Up, r.Down)
-			}
-		} else {
-			var rows []struct {
-				HourBucket int64
-				Email      string
-				NodeId     int
-				Up         int64
-				Down       int64
-			}
-			q := applyTrafficFilter(
-				db.Model(&model.TrafficHourly{}).Where("hour_bucket >= ? AND hour_bucket < ?", plan.hourlyStart, plan.hourlyEnd),
-				filter,
-			)
-			if err := q.Select("hour_bucket, email, node_id, COALESCE(SUM(up), 0) AS up, COALESCE(SUM(down), 0) AS down").Group("hour_bucket, email, node_id").Scan(&rows).Error; err != nil {
-				return nil, err
-			}
-			for _, r := range rows {
+		} else if err := hourly.Select("hour_bucket, " + sums).Group("hour_bucket, " + group).Scan(&rows).Error; err != nil {
+			return nil, err
+		}
+		for _, r := range rows {
+			if hourlyPlanNeedsDateFilter(plan) {
 				ds := time.Unix(r.HourBucket, 0).In(plan.loc).Format("2006-01-02")
 				if _, ok := plan.hourlyDateSet[ds]; !ok {
 					continue
 				}
-				addEmailNodeDelta(byEmailNode, r.Email, r.NodeId, r.Up, r.Down)
 			}
+			add(r)
 		}
 		for k, d := range pending {
 			if !matchesPendingFilter(k, filter) {
@@ -772,10 +803,10 @@ func queryTrafficByEmailAndNode(db *gorm.DB, plan trafficWindowPlan, pending map
 			if _, ok := pendingBucketKey(k, plan); !ok {
 				continue
 			}
-			addEmailNodeDelta(byEmailNode, k.Email, k.NodeId, d.Up, d.Down)
+			addEmailDimDelta(byEmail, k.Email, trafficDim{k.NodeId, k.LandingTag}, d.Up, d.Down)
 		}
 	}
-	return byEmailNode, nil
+	return byEmail, nil
 }
 
 func resolveTrafficNodeMeta(nodeID int, nodeMap map[int]model.Node, localStatus string) (name, status string, deleted bool) {
@@ -817,6 +848,31 @@ func buildClientNodeBreakdown(nodeTotals map[int]TrafficDelta, clientTotal int64
 		return cmp.Compare(a.NodeId, b.NodeId)
 	})
 	return nodes
+}
+
+func buildClientLandingBreakdown(landingTotals map[string]TrafficDelta, clientTotal int64) []TrafficClientLandingItem {
+	landings := make([]TrafficClientLandingItem, 0, len(landingTotals))
+	for tag, d := range landingTotals {
+		tot := d.Up + d.Down
+		if tot <= 0 {
+			continue
+		}
+		landings = append(landings, TrafficClientLandingItem{
+			Tag:      tag,
+			Label:    landingLabel(tag),
+			Up:       d.Up,
+			Down:     d.Down,
+			Total:    tot,
+			SharePct: calcSharePct(tot, clientTotal),
+		})
+	}
+	slices.SortFunc(landings, func(a, b TrafficClientLandingItem) int {
+		if c := cmp.Compare(b.Total, a.Total); c != 0 {
+			return c
+		}
+		return cmp.Compare(a.Tag, b.Tag)
+	})
+	return landings
 }
 
 func buildSeriesPoints(specs []trafficBucketSpec, byKey map[string]TrafficDelta) []TrafficSeriesPoint {
@@ -1107,11 +1163,12 @@ func (s *TrafficAnalyticsService) GetClientsPage(period, anchor, search, sortBy 
 	live := GetLiveSpeedSnapshot(now)
 
 	var (
-		periodUp    int64
-		periodDown  int64
-		totalCount  int
-		pageItems   []TrafficClientRankItem
-		byEmailNode map[string]map[int]TrafficDelta
+		periodUp       int64
+		periodDown     int64
+		totalCount     int
+		pageItems      []TrafficClientRankItem
+		byEmailNode    map[string]map[int]TrafficDelta
+		byEmailLanding map[string]map[string]TrafficDelta
 	)
 	if err := WithTrafficLedgerReadLock(func() error {
 		pending := SnapshotPendingTraffic()
@@ -1199,13 +1256,13 @@ func (s *TrafficAnalyticsService) GetClientsPage(period, anchor, search, sortBy 
 			}
 		}
 		if len(pageEmails) > 0 {
-			byEmailNode, innerErr = queryTrafficByEmailAndNode(db, curPlan, pending, trafficFilter{
-				emails:   pageEmails,
-				emailSet: pageEmailSet,
-			})
-			if innerErr != nil {
-				return innerErr
+			pageFilter := trafficFilter{emails: pageEmails, emailSet: pageEmailSet}
+			byDim, dimErr := queryTrafficByEmailAndDim(db, curPlan, pending, pageFilter)
+			if dimErr != nil {
+				return dimErr
 			}
+			byEmailNode = projectByEmail(byDim, nodeOfDim)
+			byEmailLanding = projectByEmail(byDim, landingOfDim)
 		}
 		return nil
 	}); err != nil {
@@ -1220,6 +1277,7 @@ func (s *TrafficAnalyticsService) GetClientsPage(period, anchor, search, sortBy 
 			nodeMap,
 			localStatus,
 		)
+		pageItems[i].Landings = buildClientLandingBreakdown(byEmailLanding[pageItems[i].Email], pageItems[i].Total)
 	}
 
 	return &TrafficClientsPageResponse{
@@ -1254,6 +1312,7 @@ func (s *TrafficAnalyticsService) GetClientDetail(email, period, anchor string) 
 		prevUp     int64
 		prevDown   int64
 		nodeTotals map[int]TrafficDelta
+		byLanding  map[string]map[string]TrafficDelta
 	)
 	if err := WithTrafficLedgerReadLock(func() error {
 		pending := SnapshotPendingTraffic()
@@ -1264,8 +1323,10 @@ func (s *TrafficAnalyticsService) GetClientDetail(email, period, anchor string) 
 		if prevUp, prevDown, innerErr = queryTrafficScalarTotal(db, prevPlan, pending, filter); innerErr != nil {
 			return innerErr
 		}
-		nodeTotals, innerErr = queryTrafficByNode(db, curPlan, pending, filter)
-		return innerErr
+		byDim, dimErr := queryTrafficByEmailAndDim(db, curPlan, pending, filter)
+		nodeTotals = projectByEmail(byDim, nodeOfDim)[email]
+		byLanding = projectByEmail(byDim, landingOfDim)
+		return dimErr
 	}); err != nil {
 		return nil, err
 	}
@@ -1304,8 +1365,9 @@ func (s *TrafficAnalyticsService) GetClientDetail(email, period, anchor string) 
 			PrevTotal: prevTotal,
 			ChangePct: calcChangePct(total, prevTotal),
 		},
-		Series: buildSeriesPoints(rng.buckets, seriesMap),
-		Nodes:  nodes,
+		Series:   buildSeriesPoints(rng.buckets, seriesMap),
+		Nodes:    nodes,
+		Landings: buildClientLandingBreakdown(byLanding[email], total),
 	}, nil
 }
 

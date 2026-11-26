@@ -6,6 +6,7 @@ import {
   TrafficAccountLandingItemSchema,
   TrafficClientBreakdownItemSchema,
   TrafficClientDetailResponseSchema,
+  TrafficClientLandingItemSchema,
   TrafficClientRankItemSchema,
   TrafficClientsPageResponseSchema,
   TrafficLandingBreakdownItemSchema,
@@ -29,6 +30,7 @@ export {
   TrafficAccountLandingItemSchema,
   TrafficClientBreakdownItemSchema,
   TrafficClientDetailResponseSchema,
+  TrafficClientLandingItemSchema,
   TrafficClientRankItemSchema,
   TrafficClientsPageResponseSchema,
   TrafficLandingBreakdownItemSchema,
@@ -59,6 +61,7 @@ export type TrafficNodeRankItem = z.infer<typeof TrafficNodeRankItemSchema>;
 export type TrafficOverviewResponse = z.infer<typeof TrafficOverviewResponseSchema>;
 export type TrafficClientsPageResponse = z.infer<typeof TrafficClientsPageResponseSchema>;
 export type TrafficNodeBreakdownItem = z.infer<typeof TrafficNodeBreakdownItemSchema>;
+export type TrafficClientLandingItem = z.infer<typeof TrafficClientLandingItemSchema>;
 export type TrafficClientDetailResponse = z.infer<typeof TrafficClientDetailResponseSchema>;
 export type TrafficClientBreakdownItem = z.infer<typeof TrafficClientBreakdownItemSchema>;
 export type TrafficNodeDetailResponse = z.infer<typeof TrafficNodeDetailResponseSchema>;

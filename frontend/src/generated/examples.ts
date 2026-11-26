@@ -1615,6 +1615,16 @@ export const EXAMPLES: Record<string, unknown> = {
     "deleted": false,
     "downSpeed": 524288,
     "email": "alice@example.com",
+    "landings": [
+      {
+        "down": 1073741824,
+        "label": "exit-a",
+        "sharePct": 75,
+        "tag": "to-exit-a",
+        "total": 1342177280,
+        "up": 268435456
+      }
+    ],
     "nodes": [
       {
         "deleted": false,
@@ -1647,11 +1657,29 @@ export const EXAMPLES: Record<string, unknown> = {
     },
     "upSpeed": 65536
   },
+  "TrafficClientLandingItem": {
+    "down": 1073741824,
+    "label": "exit-a",
+    "sharePct": 75,
+    "tag": "to-exit-a",
+    "total": 1342177280,
+    "up": 268435456
+  },
   "TrafficClientRankItem": {
     "deleted": false,
     "down": 1073741824,
     "downSpeed": 524288,
     "email": "alice@example.com",
+    "landings": [
+      {
+        "down": 1073741824,
+        "label": "exit-a",
+        "sharePct": 75,
+        "tag": "to-exit-a",
+        "total": 1342177280,
+        "up": 268435456
+      }
+    ],
     "nodes": [
       {
         "deleted": false,
@@ -1677,6 +1705,16 @@ export const EXAMPLES: Record<string, unknown> = {
         "down": 1073741824,
         "downSpeed": 524288,
         "email": "alice@example.com",
+        "landings": [
+          {
+            "down": 1073741824,
+            "label": "exit-a",
+            "sharePct": 75,
+            "tag": "to-exit-a",
+            "total": 1342177280,
+            "up": 268435456
+          }
+        ],
         "nodes": [
           {
             "deleted": false,
