@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import type { ClientRecord, InboundOption } from '@/hooks/useClients';
-import { withHostEndpoints } from '@/lib/hosts/host-link';
+import { hostLinksClosed, withHostEndpoints } from '@/lib/hosts/host-link';
 import { formatTunnelConfigMeta } from '@/lib/inbounds/label';
 import { genWireguardPeerConfigs } from '@/lib/xray/inbound-link';
 import { tunnelConfigEndpoints } from '@/pages/clients/tunnelEndpoints';
@@ -108,5 +108,58 @@ describe('clients page tunnel configs follow Hosts', () => {
     for (const ep of eps) {
       expect(ep?.dest).toMatch(/^198\.51\.100\.[12]$/);
     }
+  });
+});
+
+// The backend's resolveInboundHosts: hidden Hosts never render, and when hidden or
+// excluded Hosts leave none visible the inbound's own address must not fill in.
+describe('panel tunnel configs mirror hidden and excluded Hosts', () => {
+  const client = {
+    email: 'alice',
+    privateKey: 'clientPrivKey==',
+    allowedIPs: '10.0.0.2/32',
+  } as unknown as ClientRecord;
+  const inbound = { id: 9, remark: 'wg', protocol: 'wireguard', port: 51820 } as InboundOption;
+  const host = (over: Partial<HostRecord>): HostRecord => ({
+    groupId: over.remark ?? 'h',
+    inboundIds: [9],
+    hosts: ['edge.example.com:443'],
+    ...over,
+  });
+  const endpoints = (hosts: HostRecord[]) =>
+    endpointLines(
+      tunnelConfigEndpoints(inbound, hosts, PANEL, '').map((ep) =>
+        buildWireguardClientConfig(client, inbound, PANEL, '', '', ep),
+      ),
+    );
+
+  it('renders no config when every Host is hidden', () => {
+    expect(endpoints([host({ remark: 'H', isHidden: true })])).toEqual([]);
+  });
+
+  it('renders no config when every enabled Host is excluded from raw', () => {
+    expect(endpoints([host({ remark: 'X', excludeFromSubTypes: ['raw'] })])).toEqual([]);
+  });
+
+  it('leaves a hidden Host out next to a visible one', () => {
+    const hosts = [
+      host({ remark: 'H', hosts: ['secret.example.com:443'], isHidden: true }),
+      host({ remark: 'V', hosts: ['edge.example.com:443'] }),
+    ];
+    expect(endpoints(hosts)).toEqual(['edge.example.com:443']);
+  });
+
+  it('keeps the inbound address when its only Host is disabled', () => {
+    expect(endpoints([host({ remark: 'D', isDisabled: true })])).toEqual([`${PANEL}:51820`]);
+  });
+
+  it('closes inbounds-page WireGuard links when every Host is hidden', () => {
+    const wg = InboundSchema.parse({
+      port: 51820,
+      protocol: 'wireguard',
+      settings: { secretKey: 'iJ2cBkrSGqRwIfYIDIxk7hr5RXfdR93MfJUL7yqkkH8=', peers: [] },
+    });
+    expect(hostLinksClosed(wg, 9, [host({ remark: 'H', isHidden: true })])).toBe(true);
+    expect(hostLinksClosed(wg, 9, [host({ remark: 'V' })])).toBe(false);
   });
 });
