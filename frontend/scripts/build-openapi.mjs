@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { writeFileSync } from 'node:fs';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
@@ -16,7 +16,9 @@ const websocketEvents = buildWebSocketEvents(EXAMPLES);
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const outPath = join(__dirname, '..', 'public', 'openapi.json');
 
-const PANEL_VERSION = process.env.X_UI_VERSION || '1.0.0';
+const PANEL_VERSION =
+  process.env.X_UI_VERSION ||
+  readFileSync(join(__dirname, '..', '..', 'internal', 'config', 'version'), 'utf8').trim();
 
 const SECURITY_SCHEMES = {
   bearerAuth: {
