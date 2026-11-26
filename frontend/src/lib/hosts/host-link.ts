@@ -109,8 +109,26 @@ export interface HostEndpoint {
   allowInsecure?: boolean;
 }
 
-// hostEndpointsFor mirrors the backend hostEndpoints + hostToExternalProxyMap:
-// enabled Hosts of that sub type only; a blank address or port inherits the inbound's.
+function hostVisibleInFormat(record: HostRecord, subType: 'raw' | 'clash'): boolean {
+  return !record.isDisabled && !record.isHidden && !record.excludeFromSubTypes?.includes(subType);
+}
+
+// hostFallbackSuppressed mirrors the backend resolveInboundHosts: when hidden or excluded Hosts
+// leave none visible, the inbound renders nothing instead of its own (hidden) address.
+export function hostFallbackSuppressed(
+  records: HostRecord[],
+  inboundId: number,
+  subType: 'raw' | 'clash' = 'raw',
+): boolean {
+  const own = records.filter((r) => r.inboundIds.includes(inboundId));
+  return (
+    !own.some((r) => hostVisibleInFormat(r, subType)) &&
+    own.some((r) => r.isHidden || (!r.isDisabled && r.excludeFromSubTypes?.includes(subType)))
+  );
+}
+
+// hostEndpointsFor mirrors the backend hostEndpointsForFormat + hostToExternalProxyMap:
+// visible Hosts of that sub type only; a blank address or port inherits the inbound's.
 export function hostEndpointsFor(
   records: HostRecord[],
   inboundId: number,
@@ -120,11 +138,7 @@ export function hostEndpointsFor(
 ): HostEndpoint[] {
   const endpoints: HostEndpoint[] = [];
   for (const record of records) {
-    if (
-      record.isDisabled ||
-      !record.inboundIds.includes(inboundId) ||
-      record.excludeFromSubTypes?.includes(subType)
-    ) {
+    if (!record.inboundIds.includes(inboundId) || !hostVisibleInFormat(record, subType)) {
       continue;
     }
     const snis = (record.snis ?? []).filter((s) => s.trim() !== '');
@@ -167,6 +181,14 @@ export function hostEndpointsFor(
 // Panel-built links of these protocols read Hosts; the rest still show the
 // inbound's own address on the inbounds page.
 const HOST_LINK_PROTOCOLS: ReadonlySet<string> = new Set(['wireguard']);
+
+export function hostLinksClosed(
+  inbound: Inbound,
+  inboundId: number,
+  records: HostRecord[],
+): boolean {
+  return HOST_LINK_PROTOCOLS.has(inbound.protocol) && hostFallbackSuppressed(records, inboundId);
+}
 
 export function withHostEndpoints(
   inbound: Inbound,
