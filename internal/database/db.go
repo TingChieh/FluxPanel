@@ -107,6 +107,14 @@ func migrateInboundExcludeFromSubColumn() error {
 	return migrator.AddColumn(&model.Inbound{}, "ExcludeFromSub")
 }
 
+func migrateInboundPreserveClientTrafficColumn(tx *gorm.DB) error {
+	migrator := tx.Migrator()
+	if !migrator.HasTable(&model.Inbound{}) || migrator.HasColumn(&model.Inbound{}, "preserve_client_traffic") {
+		return nil
+	}
+	return migrator.AddColumn(&model.Inbound{}, "PreserveClientTraffic")
+}
+
 func migrateHostMihomoDialerProxyColumn() error {
 	migrator := db.Migrator()
 	if !migrator.HasTable(&model.Host{}) || migrator.HasColumn(&model.Host{}, "mihomo_dialer_proxy") {
@@ -258,6 +266,9 @@ func initModels() error {
 		return err
 	}
 	if err := migrateInboundExcludeFromSubColumn(); err != nil {
+		return err
+	}
+	if err := migrateInboundPreserveClientTrafficColumn(db); err != nil {
 		return err
 	}
 	if err := migrateHostMihomoDialerProxyColumn(); err != nil {

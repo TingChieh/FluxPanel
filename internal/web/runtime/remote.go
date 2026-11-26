@@ -92,6 +92,8 @@ type Remote struct {
 	// seen, config pushes to this node are zstd-compressed. Old nodes never set
 	// it, so they keep receiving plain bodies (mixed-version safe).
 	supportsZstd bool
+	// nodeCaps is nil until the first response, even if that response advertises no capabilities.
+	nodeCaps []string
 
 	// Per-node client honoring the TLS verify mode, built once and reused; a
 	// node config change drops the cached Remote so the next one rebuilds it.
@@ -135,6 +137,7 @@ func (r *Remote) recordCaps(h http.Header) {
 	caps := strings.Split(h.Get(wirecodec.CapsHeader), ",")
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	r.nodeCaps = caps
 	if slices.Contains(caps, wirecodec.CapZstd) {
 		r.supportsZstd = true
 	}
@@ -397,6 +400,48 @@ func (r *Remote) ListInboundOptions(ctx context.Context) ([]RemoteInboundOption,
 	return list, nil
 }
 
+func (r *Remote) nodeSupports(ctx context.Context, capability string) (bool, error) {
+	r.mu.RLock()
+	caps := r.nodeCaps
+	r.mu.RUnlock()
+	if caps == nil {
+		if err := r.refreshRemoteIDs(ctx); err != nil {
+			return false, err
+		}
+		r.mu.RLock()
+		caps = r.nodeCaps
+		r.mu.RUnlock()
+	}
+	return slices.Contains(caps, capability), nil
+}
+
+func (r *Remote) checkInboundCapabilities(ctx context.Context, ib *model.Inbound) error {
+	if !ib.PreservesClientTraffic() || !ib.HasTrafficResetSchedule() {
+		return nil
+	}
+	return r.requirePreserveClientTraffic(ctx)
+}
+
+// CheckPreserveClientTraffic probes the current node build before the master
+// commits an opt-in. An upgrade or rollback can make previously learned caps stale.
+func (r *Remote) CheckPreserveClientTraffic(ctx context.Context) error {
+	if _, err := r.do(ctx, http.MethodGet, "panel/api/server/status", nil); err != nil {
+		return fmt.Errorf("cannot verify support for keeping client usage on node %s: %w", r.node.Name, err)
+	}
+	return r.requirePreserveClientTraffic(ctx)
+}
+
+func (r *Remote) requirePreserveClientTraffic(ctx context.Context) error {
+	supported, err := r.nodeSupports(ctx, wirecodec.CapPreserveClientTraffic)
+	if err != nil {
+		return err
+	}
+	if !supported {
+		return fmt.Errorf("node %s does not support inbound-only scheduled traffic resets; upgrade its panel before enabling this option", r.node.Name)
+	}
+	return nil
+}
+
 func (r *Remote) refreshRemoteIDs(ctx context.Context) error {
 	env, err := r.do(ctx, http.MethodGet, "panel/api/inbounds/list", nil)
 	if err != nil {
@@ -435,6 +480,9 @@ func (r *Remote) refreshRemoteIDs(ctx context.Context) error {
 }
 
 func (r *Remote) AddInbound(ctx context.Context, ib *model.Inbound) error {
+	if err := r.checkInboundCapabilities(ctx, ib); err != nil {
+		return err
+	}
 	payload := wireInbound(ib, r.node.Id)
 	env, err := r.do(ctx, http.MethodPost, "panel/api/inbounds/add", payload)
 	if err != nil {
@@ -470,6 +518,9 @@ func (r *Remote) UpdateInbound(ctx context.Context, oldIb, newIb *model.Inbound)
 	id, err := r.resolveRemoteID(ctx, oldIb.Tag)
 	if err != nil {
 		return r.AddInbound(ctx, newIb)
+	}
+	if err := r.checkInboundCapabilities(ctx, newIb); err != nil {
+		return err
 	}
 	payload := wireInbound(newIb, r.node.Id)
 	if _, err := r.do(ctx, http.MethodPost, "panel/api/inbounds/update/"+strconv.Itoa(id), payload); err != nil {
@@ -904,6 +955,7 @@ func wireInbound(ib *model.Inbound, remoteNodeID int) url.Values {
 	if ib.TrafficResetDay > 0 {
 		v.Set("trafficResetDay", strconv.Itoa(ib.TrafficResetDay))
 	}
+	v.Set("preserveClientTraffic", strconv.FormatBool(ib.PreservesClientTraffic()))
 	return v
 }
 
