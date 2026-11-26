@@ -23,3 +23,8 @@ updates:
         patterns:
           - "storybook"
           - "@storybook/*"
+      # @vitest/browser-playwright pins vitest to its exact version (#37).
+      vitest:
+        patterns:
+          - "vitest"
+          - "@vitest/*"
