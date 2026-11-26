@@ -3,9 +3,11 @@ package xray
 import (
 	"cmp"
 	"encoding/json"
-	"regexp"
 	"slices"
-	"strings"
+
+	"github.com/xtls/xray-core/app/router"
+	"github.com/xtls/xray-core/features/routing"
+	"github.com/xtls/xray-core/infra/conf"
 )
 
 // LandingResolver attributes a client's traffic on one inbound to the outbound or
@@ -17,9 +19,9 @@ type LandingResolver struct {
 
 type landingRule struct {
 	inboundTags []string
-	users       []string
-	userRegexps []*regexp.Regexp
-	target      string
+	// users is nil when the rule has no user list; a list Xray cannot use still matches nobody.
+	users  *router.UserMatcher
+	target string
 	// destDependent rules route by destination, so they divert only part of the traffic.
 	destDependent bool
 	blackhole     bool
@@ -57,13 +59,8 @@ func NewLandingResolver(cfg *Config) *LandingResolver {
 			inboundTags: stringList(raw["inboundTag"]),
 			target:      cmp.Or(rawString(raw["outboundTag"]), rawString(raw["balancerTag"])),
 		}
-		for _, entry := range stringList(raw["user"]) {
-			pattern, isRegexp := strings.CutPrefix(entry, userRulePrefix)
-			if !isRegexp {
-				rule.users = append(rule.users, entry)
-			} else if re, err := regexp.Compile(pattern); err == nil {
-				rule.userRegexps = append(rule.userRegexps, re)
-			}
+		if users := stringList(raw["user"]); len(users) > 0 {
+			rule.users = router.NewUserMatcher(users)
 		}
 		for key := range raw {
 			if !slices.Contains(landingRuleSelectors, key) {
@@ -99,33 +96,24 @@ func (rule landingRule) matches(inboundTag, coreName string) bool {
 	if len(rule.inboundTags) > 0 && !slices.Contains(rule.inboundTags, inboundTag) {
 		return false
 	}
-	if len(rule.users) == 0 && len(rule.userRegexps) == 0 {
-		return true
-	}
-	if slices.Contains(rule.users, coreName) {
-		return true
-	}
-	for _, re := range rule.userRegexps {
-		if re.MatchString(coreName) {
-			return true
-		}
-	}
-	return false
+	return rule.users == nil || rule.users.Apply(userRoutingContext{user: coreName})
 }
 
-// stringList decodes a rule field the core accepts as a string or a list of strings.
+// userRoutingContext feeds the core's own user matcher, which reads nothing but the user.
+type userRoutingContext struct {
+	routing.Context
+	user string
+}
+
+func (c userRoutingContext) GetUser() string { return c.user }
+
+// stringList decodes a rule field with the core's own list type: a string splits on ",".
 func stringList(raw json.RawMessage) []string {
-	if len(raw) == 0 {
+	var list conf.StringList
+	if len(raw) == 0 || json.Unmarshal(raw, &list) != nil {
 		return nil
 	}
-	var list []string
-	if err := json.Unmarshal(raw, &list); err == nil {
-		return list
-	}
-	if s := rawString(raw); s != "" {
-		return []string{s}
-	}
-	return nil
+	return list
 }
 
 func rawString(raw json.RawMessage) string {

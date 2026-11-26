@@ -21,6 +21,10 @@ const landingTestConfig = `{
 		{"type": "field", "inboundTag": ["in-shared"], "user": ["regexp:^pinned(?:/.*)?$"], "outboundTag": "to-exit-b"},
 		{"type": "field", "inboundTag": ["in-a", "in-shared"], "outboundTag": "to-exit-a"},
 		{"type": "field", "inboundTag": ["in-b"], "outboundTag": "to-exit-b"},
+		{"type": "field", "inboundTag": ["in-c"], "user": ["regexp:["], "outboundTag": "to-exit-a"},
+		{"type": "field", "inboundTag": ["in-d"], "user": ["regexp:"], "outboundTag": "to-exit-a"},
+		{"type": "field", "inboundTag": ["in-e"], "user": "", "outboundTag": "to-exit-a"},
+		{"type": "field", "inboundTag": ["in-c", "in-d", "in-e"], "outboundTag": "to-exit-b"},
 		{"type": "field", "inboundTag": ["in-relay"], "port": "10000-10002", "outboundTag": "direct"},
 		{"type": "field", "inboundTag": ["in-relay"], "outboundTag": "blocked"},
 		{"type": "field", "inboundTag": ["in-balanced"], "balancerTag": "exits"}
@@ -41,6 +45,10 @@ func TestLandingResolver(t *testing.T) {
 		{"user rule wins over the later inbound rule", "in-shared", "pinned", "to-exit-b"},
 		{"other users fall through to the inbound rule", "in-shared", "alice", "to-exit-a"},
 		{"user rule does not leak to other inbounds", "in-a", "pinned", "to-exit-a"},
+		// Xray drops a user entry it cannot compile and reads a bare "regexp:" as a literal name.
+		{"user rule whose regexps all fail to compile matches nobody", "in-c", "alice", "to-exit-b"},
+		{"bare regexp prefix is a literal user name", "in-d", "alice", "to-exit-b"},
+		{"empty user string is a list of one unusable entry", "in-e", "alice", "to-exit-b"},
 		{"destination-split relay is not attributable", "in-relay", "alice", ""},
 		{"balancer counts as its own landing", "in-balanced", "alice", "exits"},
 		{"no matching rule uses the first outbound", "in-unrouted", "alice", "to-exit-a"},
