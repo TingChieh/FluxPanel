@@ -23,13 +23,21 @@ func TestUserRulePatternKeepsTheRegexpMatchSetOfTheEmail(t *testing.T) {
 		`443`, `inbound`, `-`, `/`, `.`, `^$`, `^a`, `^alice$`, `alice$`, `e$|443`, `a$b`,
 		`(a$)*x`, `^(carol|dave)$`, `(?i)^ALICE$`, `\b443\b`, `ice\b`, `ice\B`, `(?m)ice$`,
 		`(ice|$)$`, `(ab)+$`, `[a-z]{3,}$`, `[^/]+$`, `.*-443`, `-443$`, `^alice(/.*)?$`, `$`, `(?i)^vip-.*$`, `(?s).$`,
-		`e$b`, `e$\B`, `ic(?:e$)*\b`, `ic(?:e$)?\b`, `c(?:e$)+`,
+		`e$b`, `e$\B`, `ic(?:e$)*\b`, `ic(?:e$)?\b`, `c(?:e$)+`, `^\w{1,1000}$`, `^\w{1,4}$`, `c(?:e$){1,2}`,
+		`e$(?:\B){1,2}`, `e$(?:x){0,2}`,
 	}
-	emails := []string{"alice", "bob443", "carol", "ab", "x-443", "ALICE", "ice", "VIP-x", "team/inbound-1", "ice\nbob"}
+	emails := []string{
+		"alice", "bob443", "carol", "ab", "x-443", "ALICE", "ice", "VIP-x", "team/inbound-1", "ice\nbob",
+		strings.Repeat("a", 1000), strings.Repeat("a", 1001),
+	}
 	tags := []string{"inbound-443", "in-1", "x"}
 	for _, pattern := range patterns {
 		original := regexp.MustCompile(pattern)
-		matcher := router.NewUserMatcher([]string{UserRulePattern(userRulePrefix + pattern)})
+		rewritten, err := UserRulePattern(userRulePrefix + pattern)
+		if err != nil {
+			t.Fatalf("regexp:%.40s: %v", pattern, err)
+		}
+		matcher := router.NewUserMatcher([]string{rewritten})
 		for _, email := range emails {
 			want := original.MatchString(email)
 			for _, tag := range tags {
@@ -48,9 +56,9 @@ func TestUserRulePatternKeepsTheRegexpMatchSetOfTheEmail(t *testing.T) {
 	}
 }
 
-// The core silently drops a user entry it cannot compile, so a rewrite past Go's regexp limits
-// must hand the core the entry as written rather than a pattern that matches nobody.
-func TestUserRulePatternKeepsAnEntryWhoseRewriteCannotCompile(t *testing.T) {
+// An entry whose exact rewrite exceeds Go's regexp limits must be refused by name: as written
+// the core would test it against "email/tag", and dropped it would silently match nobody.
+func TestUserRulePatternRefusesAnEntryItCannotRewriteExactly(t *testing.T) {
 	for _, pattern := range []string{
 		`(?:e$|a){2,1000}`,
 		strings.Repeat("(", 998) + "a" + strings.Repeat(")", 998),
@@ -59,8 +67,9 @@ func TestUserRulePatternKeepsAnEntryWhoseRewriteCannotCompile(t *testing.T) {
 		if _, err := regexp.Compile(pattern); err != nil {
 			t.Fatalf("test pattern must compile as written: %v", err)
 		}
-		if got := UserRulePattern(entry); got != entry {
-			t.Errorf("UserRulePattern(%.40q) = %.60q, want the entry as written", entry, got)
+		got, err := UserRulePattern(entry)
+		if err == nil || !strings.Contains(err.Error(), entry) {
+			t.Errorf("UserRulePattern(%.40q) = %.60q, %v; want an error naming the entry", entry, got, err)
 		}
 	}
 }

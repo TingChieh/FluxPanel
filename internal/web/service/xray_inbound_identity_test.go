@@ -3,6 +3,8 @@ package service
 import (
 	"encoding/json"
 	"slices"
+	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/xtls/xray-core/app/router"
@@ -144,5 +146,24 @@ func TestGetXrayConfig_UserRoutingRulesMatchInboundNames(t *testing.T) {
 		if got != tc.match {
 			t.Errorf("rule %q on %q matched = %v, want %v", userRules[tc.rule], tc.user, got, tc.match)
 		}
+	}
+}
+
+// A user rule that cannot be rewritten exactly must stop the config and the template save,
+// naming the entry: as written it would hit "email/tag" suffixes, dropped it would match nobody.
+func TestUserRuleThatCannotBeRewrittenRefusesTheConfig(t *testing.T) {
+	setupSettingTestDB(t)
+	const entry = `regexp:(?:e$|a){2,1000}`
+	template := `{"outbounds":[{"protocol":"freedom","tag":"direct"},{"protocol":"blackhole","tag":"blocked"}],
+		"routing":{"rules":[{"type":"field","user":["alice",` + strconv.Quote(entry) + `],"outboundTag":"blocked"}]}}`
+
+	if err := (&XraySettingService{}).SaveXraySetting(template); err == nil || !strings.Contains(err.Error(), entry) {
+		t.Fatalf("SaveXraySetting = %v, want an error naming %s", err, entry)
+	}
+	if err := (&SettingService{}).saveSetting("xrayTemplateConfig", template); err != nil {
+		t.Fatalf("seed template: %v", err)
+	}
+	if cfg, err := (&XrayService{}).GetXrayConfig(); err == nil || !strings.Contains(err.Error(), entry) {
+		t.Fatalf("GetXrayConfig = %v, %v; want an error naming %s", cfg != nil, err, entry)
 	}
 }

@@ -1,6 +1,7 @@
 package xray
 
 import (
+	"fmt"
 	"regexp"
 	"regexp/syntax"
 	"slices"
@@ -9,8 +10,6 @@ import (
 	"sync/atomic"
 	"time"
 	"unicode"
-
-	"github.com/TingChieh/FluxPanel/internal/logger"
 )
 
 const inboundIdentitySep = "/"
@@ -90,31 +89,28 @@ var (
 	noMatch        = &syntax.Regexp{Op: syntax.OpNoMatch}
 )
 
-// UserRulePattern rewrites one routing-rule user entry so it matches the panel email
-// both bare and as a per-inbound name; an entry the core cannot compile stays as is.
-func UserRulePattern(entry string) string {
+// UserRulePattern rewrites one routing-rule user entry so it matches the panel email both bare
+// and as a per-inbound name. An entry the core cannot compile stays as is (it matches nobody).
+func UserRulePattern(entry string) (string, error) {
 	pattern, isRegexp := strings.CutPrefix(entry, userRulePrefix)
 	if entry == "" || (isRegexp && pattern == "") {
-		return entry
+		return entry, nil
 	}
 	if !isRegexp {
-		return userRulePrefix + "^" + regexp.QuoteMeta(entry) + inboundSuffixPattern + "$"
+		return userRulePrefix + "^" + regexp.QuoteMeta(entry) + inboundSuffixPattern + "$", nil
 	}
 	re, err := syntax.Parse(pattern, syntax.Perl)
 	if err != nil {
-		return entry
+		return entry, nil
 	}
-	re = re.Simplify()
 	// The core searches the whole name; only a match inside the email part may count.
 	inboundName := matchBeforeSuffix(concat(anyRunes, re, anyRunes), tagSuffix, tagSuffix)
 	bareName := concat(slashFreeRunes, withoutSlash(re), slashFreeRunes, endText)
 	rewritten := concat(beginText, alternate(inboundName, bareName)).String()
 	if _, err := regexp.Compile(rewritten); err != nil {
-		// The core would drop it silently; as written it at least still matches the bare email.
-		logger.Warning("routing user rule", entry, "kept as written, its per-inbound form does not compile:", err)
-		return entry
+		return "", fmt.Errorf("routing rule user %q cannot be matched against per-inbound client names: %w", entry, err)
 	}
-	return userRulePrefix + rewritten
+	return userRulePrefix + rewritten, nil
 }
 
 // matchBeforeSuffix returns re followed by next, with re's end-of-text anchors holding where the
@@ -145,6 +141,9 @@ func matchBeforeSuffix(re, next, atEnd *syntax.Regexp) *syntax.Regexp {
 		return alternate(matchBeforeSuffix(re.Sub[0], next, atEnd), next)
 	case syntax.OpPlus:
 		return matchBeforeSuffix(concat(re.Sub[0], star(re.Sub[0])), next, atEnd)
+	case syntax.OpRepeat:
+		// Only a repeat that can reach the email's end is expanded; others stay compact.
+		return matchBeforeSuffix(re.Simplify(), next, atEnd)
 	case syntax.OpStar:
 		// Only the last repetition can reach the email's end; an earlier one's \z never holds.
 		return concat(re, alternate(next, matchBeforeSuffix(re.Sub[0], next, atEnd)))
@@ -161,6 +160,11 @@ func emptyAtEnd(re *syntax.Regexp) *syntax.Regexp {
 	case syntax.OpWordBoundary, syntax.OpNoWordBoundary:
 		return re
 	case syntax.OpCapture, syntax.OpPlus:
+		return emptyAtEnd(re.Sub[0])
+	case syntax.OpRepeat:
+		if re.Min == 0 {
+			return emptyMatch
+		}
 		return emptyAtEnd(re.Sub[0])
 	case syntax.OpConcat, syntax.OpAlternate:
 		subs := make([]*syntax.Regexp, len(re.Sub))

@@ -83,6 +83,9 @@ func (s *XraySettingService) CheckXrayConfig(XrayTemplateConfig string) error {
 	if err := checkTemplateLuaScripts(xrayConfig); err != nil {
 		return err
 	}
+	if _, err := matchUserRulesOnInboundIdentities(stripDisabledRules(xrayConfig.RouterConfig)); err != nil {
+		return common.NewError("xray template config invalid:", err)
+	}
 	if err := checkTemplateGeodata([]byte(xrayConfig.Geodata)); err != nil {
 		return err
 	}

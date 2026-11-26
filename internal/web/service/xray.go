@@ -181,7 +181,9 @@ func (s *XrayService) GetXrayConfig() (*xray.Config, error) {
 	xrayConfig.API = ensureAPIServices(xrayConfig.API)
 	xrayConfig.Policy = ensureStatsPolicy(xrayConfig.Policy)
 	xrayConfig.RouterConfig = stripDisabledRules(xrayConfig.RouterConfig)
-	xrayConfig.RouterConfig = matchUserRulesOnInboundIdentities(xrayConfig.RouterConfig)
+	if xrayConfig.RouterConfig, err = matchUserRulesOnInboundIdentities(xrayConfig.RouterConfig); err != nil {
+		return nil, err
+	}
 	// A pasted or restored template can carry pre-#6258 XHTTP keys, a pre-26.10.10 xdns mask or a
 	// pre-26.9.9 quicParams.udpHop, which the core ignores, or a udphop not last, which it cannot dial.
 	xrayConfig.OutboundConfigs = healOutboundStreams(xrayConfig.OutboundConfigs,
@@ -847,13 +849,13 @@ func resolveXrayLogPaths(logCfg json_util.RawMessage) json_util.RawMessage {
 
 // matchUserRulesOnInboundIdentities keeps template rules written against panel emails
 // matching clients that reach the core under per-inbound names (xray.InboundIdentity).
-func matchUserRulesOnInboundIdentities(routerCfg json_util.RawMessage) json_util.RawMessage {
+func matchUserRulesOnInboundIdentities(routerCfg json_util.RawMessage) (json_util.RawMessage, error) {
 	if len(routerCfg) == 0 {
-		return routerCfg
+		return routerCfg, nil
 	}
 	var parsed map[string]any
 	if err := json.Unmarshal(routerCfg, &parsed); err != nil {
-		return routerCfg
+		return routerCfg, nil
 	}
 	rules, _ := parsed["rules"].([]any)
 	changed := false
@@ -877,7 +879,11 @@ func matchUserRulesOnInboundIdentities(routerCfg json_util.RawMessage) json_util
 		rewritten := make([]any, 0, len(entries))
 		for _, raw := range entries {
 			if entry, ok := raw.(string); ok {
-				raw = xray.UserRulePattern(entry)
+				pattern, err := xray.UserRulePattern(entry)
+				if err != nil {
+					return nil, err
+				}
+				raw = pattern
 			}
 			rewritten = append(rewritten, raw)
 		}
@@ -885,13 +891,9 @@ func matchUserRulesOnInboundIdentities(routerCfg json_util.RawMessage) json_util
 		changed = true
 	}
 	if !changed {
-		return routerCfg
+		return routerCfg, nil
 	}
-	out, err := json.Marshal(parsed)
-	if err != nil {
-		return routerCfg
-	}
-	return out
+	return json.Marshal(parsed)
 }
 
 // stripDisabledRules removes routing rules marked `enabled: false` from the
