@@ -75,7 +75,9 @@ func TestGetXrayConfig_UserRoutingRulesMatchInboundNames(t *testing.T) {
 			{"type":"field","user":["regexp:^(carol|dave)$"],"outboundTag":"exit-a"},
 			{"type":"field","user":["team"],"outboundTag":"exit-a"},
 			{"type":"field","user":["regexp:443"],"outboundTag":"blocked"},
-			{"type":"field","user":["regexp:443"],"outboundTag":"exit-a"}
+			{"type":"field","user":["regexp:443"],"outboundTag":"exit-a"},
+			{"type":"field","user":"alice,bob","outboundTag":"exit-a"},
+			{"type":"field","user":["alice","bob"],"outboundTag":"exit-a"}
 		]}}`
 	if err := (&SettingService{}).saveSetting("xrayTemplateConfig", template); err != nil {
 		t.Fatalf("seed template: %v", err)
@@ -101,7 +103,7 @@ func TestGetXrayConfig_UserRoutingRulesMatchInboundNames(t *testing.T) {
 			userRuleExits = append(userRuleExits, rule.GetTag())
 		}
 	}
-	if want := []string{"exit-a", "exit-a", "exit-a", "exit-a", "blocked", "exit-a"}; !slices.Equal(userRuleExits, want) {
+	if want := []string{"exit-a", "exit-a", "exit-a", "exit-a", "blocked", "exit-a", "exit-a", "exit-a"}; !slices.Equal(userRuleExits, want) {
 		t.Fatalf("emitted user rules %q to %q, want exits %q", userRules, userRuleExits, want)
 	}
 
@@ -125,6 +127,17 @@ func TestGetXrayConfig_UserRoutingRulesMatchInboundNames(t *testing.T) {
 		{4, "bob443/inbound-1", true},
 		{5, "alice/inbound-443", false},
 		{5, "bob443/inbound-1", true},
+		// The core splits a string user list on ","; each name must match as in the array form.
+		{6, "alice/inbound-1", true},
+		{6, "bob/inbound-1", true},
+		{6, "bob", true},
+		{6, "alice,bob/inbound-1", false},
+		{6, "zed/alice", false},
+		{7, "alice/inbound-1", true},
+		{7, "bob/inbound-1", true},
+		{7, "bob", true},
+		{7, "alice,bob/inbound-1", false},
+		{7, "zed/alice", false},
 	}
 	for _, tc := range cases {
 		got := router.NewUserMatcher(userRules[tc.rule]).Apply(userOnlyContext{user: tc.user})

@@ -865,7 +865,10 @@ func matchUserRulesOnInboundIdentities(routerCfg json_util.RawMessage) json_util
 		var entries []any
 		switch users := rule["user"].(type) {
 		case string:
-			entries = []any{users}
+			// The core reads a string list as comma-separated (conf.StringList).
+			for _, entry := range strings.Split(users, ",") {
+				entries = append(entries, entry)
+			}
 		case []any:
 			entries = users
 		default:
