@@ -3,10 +3,12 @@ package xray
 import (
 	"regexp"
 	"regexp/syntax"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode"
 )
 
 const inboundIdentitySep = "/"
@@ -76,6 +78,16 @@ const userRulePrefix = "regexp:"
 // A tag never holds "/", so the suffix is one segment and a rule for "team" stays off "team/x/tag".
 const inboundSuffixPattern = `(?:/[^/]*)?`
 
+var (
+	anyRunes       = mustParseRegexp(`(?s:.*)`)
+	slashFreeRunes = mustParseRegexp(`[^/]*`)
+	tagSuffix      = mustParseRegexp(`/[^/]*\z`)
+	beginText      = &syntax.Regexp{Op: syntax.OpBeginText}
+	endText        = &syntax.Regexp{Op: syntax.OpEndText}
+	emptyMatch     = &syntax.Regexp{Op: syntax.OpEmptyMatch}
+	noMatch        = &syntax.Regexp{Op: syntax.OpNoMatch}
+)
+
 // UserRulePattern rewrites one routing-rule user entry so it matches the panel email
 // both bare and as a per-inbound name; an entry the core cannot compile stays as is.
 func UserRulePattern(entry string) string {
@@ -90,19 +102,150 @@ func UserRulePattern(entry string) string {
 	if err != nil {
 		return entry
 	}
-	return userRulePrefix + allowInboundSuffix(re).String()
+	re = re.Simplify()
+	// The core searches the whole name; only a match inside the email part may count.
+	inboundName := matchBeforeSuffix(concat(anyRunes, re, anyRunes), tagSuffix, tagSuffix)
+	bareName := concat(slashFreeRunes, withoutSlash(re), slashFreeRunes, endText)
+	return userRulePrefix + concat(beginText, alternate(inboundName, bareName)).String()
 }
 
-// allowInboundSuffix lets every end-of-text anchor in re also accept a trailing
-// "/<inbound tag>", since a per-inbound name is the email plus that suffix.
-func allowInboundSuffix(re *syntax.Regexp) *syntax.Regexp {
+// matchBeforeSuffix returns re followed by next, with re's end-of-text anchors holding where the
+// email ends; atEnd is what must follow there: the rest of re matching empty, then the tag suffix.
+func matchBeforeSuffix(re, next, atEnd *syntax.Regexp) *syntax.Regexp {
+	if !anchorsAtEnd(re) {
+		return concat(re, next)
+	}
+	switch re.Op {
+	case syntax.OpEndText:
+		return atEnd
+	case syntax.OpEndLine:
+		return alternate(atEnd, concat(re, next))
+	case syntax.OpCapture:
+		return matchBeforeSuffix(re.Sub[0], next, atEnd)
+	case syntax.OpConcat:
+		for i := len(re.Sub) - 1; i >= 0; i-- {
+			next, atEnd = matchBeforeSuffix(re.Sub[i], next, atEnd), concat(emptyAtEnd(re.Sub[i]), atEnd)
+		}
+		return next
+	case syntax.OpAlternate:
+		subs := make([]*syntax.Regexp, len(re.Sub))
+		for i, sub := range re.Sub {
+			subs[i] = matchBeforeSuffix(sub, next, atEnd)
+		}
+		return alternate(subs...)
+	case syntax.OpQuest:
+		return alternate(matchBeforeSuffix(re.Sub[0], next, atEnd), next)
+	case syntax.OpPlus:
+		return matchBeforeSuffix(concat(re.Sub[0], star(re.Sub[0])), next, atEnd)
+	case syntax.OpStar:
+		// Only the last repetition can reach the email's end; an earlier one's \z never holds.
+		return concat(re, alternate(next, matchBeforeSuffix(re.Sub[0], next, atEnd)))
+	}
+	return concat(re, next)
+}
+
+// emptyAtEnd is what re asserts when it matches empty at the end of a non-empty email. A word
+// boundary there reads the same before "/" as at the end of text, since "/" is not a word rune.
+func emptyAtEnd(re *syntax.Regexp) *syntax.Regexp {
+	switch re.Op {
+	case syntax.OpEmptyMatch, syntax.OpEndText, syntax.OpEndLine, syntax.OpStar, syntax.OpQuest:
+		return emptyMatch
+	case syntax.OpWordBoundary, syntax.OpNoWordBoundary:
+		return re
+	case syntax.OpCapture, syntax.OpPlus:
+		return emptyAtEnd(re.Sub[0])
+	case syntax.OpConcat, syntax.OpAlternate:
+		subs := make([]*syntax.Regexp, len(re.Sub))
+		for i, sub := range re.Sub {
+			subs[i] = emptyAtEnd(sub)
+		}
+		if re.Op == syntax.OpConcat {
+			return concat(subs...)
+		}
+		return alternate(subs...)
+	}
+	return noMatch
+}
+
+func anchorsAtEnd(re *syntax.Regexp) bool {
 	if re.Op == syntax.OpEndText || re.Op == syntax.OpEndLine {
-		return &syntax.Regexp{Op: syntax.OpConcat, Sub: []*syntax.Regexp{mustParseRegexp(inboundSuffixPattern), re}}
+		return true
 	}
+	for _, sub := range re.Sub {
+		if anchorsAtEnd(sub) {
+			return true
+		}
+	}
+	return false
+}
+
+// withoutSlash keeps every rune re consumes off "/", so on a slash-free name it matches as before.
+func withoutSlash(re *syntax.Regexp) *syntax.Regexp {
+	return mapRegexp(re, func(node *syntax.Regexp) *syntax.Regexp {
+		switch node.Op {
+		case syntax.OpLiteral:
+			if slices.Contains(node.Rune, '/') {
+				return noMatch
+			}
+		case syntax.OpAnyChar, syntax.OpAnyCharNotNL, syntax.OpCharClass:
+			ranges := []rune{0, unicode.MaxRune}
+			switch node.Op {
+			case syntax.OpAnyCharNotNL:
+				ranges = []rune{0, '\n' - 1, '\n' + 1, unicode.MaxRune}
+			case syntax.OpCharClass:
+				ranges = node.Rune
+			}
+			kept := dropRune(ranges, '/')
+			if len(kept) == 0 {
+				return noMatch
+			}
+			return &syntax.Regexp{Op: syntax.OpCharClass, Flags: node.Flags, Rune: kept}
+		}
+		return nil
+	})
+}
+
+func dropRune(ranges []rune, r rune) []rune {
+	var kept []rune
+	for i := 0; i+1 < len(ranges); i += 2 {
+		lo, hi := ranges[i], ranges[i+1]
+		if r < lo || r > hi {
+			kept = append(kept, lo, hi)
+			continue
+		}
+		if lo < r {
+			kept = append(kept, lo, r-1)
+		}
+		if r < hi {
+			kept = append(kept, r+1, hi)
+		}
+	}
+	return kept
+}
+
+// mapRegexp copies re, replacing every node for which replace returns non-nil.
+func mapRegexp(re *syntax.Regexp, replace func(*syntax.Regexp) *syntax.Regexp) *syntax.Regexp {
+	if replaced := replace(re); replaced != nil {
+		return replaced
+	}
+	cp := *re
+	cp.Sub = make([]*syntax.Regexp, len(re.Sub))
 	for i, sub := range re.Sub {
-		re.Sub[i] = allowInboundSuffix(sub)
+		cp.Sub[i] = mapRegexp(sub, replace)
 	}
-	return re
+	return &cp
+}
+
+func concat(subs ...*syntax.Regexp) *syntax.Regexp {
+	return &syntax.Regexp{Op: syntax.OpConcat, Sub: subs}
+}
+
+func alternate(subs ...*syntax.Regexp) *syntax.Regexp {
+	return &syntax.Regexp{Op: syntax.OpAlternate, Sub: subs}
+}
+
+func star(sub *syntax.Regexp) *syntax.Regexp {
+	return &syntax.Regexp{Op: syntax.OpStar, Sub: []*syntax.Regexp{sub}}
 }
 
 func mustParseRegexp(pattern string) *syntax.Regexp {

@@ -67,13 +67,15 @@ func (c userOnlyContext) GetUser() string { return c.user }
 // under per-inbound names; the check runs the core's own rule parser and matcher.
 func TestGetXrayConfig_UserRoutingRulesMatchInboundNames(t *testing.T) {
 	setupSettingTestDB(t)
-	template := `{"outbounds":[{"protocol":"freedom","tag":"direct"},{"protocol":"freedom","tag":"exit-a"}],
+	template := `{"outbounds":[{"protocol":"freedom","tag":"direct"},{"protocol":"freedom","tag":"exit-a"},{"protocol":"blackhole","tag":"blocked"}],
 		"routing":{"rules":[
 			{"type":"field","inboundTag":["api"],"outboundTag":"api"},
 			{"type":"field","user":["kui.plane"],"outboundTag":"exit-a"},
 			{"type":"field","user":["regexp:^bob$"],"outboundTag":"exit-a"},
 			{"type":"field","user":["regexp:^(carol|dave)$"],"outboundTag":"exit-a"},
-			{"type":"field","user":["team"],"outboundTag":"exit-a"}
+			{"type":"field","user":["team"],"outboundTag":"exit-a"},
+			{"type":"field","user":["regexp:443"],"outboundTag":"blocked"},
+			{"type":"field","user":["regexp:443"],"outboundTag":"exit-a"}
 		]}}`
 	if err := (&SettingService{}).saveSetting("xrayTemplateConfig", template); err != nil {
 		t.Fatalf("seed template: %v", err)
@@ -92,13 +94,15 @@ func TestGetXrayConfig_UserRoutingRulesMatchInboundNames(t *testing.T) {
 		t.Fatalf("xray-core refuses the emitted routing: %v", err)
 	}
 	var userRules [][]string
+	var userRuleExits []string
 	for _, rule := range built.GetRule() {
 		if len(rule.GetUserEmail()) > 0 {
 			userRules = append(userRules, rule.GetUserEmail())
+			userRuleExits = append(userRuleExits, rule.GetTag())
 		}
 	}
-	if len(userRules) != 4 {
-		t.Fatalf("emitted %d user rules %q, want 4", len(userRules), userRules)
+	if want := []string{"exit-a", "exit-a", "exit-a", "exit-a", "blocked", "exit-a"}; !slices.Equal(userRuleExits, want) {
+		t.Fatalf("emitted user rules %q to %q, want exits %q", userRules, userRuleExits, want)
 	}
 
 	cases := []struct {
@@ -116,6 +120,11 @@ func TestGetXrayConfig_UserRoutingRulesMatchInboundNames(t *testing.T) {
 		{2, "carolyn/inbound-20002", false},
 		{3, "team/inbound-1", true},
 		{3, "team/inbound-1/inbound-1", false},
+		// A hit only on the added "/inbound-443" must not block or reroute the user.
+		{4, "alice/inbound-443", false},
+		{4, "bob443/inbound-1", true},
+		{5, "alice/inbound-443", false},
+		{5, "bob443/inbound-1", true},
 	}
 	for _, tc := range cases {
 		got := router.NewUserMatcher(userRules[tc.rule]).Apply(userOnlyContext{user: tc.user})
