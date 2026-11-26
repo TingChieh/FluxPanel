@@ -23,8 +23,10 @@ const (
 	EncodingZstd = "zstd"
 	// CapZstd is the capability token advertised in CapsHeader.
 	CapZstd = "zstd"
+	// CapPreserveClientTraffic marks a node that supports inbound-only scheduled resets.
+	CapPreserveClientTraffic = "preserve-client-traffic"
 	// NodeCaps is the full CapsHeader value this build advertises.
-	NodeCaps = CapZstd
+	NodeCaps = CapZstd + "," + CapPreserveClientTraffic
 
 	// maxDecodeBytes bounds in-memory decompression to defuse a zstd bomb from
 	// an (authenticated) node-API caller.
