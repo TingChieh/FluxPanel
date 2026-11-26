@@ -455,3 +455,40 @@ func TestXrayAPI_E2E_TestRoutePortRange(t *testing.T) {
 		t.Fatalf("TestRoute rejected the valid port 65535: %v", err)
 	}
 }
+
+// With one client named per inbound (as GenXrayInboundConfig emits), an op by panel email
+// must hit that inbound's name and leave the other inbound's copy alone.
+func TestXrayAPI_E2E_HotOpsReachPerInboundNames(t *testing.T) {
+	const method = "2022-blake3-aes-256-gcm"
+	clientKey := ssKey(32, 9)
+	ssInbound := func(tag string) map[string]any {
+		return map[string]any{
+			"listen": "127.0.0.1", "port": freePort(t), "protocol": "shadowsocks", "tag": tag,
+			"settings": map[string]any{
+				"method": method, "password": ssKey(32, 1), "network": "tcp,udp",
+				"clients": []any{map[string]any{"password": clientKey, "email": InboundIdentity("alice", tag)}},
+			},
+		}
+	}
+	c := startE2ECore(t, []any{ssInbound("ss-a"), ssInbound("ss-b")})
+
+	if err := c.api.RemoveUser("ss-a", "alice"); err != nil {
+		t.Fatalf("RemoveUser by panel email missed the per-inbound name: %v", err)
+	}
+	if err := c.api.RemoveUser("ss-a", "alice"); !IsMissingUserErr(err) {
+		t.Fatalf("second RemoveUser on ss-a = %v, want a missing-user error", err)
+	}
+	user := panelUser("alice", map[string]any{"password": clientKey, "cipher": method})
+	if err := c.api.AddUser("shadowsocks", "ss-a", user); err != nil {
+		t.Fatalf("AddUser: %v", err)
+	}
+	if err := c.api.AddUser("shadowsocks", "ss-a", user); !IsUserExistsErr(err) {
+		t.Fatalf("re-adding alice on ss-a = %v, want an already-exists error", err)
+	}
+	if err := c.api.RemoveUser("ss-b", "alice"); err != nil {
+		t.Fatalf("ss-b lost alice when ss-a's copy was replaced: %v", err)
+	}
+	if !c.alive() {
+		t.Fatal("core died during per-inbound user ops")
+	}
+}

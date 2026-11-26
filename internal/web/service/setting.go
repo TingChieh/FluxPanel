@@ -1212,3 +1212,34 @@ func (s *SettingService) GetFactoryDefaults() map[string]string {
 	}
 	return result
 }
+
+// inboundNamesSinceKey stores when the core first ran with per-inbound names; it is internal
+// (not in defaultValueMap), so the settings page and API never see it.
+const inboundNamesSinceKey = "xrayInboundNamesSince"
+
+// StartCoreWithInboundNamesSince runs start with the per-inbound switch in effect. The first start
+// sets it to at before starting and persists it only once start succeeds; later starts keep it.
+func (s *SettingService) StartCoreWithInboundNamesSince(at time.Time, start func() error) error {
+	setting, err := s.getSetting(inboundNamesSinceKey)
+	if err == nil {
+		stored, parseErr := time.Parse(time.RFC3339Nano, setting.Value)
+		if parseErr != nil {
+			return parseErr
+		}
+		xray.SetInboundNamesSince(stored)
+		return start()
+	}
+	if !database.IsNotFound(err) {
+		return err
+	}
+	prev := xray.InboundNamesSince()
+	xray.SetInboundNamesSince(at)
+	if err := start(); err != nil {
+		xray.SetInboundNamesSince(prev)
+		return err
+	}
+	if err := s.saveSetting(inboundNamesSinceKey, at.UTC().Format(time.RFC3339Nano)); err != nil {
+		logger.Warning("persist the per-inbound core name switch failed:", err)
+	}
+	return nil
+}

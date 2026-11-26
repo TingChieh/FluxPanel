@@ -8,6 +8,7 @@ import (
 	"github.com/TingChieh/FluxPanel/internal/database"
 	"github.com/TingChieh/FluxPanel/internal/database/model"
 	"github.com/TingChieh/FluxPanel/internal/util/json_util"
+	"github.com/TingChieh/FluxPanel/internal/xray"
 )
 
 func wgTestSecretKey() string {
@@ -133,7 +134,7 @@ func TestGetXrayConfigWireGuardDisabledClientExcluded(t *testing.T) {
 	if len(peers) != 1 {
 		t.Fatalf("expected 1 enabled peer, got %d: %v", len(peers), peers)
 	}
-	if peers[0]["email"] != "on@wg.test" {
+	if peers[0]["email"] != xray.InboundIdentity("on@wg.test", "wg-disabled") {
 		t.Errorf("wrong peer kept: %v", peers[0])
 	}
 }

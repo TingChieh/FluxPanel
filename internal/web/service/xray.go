@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/TingChieh/FluxPanel/internal/config"
 	"github.com/TingChieh/FluxPanel/internal/database/model"
@@ -180,6 +181,9 @@ func (s *XrayService) GetXrayConfig() (*xray.Config, error) {
 	xrayConfig.API = ensureAPIServices(xrayConfig.API)
 	xrayConfig.Policy = ensureStatsPolicy(xrayConfig.Policy)
 	xrayConfig.RouterConfig = stripDisabledRules(xrayConfig.RouterConfig)
+	if xrayConfig.RouterConfig, err = matchUserRulesOnInboundIdentities(xrayConfig.RouterConfig); err != nil {
+		return nil, err
+	}
 	// A pasted or restored template can carry pre-#6258 XHTTP keys, a pre-26.10.10 xdns mask or a
 	// pre-26.9.9 quicParams.udpHop, which the core ignores, or a udphop not last, which it cannot dial.
 	xrayConfig.OutboundConfigs = healOutboundStreams(xrayConfig.OutboundConfigs,
@@ -843,6 +847,68 @@ func resolveXrayLogPaths(logCfg json_util.RawMessage) json_util.RawMessage {
 	return out
 }
 
+// rewriteUserRulesAhead fills the user-rule rewrite cache outside the global lock: a rule not
+// rewritten yet can take seconds, and every Xray operation waits on that lock.
+func (s *XrayService) rewriteUserRulesAhead() {
+	templateConfig, err := s.settingService.GetXrayConfigTemplate()
+	if err != nil {
+		return
+	}
+	cfg := &xray.Config{}
+	if json.Unmarshal([]byte(templateConfig), cfg) == nil {
+		_, _ = matchUserRulesOnInboundIdentities(stripDisabledRules(cfg.RouterConfig))
+	}
+}
+
+// matchUserRulesOnInboundIdentities keeps template rules written against panel emails
+// matching clients that reach the core under per-inbound names (xray.InboundIdentity).
+func matchUserRulesOnInboundIdentities(routerCfg json_util.RawMessage) (json_util.RawMessage, error) {
+	if len(routerCfg) == 0 {
+		return routerCfg, nil
+	}
+	var parsed map[string]any
+	if err := json.Unmarshal(routerCfg, &parsed); err != nil {
+		return routerCfg, nil
+	}
+	rules, _ := parsed["rules"].([]any)
+	changed := false
+	for _, rawRule := range rules {
+		rule, ok := rawRule.(map[string]any)
+		if !ok {
+			continue
+		}
+		var entries []any
+		switch users := rule["user"].(type) {
+		case string:
+			// The core reads a string list as comma-separated (conf.StringList).
+			for _, entry := range strings.Split(users, ",") {
+				entries = append(entries, entry)
+			}
+		case []any:
+			entries = users
+		default:
+			continue
+		}
+		rewritten := make([]any, 0, len(entries))
+		for _, raw := range entries {
+			if entry, ok := raw.(string); ok {
+				pattern, err := xray.UserRulePattern(entry)
+				if err != nil {
+					return nil, err
+				}
+				raw = pattern
+			}
+			rewritten = append(rewritten, raw)
+		}
+		rule["user"] = rewritten
+		changed = true
+	}
+	if !changed {
+		return routerCfg, nil
+	}
+	return json.Marshal(parsed)
+}
+
 // stripDisabledRules removes routing rules marked `enabled: false` from the
 // generated runtime config and strips panel-only keys (`enabled`, `comment`)
 // from the rest, since xray-core has no such fields. The internal api rule is
@@ -915,6 +981,7 @@ func (s *XrayService) GetXrayTraffic() ([]*xray.Traffic, []*xray.ClientTraffic, 
 	}
 	defer s.xrayAPI.Close()
 
+	s.xrayAPI.UsePerInboundNames(process.PerInboundNames())
 	traffic, clientTraffic, err := s.xrayAPI.GetTraffic()
 	if err != nil {
 		logger.Debug("Failed to fetch Xray traffic:", err)
@@ -944,6 +1011,7 @@ func (s *XrayService) GetOnlineUsers() ([]xray.OnlineUser, bool, error) {
 	}
 	defer s.xrayAPI.Close()
 
+	s.xrayAPI.UsePerInboundNames(process.PerInboundNames())
 	users, err := s.xrayAPI.GetOnlineUsers()
 	if err != nil {
 		if xray.IsUnimplementedErr(err) {
@@ -1043,6 +1111,7 @@ func (s *XrayService) TestRoute(req xray.RouteTestRequest) (*xray.RouteTestResul
 // routing rules/balancers are hot-reloadable); only changes the core cannot
 // take at runtime — or a force request — stop and restart the process.
 func (s *XrayService) RestartXray(isForce bool) error {
+	s.rewriteUserRulesAhead()
 	lock.Lock()
 	defer lock.Unlock()
 	logger.Debug("restart Xray, force:", isForce)
@@ -1096,13 +1165,11 @@ func (s *XrayService) RestartXray(isForce bool) error {
 	}
 
 	process = xray.NewProcess(xrayConfig)
+	// GetXrayConfig names every client per inbound (model.GenXrayInboundConfig).
+	process.SetPerInboundNames(true)
 	xrayState.replace(process)
 	s.xrayAPI.StatsLastValues = nil
-	if err := process.Start(); err != nil {
-		return err
-	}
-
-	return nil
+	return s.settingService.StartCoreWithInboundNamesSince(time.Now(), process.Start)
 }
 
 // restartToDropClients reports whether a diff that strands clients must be

@@ -338,10 +338,11 @@ func splitSettingsClients(raw json_util.RawMessage) (map[string]clientEntry, []b
 		if !ok {
 			return nil, nil, false
 		}
-		email, _ := obj["email"].(string)
-		if email == "" {
+		coreName, _ := obj["email"].(string)
+		if coreName == "" {
 			return nil, nil, false
 		}
+		email, _ := SplitInboundIdentity(coreName)
 		if _, dup := clients[email]; dup {
 			return nil, nil, false
 		}
@@ -349,6 +350,8 @@ func splitSettingsClients(raw json_util.RawMessage) (map[string]clientEntry, []b
 		if err != nil {
 			return nil, nil, false
 		}
+		// Ops leave here by panel email, like every runtime call; AddUser re-applies the suffix.
+		obj["email"] = email
 		clients[email] = clientEntry{user: obj, norm: norm}
 	}
 	delete(settings, "clients")

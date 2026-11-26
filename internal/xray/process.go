@@ -108,6 +108,12 @@ type Process struct {
 	*process
 }
 
+// SetPerInboundNames records that this core's config names clients per inbound (InboundIdentity).
+func (p *Process) SetPerInboundNames(on bool) { p.perInboundNames.Store(on) }
+
+// PerInboundNames reports whether this core's user names are per-inbound names to decode.
+func (p *Process) PerInboundNames() bool { return p.perInboundNames.Load() }
+
 // NewProcess creates a new Xray process and sets up cleanup on garbage collection.
 func NewProcess(xrayConfig *Config) *Process {
 	p := &Process{newProcess(xrayConfig)}
@@ -135,6 +141,9 @@ type process struct {
 	mu   sync.RWMutex
 	cmd  *exec.Cmd
 	done chan struct{}
+
+	// perInboundNames marks a core this panel started from a config naming clients per inbound.
+	perInboundNames atomic.Bool
 
 	version string
 	apiPort int

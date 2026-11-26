@@ -5,6 +5,7 @@
     "reverse-proxy",
     "multi-node",
     "outbounds-routing",
+    "per-inbound-client-names",
     "backup-restore",
     "telegram-bot",
     "discord-bot",

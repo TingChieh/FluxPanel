@@ -12,6 +12,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/TingChieh/FluxPanel/internal/xray"
 )
 
 func TestParseAccessLogFields(t *testing.T) {
@@ -53,6 +55,30 @@ func TestParseAccessLogFields(t *testing.T) {
 	}
 	if entry.DateTime.IsZero() {
 		t.Error("DateTime was not parsed from a well-formed line")
+	}
+}
+
+// The core logs a client under its per-inbound name; the audit and the log view attribute
+// lines by panel email, so the parser must hand back the exact email, legacy slashes kept.
+func TestParseAccessLogFieldsDecodesInboundIdentity(t *testing.T) {
+	xray.SetInboundNamesSince(time.Date(2024, 1, 2, 0, 0, 0, 0, time.Local))
+	t.Cleanup(func() { xray.SetInboundNamesSince(time.Unix(0, 0)) })
+	line := func(at, inbound, name string) string {
+		return at + " from 1.2.3.4:555 accepted tcp:example.com:443 [" + inbound + " >> to-exit-a] email: " + name
+	}
+	cases := []struct{ name, line, wantEmail string }{
+		{"issued name", line("2024/01/02 15:04:05.123456", "inbound-20001", xray.InboundIdentity("alice", "inbound-20001")), "alice"},
+		{"legacy slash email", line("2024/01/02 15:04:05.123456", "inbound-1", xray.InboundIdentity("team/inbound-1", "inbound-1")), "team/inbound-1"},
+		// Before the switch the legacy email "team/inbound-1" was logged bare; it equals the name now issued to "team".
+		{"pre-upgrade line colliding with an issued name", line("2024/01/01 23:59:59.000000", "inbound-1", xray.InboundIdentity("team", "inbound-1")), "team/inbound-1"},
+		{"pre-upgrade line", line("2024/01/01 08:00:00.000000", "inbound-77", "legacy/inbound-77"), "legacy/inbound-77"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if entry := parseAccessLogFields(tc.line); entry.Email != tc.wantEmail {
+				t.Fatalf("parse %q: Email = %q, want %q", tc.line, entry.Email, tc.wantEmail)
+			}
+		})
 	}
 }
 
