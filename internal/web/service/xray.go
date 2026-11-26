@@ -193,7 +193,7 @@ func (s *XrayService) GetXrayConfig() (*xray.Config, error) {
 		xrayConfig.OutboundConfigs = forceUserspaceWireGuardTun(xrayConfig.OutboundConfigs)
 	}
 
-	_, _, _ = s.inboundService.AddTraffic(nil, nil)
+	_, _, _ = s.inboundService.AddTraffic(nil, nil, nil)
 
 	inbounds, err := s.inboundService.GetAllInbounds()
 	if err != nil {
@@ -967,27 +967,27 @@ func stripDisabledRules(routerCfg json_util.RawMessage) json_util.RawMessage {
 }
 
 // GetXrayTraffic fetches the current traffic statistics from the running Xray process.
-func (s *XrayService) GetXrayTraffic() ([]*xray.Traffic, []*xray.ClientTraffic, error) {
+func (s *XrayService) GetXrayTraffic() ([]*xray.Traffic, []*xray.ClientTraffic, []*xray.ClientInboundTraffic, error) {
 	process := currentXrayProcess()
 	if process == nil || !process.IsRunning() {
 		err := ErrXrayNotRunning
 		logger.Debug("Attempted to fetch Xray traffic, but Xray is not running:", err)
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	apiPort := process.GetAPIPort()
 	if err := s.xrayAPI.Init(apiPort); err != nil {
 		logger.Debug("Failed to initialize Xray API:", err)
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	defer s.xrayAPI.Close()
 
 	s.xrayAPI.UsePerInboundNames(process.PerInboundNames())
-	traffic, clientTraffic, err := s.xrayAPI.GetTraffic()
+	traffic, clientTraffic, clientInboundTraffic, err := s.xrayAPI.GetTraffic()
 	if err != nil {
 		logger.Debug("Failed to fetch Xray traffic:", err)
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
-	return traffic, clientTraffic, nil
+	return traffic, clientTraffic, clientInboundTraffic, nil
 }
 
 // GetOnlineUsers returns connection-based online users (email + source IPs)

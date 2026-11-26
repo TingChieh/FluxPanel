@@ -225,9 +225,9 @@ func migrateAccessAuditActiveSlotsColumn() error {
 	return migrator.AddColumn(&model.AccessAuditClientIP{}, "ActiveSlots")
 }
 
-// dropLegacyAuditUniqueKeys removes the audit unique keys that predate node
-// sources; they would reject a node row for a destination this panel also saw.
-func dropLegacyAuditUniqueKeys() error {
+// dropLegacyUniqueKeys removes unique keys narrower than their table's rows: audit keys
+// predating node sources and traffic history keys predating the landing dimension.
+func dropLegacyUniqueKeys() error {
 	migrator := db.Migrator()
 	for _, legacy := range []struct {
 		model any
@@ -235,6 +235,8 @@ func dropLegacyAuditUniqueKeys() error {
 	}{
 		{&model.AccessAuditDaily{}, "idx_audit_daily_key"},
 		{&model.AccessAuditClientIP{}, "idx_audit_ip_key"},
+		{&model.TrafficHourly{}, "idx_traffic_hourly_key"},
+		{&model.TrafficDaily{}, "idx_traffic_daily_key"},
 	} {
 		if migrator.HasTable(legacy.model) && migrator.HasIndex(legacy.model, legacy.index) {
 			if err := migrator.DropIndex(legacy.model, legacy.index); err != nil {
@@ -276,7 +278,7 @@ func initModels() error {
 	if err := migrateAccessAuditActiveSlotsColumn(); err != nil {
 		return err
 	}
-	if err := dropLegacyAuditUniqueKeys(); err != nil {
+	if err := dropLegacyUniqueKeys(); err != nil {
 		return err
 	}
 	models := allModels()

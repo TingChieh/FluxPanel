@@ -58,7 +58,7 @@ func TestTrafficDisableNodePushLeavesWriterFreeAndGivesUp(t *testing.T) {
 
 	returned := make(chan error, 1)
 	go func() {
-		_, _, err := (&InboundService{}).AddTraffic(nil, nil)
+		_, _, err := (&InboundService{}).AddTraffic(nil, nil, nil)
 		returned <- err
 	}()
 	select {
@@ -97,7 +97,7 @@ func TestTrafficDisableSkipsOfflineNodePushButMarksDirty(t *testing.T) {
 	}
 	seedDepletedNodeClient(t, nodeID, 46312)
 
-	if _, _, err := (&InboundService{}).AddTraffic(nil, nil); err != nil {
+	if _, _, err := (&InboundService{}).AddTraffic(nil, nil, nil); err != nil {
 		t.Fatalf("AddTraffic: %v", err)
 	}
 	if got := fake.updateInbound.Load(); got != 0 {
@@ -140,7 +140,7 @@ func TestTrafficDisableNodeRestartDoesNotBlockTrafficPoll(t *testing.T) {
 
 	returned := make(chan error, 1)
 	go func() {
-		_, _, err := (&InboundService{}).AddTraffic(nil, nil)
+		_, _, err := (&InboundService{}).AddTraffic(nil, nil, nil)
 		returned <- err
 	}()
 	select {

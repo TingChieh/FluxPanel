@@ -135,7 +135,7 @@ func (j *NodeTrafficSyncJob) Run() {
 	}
 	wg.Wait()
 
-	_, clientsDisabled, err := j.inboundService.AddTraffic(nil, nil)
+	_, clientsDisabled, err := j.inboundService.AddTraffic(nil, nil, nil)
 	if err != nil {
 		logger.Warning("node traffic sync: depletion check failed:", err)
 	}

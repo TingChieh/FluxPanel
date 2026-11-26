@@ -27,10 +27,10 @@ func TestTrafficLedger_RecordSnapshotAndFlushUpsert(t *testing.T) {
 	ts2 := time.Date(2026, 11, 20, 10, 45, 0, 0, time.UTC)
 	hourBucket := time.Date(2026, 11, 20, 10, 0, 0, 0, time.UTC).Unix()
 
-	RecordTrafficDelta(ts1, 0, "alice", 100, 200)
-	RecordTrafficDelta(ts2, 0, "alice", 50, 75)
-	RecordTrafficDelta(ts1, 2, "", 10, 20)
-	RecordTrafficDelta(ts1, 0, "zero", 0, 0)
+	RecordTrafficDelta(ts1, 0, "alice", "", 100, 200)
+	RecordTrafficDelta(ts2, 0, "alice", "", 50, 75)
+	RecordTrafficDelta(ts1, 2, "", "", 10, 20)
+	RecordTrafficDelta(ts1, 0, "zero", "", 0, 0)
 
 	snap := SnapshotPendingTraffic()
 	keyAlice := TrafficLedgerKey{HourBucket: hourBucket, NodeId: 0, Email: "alice"}
@@ -48,7 +48,7 @@ func TestTrafficLedger_RecordSnapshotAndFlushUpsert(t *testing.T) {
 		t.Fatalf("pending buffer not cleared after flush")
 	}
 
-	RecordTrafficDelta(ts2, 0, "alice", 25, 35)
+	RecordTrafficDelta(ts2, 0, "alice", "", 25, 35)
 	if err := FlushTrafficLedger(); err != nil {
 		t.Fatalf("second flush: %v", err)
 	}
@@ -75,7 +75,7 @@ func TestTrafficLedger_FlushFailureRequeuesDeltas(t *testing.T) {
 
 	ts := time.Date(2026, 11, 20, 11, 5, 0, 0, time.UTC)
 	hourBucket := time.Date(2026, 11, 20, 11, 0, 0, 0, time.UTC).Unix()
-	RecordTrafficDelta(ts, 1, "bob", 400, 900)
+	RecordTrafficDelta(ts, 1, "bob", "", 400, 900)
 
 	if err := db.Exec("DROP TABLE traffic_hourlies").Error; err != nil {
 		t.Fatalf("drop table: %v", err)
@@ -112,8 +112,8 @@ func TestTrafficLedger_RenameMergesBufferAndTablesOnConflict(t *testing.T) {
 	if err := db.Create(&seedDaily).Error; err != nil {
 		t.Fatalf("seed daily: %v", err)
 	}
-	RecordTrafficDelta(ts, 0, "old@a", 7, 8)
-	RecordTrafficDelta(ts, 0, "new@a", 1, 2)
+	RecordTrafficDelta(ts, 0, "old@a", "", 7, 8)
+	RecordTrafficDelta(ts, 0, "new@a", "", 1, 2)
 
 	if err := db.Transaction(func(tx *gorm.DB) error {
 		return RenameTrafficHistoryTx(tx, "old@a", "new@a")
@@ -226,12 +226,57 @@ func TestTrafficLedger_RollupAndPruneStrictCutoff(t *testing.T) {
 	}
 }
 
+// Renaming a client and rolling its hours into days must keep each landing apart;
+// collapsing them would erase the per-landing split for every renamed or aged client.
+func TestTrafficLedger_RenameAndRollupKeepLandingsApart(t *testing.T) {
+	db := initTrafficLedgerTestDB(t)
+	loc := time.UTC
+	now := time.Date(2026, 11, 20, 12, 0, 0, 0, loc)
+	old := time.Date(2026, 8, 1, 10, 0, 0, 0, loc).Unix()
+	seed := []model.TrafficHourly{
+		{HourBucket: old, Email: "old@a", LandingTag: "to-exit-a", Up: 100, Down: 200},
+		{HourBucket: old, Email: "old@a", LandingTag: "to-exit-b", Up: 30, Down: 40},
+		{HourBucket: old, Email: "new@a", LandingTag: "to-exit-a", Up: 1, Down: 2},
+	}
+	if err := db.Create(&seed).Error; err != nil {
+		t.Fatalf("seed hourly: %v", err)
+	}
+	ts := now.Add(-time.Hour)
+	RecordTrafficDelta(ts, 0, "old@a", "to-exit-b", 7, 8)
+
+	if err := db.Transaction(func(tx *gorm.DB) error {
+		return RenameTrafficHistoryTx(tx, "old@a", "new@a")
+	}); err != nil {
+		t.Fatalf("rename traffic history: %v", err)
+	}
+	pendingKey := TrafficLedgerKey{HourBucket: ts.Truncate(time.Hour).Unix(), Email: "new@a", LandingTag: "to-exit-b"}
+	if got := SnapshotPendingTraffic()[pendingKey]; got != (TrafficDelta{Up: 7, Down: 8}) {
+		t.Fatalf("pending new@a on to-exit-b = %+v, want {7 8}", got)
+	}
+	if err := RollupAndPruneTrafficHistory(now, loc); err != nil {
+		t.Fatalf("rollup and prune: %v", err)
+	}
+
+	var days []model.TrafficDaily
+	if err := db.Where("email = ?", "new@a").Find(&days).Error; err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]TrafficDelta{}
+	for _, d := range days {
+		got[d.Date+" "+d.LandingTag] = TrafficDelta{Up: d.Up, Down: d.Down}
+	}
+	want := map[string]TrafficDelta{"2026-08-01 to-exit-a": {Up: 101, Down: 202}, "2026-08-01 to-exit-b": {Up: 30, Down: 40}}
+	if len(got) != len(want) || got["2026-08-01 to-exit-a"] != want["2026-08-01 to-exit-a"] || got["2026-08-01 to-exit-b"] != want["2026-08-01 to-exit-b"] {
+		t.Fatalf("new@a daily rows by landing = %+v, want %+v", got, want)
+	}
+}
+
 func TestTrafficLedger_RenameRollbackPreservesPendingBuffer(t *testing.T) {
 	db := initTrafficLedgerTestDB(t)
 
 	ts := time.Date(2026, 11, 20, 13, 0, 0, 0, time.UTC)
 	hourBucket := ts.Unix()
-	RecordTrafficDelta(ts, 0, "old@rb", 55, 66)
+	RecordTrafficDelta(ts, 0, "old@rb", "", 55, 66)
 
 	forcedErr := gorm.ErrInvalidTransaction
 	err := runSerializedTx(func(tx *gorm.DB) error {

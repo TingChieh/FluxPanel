@@ -63,7 +63,7 @@ func requireResetSurvivesTick(t *testing.T, reset func() error) {
 	waitTrafficWriterQueued(t)
 	tickDone := make(chan error, 1)
 	go func() {
-		_, _, err := (&InboundService{}).AddTraffic(nil, nil)
+		_, _, err := (&InboundService{}).AddTraffic(nil, nil, nil)
 		tickDone <- err
 	}()
 	deadline := time.Now().Add(5 * time.Second)

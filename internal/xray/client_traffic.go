@@ -26,3 +26,12 @@ type ClientTraffic struct {
 	LastOnline   int64 `json:"lastOnline" form:"lastOnline" gorm:"default:0" example:"1735680000000"`
 	LastSubFetch int64 `json:"lastSubFetch" form:"lastSubFetch" gorm:"default:0" example:"1735680000000"`
 }
+
+// ClientInboundTraffic is one client's traffic delta on one inbound in a stats poll;
+// the inbound, not the client, decides which landing exit carried it.
+type ClientInboundTraffic struct {
+	Email      string
+	InboundTag string
+	Up         int64
+	Down       int64
+}

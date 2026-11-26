@@ -76,11 +76,11 @@ func (j *XrayTrafficJob) Run() {
 	if !j.xrayService.IsXrayRunning() {
 		return
 	}
-	traffics, clientTraffics, err := j.xrayService.GetXrayTraffic()
+	traffics, clientTraffics, clientInboundTraffics, err := j.xrayService.GetXrayTraffic()
 	if err != nil {
 		return
 	}
-	needRestart0, clientsDisabled, err := j.inboundService.AddTraffic(traffics, clientTraffics)
+	needRestart0, clientsDisabled, err := j.inboundService.AddTraffic(traffics, clientTraffics, clientInboundTraffics)
 	if err != nil {
 		logger.Warning("add inbound traffic failed:", err)
 	}

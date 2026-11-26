@@ -548,7 +548,7 @@ func TestImportClientsLandingHistoryGuard(t *testing.T) {
 			{
 				name: "pending",
 				seed: func(t *testing.T, email string) {
-					RecordTrafficDelta(hour, 0, email, 75, 125)
+					RecordTrafficDelta(hour, 0, email, "", 75, 125)
 				},
 			},
 		}
@@ -730,7 +730,7 @@ func TestImportClientsMidImportRaceAndRollback(t *testing.T) {
 		const orphanEmail = "race-orphan@example"
 
 		testHookImportBeforeFinalTx = func() {
-			RecordTrafficDelta(hour, 0, attachedEmail, 100, 200)
+			RecordTrafficDelta(hour, 0, attachedEmail, "", 100, 200)
 		}
 		t.Cleanup(func() { testHookImportBeforeFinalTx = nil })
 
@@ -779,7 +779,7 @@ func TestImportClientsMidImportRaceAndRollback(t *testing.T) {
 		ib := mkInbound(t, 26103, model.VLESS, `{"clients":[]}`)
 
 		const email = "concurrent-import@example"
-		RecordTrafficDelta(hour, 0, email, 250, 350)
+		RecordTrafficDelta(hour, 0, email, "", 250, 350)
 
 		var wg sync.WaitGroup
 		var errA, errB error
@@ -847,7 +847,7 @@ func TestOtherClientEntryPointsHistoryGuard(t *testing.T) {
 		}
 		assertNoPartialImportState(t, inboundSvc, ib.Id, []string{"create-blocked@example"}, nil)
 
-		RecordTrafficDelta(hour, 0, "bulk-blocked@example", 5, 5)
+		RecordTrafficDelta(hour, 0, "bulk-blocked@example", "", 5, 5)
 		if _, _, err := svc.BulkCreate(inboundSvc, []ClientCreatePayload{
 			{
 				Client:     model.Client{Email: "bulk-clean@example", SubID: "sub-bc-1", Enable: true},
@@ -1339,7 +1339,7 @@ func TestImportClientsConcurrentInboundDeleteDuringRejection(t *testing.T) {
 			if _, err := inboundSvc.DelInbound(ib.Id); err != nil {
 				t.Errorf("DelInbound: %v", err)
 			}
-			RecordTrafficDelta(hour, 0, email, 40, 80)
+			RecordTrafficDelta(hour, 0, email, "", 40, 80)
 		}
 		t.Cleanup(func() { testHookImportBeforeFinalTx = nil })
 
@@ -1460,7 +1460,7 @@ func TestImportClientsRejectAfterMultiInboundAttachLeavesNoHalfImport(t *testing
 	// Inject pending traffic INSIDE the single transaction after ib1 & ib2 are written,
 	// forcing the post-attach re-check inside the tx to abort and roll back everything.
 	testHookImportInTxAfterAttach = func() {
-		RecordTrafficDelta(hour, 0, attachedEmail, 120, 240)
+		RecordTrafficDelta(hour, 0, attachedEmail, "", 120, 240)
 	}
 	t.Cleanup(func() { testHookImportInTxAfterAttach = nil })
 

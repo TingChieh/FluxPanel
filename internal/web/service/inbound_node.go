@@ -1592,12 +1592,12 @@ func (s *InboundService) setRemoteTrafficLocked(nodeID int, snap *runtime.Traffi
 		recordedAt := time.Now()
 		var cliUpSum, cliDownSum int64
 		for email, d := range ledgerClientDeltas {
-			RecordTrafficDelta(recordedAt, nodeID, email, d.Up, d.Down)
+			RecordTrafficDelta(recordedAt, nodeID, email, "", d.Up, d.Down)
 			cliUpSum += d.Up
 			cliDownSum += d.Down
 		}
 		if ledgerInboundUp > cliUpSum || ledgerInboundDown > cliDownSum {
-			RecordTrafficDelta(recordedAt, nodeID, "", max(ledgerInboundUp-cliUpSum, 0), max(ledgerInboundDown-cliDownSum, 0))
+			RecordTrafficDelta(recordedAt, nodeID, "", "", max(ledgerInboundUp-cliUpSum, 0), max(ledgerInboundDown-cliDownSum, 0))
 		}
 	}
 

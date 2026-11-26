@@ -52,7 +52,7 @@ func TestPeriodicTrafficResetJobDrivesParentAccountsAndSkipsBoundChildren(t *tes
 		t.Fatalf("bind: %v", err)
 	}
 
-	if _, _, err := inboundSvc.AddTraffic(nil, []*xray.ClientTraffic{{Email: "dave__exit-a", Up: 400, Down: 600}}); err != nil {
+	if _, _, err := inboundSvc.AddTraffic(nil, []*xray.ClientTraffic{{Email: "dave__exit-a", Up: 400, Down: 600}}, nil); err != nil {
 		t.Fatalf("AddTraffic: %v", err)
 	}
 	if err := service.FlushTrafficLedger(); err != nil {

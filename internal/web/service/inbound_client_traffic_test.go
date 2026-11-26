@@ -250,7 +250,7 @@ func TestAddTrafficClientUpdateFailureRollsBackWholeBatch(t *testing.T) {
 		{Email: "rejected@x", Up: 300, Down: 400},
 	}
 	svc := &InboundService{}
-	if _, _, err := svc.AddTraffic(nil, batch); err == nil {
+	if _, _, err := svc.AddTraffic(nil, batch, nil); err == nil {
 		t.Fatal("AddTraffic succeeded despite a client UPDATE failure")
 	}
 	assertTraffic := func(email string, up, down int64) {
@@ -269,7 +269,7 @@ func TestAddTrafficClientUpdateFailureRollsBackWholeBatch(t *testing.T) {
 	if err := db.Exec("DROP TRIGGER reject_client_traffic_update").Error; err != nil {
 		t.Fatalf("drop update trigger: %v", err)
 	}
-	if _, _, err := svc.AddTraffic(nil, batch); err != nil {
+	if _, _, err := svc.AddTraffic(nil, batch, nil); err != nil {
 		t.Fatalf("retry AddTraffic: %v", err)
 	}
 	assertTraffic("healthy@x", 100, 200)
