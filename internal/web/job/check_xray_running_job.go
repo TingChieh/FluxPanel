@@ -11,6 +11,8 @@ import (
 type CheckXrayRunningJob struct {
 	xrayService service.XrayService
 	checkTime   int
+	// lastRestartErr keeps an unchanged failure (a refused template) out of the log on every retry.
+	lastRestartErr string
 }
 
 // NewCheckXrayRunningJob creates a new Xray health check job instance.
@@ -28,8 +30,14 @@ func (j *CheckXrayRunningJob) Run() {
 		if j.checkTime > 1 {
 			err := j.xrayService.RestartXray(false)
 			j.checkTime = 0
-			if err != nil {
+			switch {
+			case err == nil:
+				j.lastRestartErr = ""
+			case err.Error() != j.lastRestartErr:
+				j.lastRestartErr = err.Error()
 				logger.Error("Restart xray failed:", err)
+			default:
+				logger.Debug("Restart xray failed again:", err)
 			}
 		}
 	}

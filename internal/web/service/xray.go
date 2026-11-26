@@ -847,6 +847,19 @@ func resolveXrayLogPaths(logCfg json_util.RawMessage) json_util.RawMessage {
 	return out
 }
 
+// rewriteUserRulesAhead fills the user-rule rewrite cache outside the global lock: a rule not
+// rewritten yet can take seconds, and every Xray operation waits on that lock.
+func (s *XrayService) rewriteUserRulesAhead() {
+	templateConfig, err := s.settingService.GetXrayConfigTemplate()
+	if err != nil {
+		return
+	}
+	cfg := &xray.Config{}
+	if json.Unmarshal([]byte(templateConfig), cfg) == nil {
+		_, _ = matchUserRulesOnInboundIdentities(stripDisabledRules(cfg.RouterConfig))
+	}
+}
+
 // matchUserRulesOnInboundIdentities keeps template rules written against panel emails
 // matching clients that reach the core under per-inbound names (xray.InboundIdentity).
 func matchUserRulesOnInboundIdentities(routerCfg json_util.RawMessage) (json_util.RawMessage, error) {
@@ -1098,6 +1111,7 @@ func (s *XrayService) TestRoute(req xray.RouteTestRequest) (*xray.RouteTestResul
 // routing rules/balancers are hot-reloadable); only changes the core cannot
 // take at runtime — or a force request — stop and restart the process.
 func (s *XrayService) RestartXray(isForce bool) error {
+	s.rewriteUserRulesAhead()
 	lock.Lock()
 	defer lock.Unlock()
 	logger.Debug("restart Xray, force:", isForce)

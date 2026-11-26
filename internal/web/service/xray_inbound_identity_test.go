@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/xtls/xray-core/app/router"
 	"github.com/xtls/xray-core/features/routing"
@@ -163,7 +164,41 @@ func TestUserRuleThatCannotBeRewrittenRefusesTheConfig(t *testing.T) {
 	if err := (&SettingService{}).saveSetting("xrayTemplateConfig", template); err != nil {
 		t.Fatalf("seed template: %v", err)
 	}
-	if cfg, err := (&XrayService{}).GetXrayConfig(); err == nil || !strings.Contains(err.Error(), entry) {
-		t.Fatalf("GetXrayConfig = %v, %v; want an error naming %s", cfg != nil, err, entry)
+	// The watchdog regenerates the config every few seconds; the refusal must not be recomputed.
+	for range 2 {
+		started := time.Now()
+		if cfg, err := (&XrayService{}).GetXrayConfig(); err == nil || !strings.Contains(err.Error(), entry) {
+			t.Fatalf("GetXrayConfig = %v, %v; want an error naming %s", cfg != nil, err, entry)
+		}
+		if took := time.Since(started); took > time.Second {
+			t.Fatalf("GetXrayConfig took %v, want the cached refusal", took)
+		}
+	}
+}
+
+// A user rule the panel has not rewritten yet can take seconds; the restart must do that work
+// before taking the global lock that every Xray operation waits on.
+func TestRestartXrayRewritesUserRulesOutsideTheGlobalLock(t *testing.T) {
+	setupSettingTestDB(t)
+	const entry = `regexp:(?:f$|b){2,1000}`
+	template := `{"outbounds":[{"protocol":"freedom","tag":"direct"}],
+		"routing":{"rules":[{"type":"field","user":[` + strconv.Quote(entry) + `],"outboundTag":"direct"}]}}`
+	if err := (&SettingService{}).saveSetting("xrayTemplateConfig", template); err != nil {
+		t.Fatalf("seed template: %v", err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- (&XrayService{}).RestartXray(true) }()
+	select {
+	case err := <-done:
+		t.Fatalf("RestartXray returned %v before the lock could be probed", err)
+	case <-time.After(500 * time.Millisecond):
+	}
+	if !lock.TryLock() {
+		t.Error("the global Xray lock is held while the user rules are rewritten")
+	} else {
+		lock.Unlock()
+	}
+	if err := <-done; err == nil || !strings.Contains(err.Error(), entry) {
+		t.Fatalf("RestartXray = %v, want the refusal naming %s", err, entry)
 	}
 }

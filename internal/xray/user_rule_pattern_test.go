@@ -1,9 +1,11 @@
 package xray
 
 import (
+	"fmt"
 	"regexp"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/xtls/xray-core/app/router"
 	"github.com/xtls/xray-core/features/routing"
@@ -67,9 +69,34 @@ func TestUserRulePatternRefusesAnEntryItCannotRewriteExactly(t *testing.T) {
 		if _, err := regexp.Compile(pattern); err != nil {
 			t.Fatalf("test pattern must compile as written: %v", err)
 		}
-		got, err := UserRulePattern(entry)
-		if err == nil || !strings.Contains(err.Error(), entry) {
-			t.Errorf("UserRulePattern(%.40q) = %.60q, %v; want an error naming the entry", entry, got, err)
+		started := time.Now()
+		_, err := UserRulePattern(entry)
+		first := time.Since(started)
+		if err == nil || !strings.Contains(err.Error(), entry[:min(len(entry), 32)]) {
+			t.Fatalf("UserRulePattern(%.40q) error = %v, want one naming the entry", entry, err)
 		}
+		// The watchdog retries this error every few seconds into the log.
+		if msg := err.Error(); len(msg) > 200 || strings.Contains(msg, tagSuffix.String()) {
+			t.Errorf("error is %d bytes or embeds the rewrite: %.300s", len(msg), msg)
+		}
+		started = time.Now()
+		_, again := UserRulePattern(entry)
+		if repeat := time.Since(started); again == nil || again.Error() != err.Error() || repeat > first/10 {
+			t.Errorf("second call took %v after %v, error %v; want the cached refusal", repeat, first, again)
+		}
+	}
+}
+
+// Every edited template can bring new entries; the rewrite cache must not grow without bound.
+func TestUserRuleRewriteCacheStaysBounded(t *testing.T) {
+	for i := range maxCachedUserRuleRewrites + 10 {
+		if _, err := UserRulePattern(fmt.Sprintf("bounded-%d", i)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cached := 0
+	userRuleRewrites.Range(func(any, any) bool { cached++; return true })
+	if cached > maxCachedUserRuleRewrites {
+		t.Fatalf("rewrite cache holds %d entries, want at most %d", cached, maxCachedUserRuleRewrites)
 	}
 }

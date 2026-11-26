@@ -1,10 +1,12 @@
 package xray
 
 import (
+	"errors"
 	"fmt"
 	"regexp"
 	"regexp/syntax"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -89,9 +91,37 @@ var (
 	noMatch        = &syntax.Regexp{Op: syntax.OpNoMatch}
 )
 
+type userRuleRewrite struct {
+	pattern string
+	err     error
+}
+
+// userRuleRewrites caches rewrites by entry: a pathological one costs seconds and the watchdog
+// regenerates the config every few seconds. Capped so edited templates cannot grow it forever.
+var (
+	userRuleRewrites     sync.Map
+	userRuleRewriteCount atomic.Int64
+)
+
+const maxCachedUserRuleRewrites = 4096
+
 // UserRulePattern rewrites one routing-rule user entry so it matches the panel email both bare
 // and as a per-inbound name. An entry the core cannot compile stays as is (it matches nobody).
 func UserRulePattern(entry string) (string, error) {
+	if cached, ok := userRuleRewrites.Load(entry); ok {
+		rewrite := cached.(userRuleRewrite)
+		return rewrite.pattern, rewrite.err
+	}
+	pattern, err := rewriteUserRule(entry)
+	if userRuleRewriteCount.Add(1) > maxCachedUserRuleRewrites {
+		userRuleRewrites.Clear()
+		userRuleRewriteCount.Store(1)
+	}
+	userRuleRewrites.Store(entry, userRuleRewrite{pattern, err})
+	return pattern, err
+}
+
+func rewriteUserRule(entry string) (string, error) {
 	pattern, isRegexp := strings.CutPrefix(entry, userRulePrefix)
 	if entry == "" || (isRegexp && pattern == "") {
 		return entry, nil
@@ -108,9 +138,23 @@ func UserRulePattern(entry string) (string, error) {
 	bareName := concat(slashFreeRunes, withoutSlash(re), slashFreeRunes, endText)
 	rewritten := concat(beginText, alternate(inboundName, bareName)).String()
 	if _, err := regexp.Compile(rewritten); err != nil {
-		return "", fmt.Errorf("routing rule user %q cannot be matched against per-inbound client names: %w", entry, err)
+		// The parse error quotes the whole rewrite (tens of KB); its code alone says why.
+		reason := err.Error()
+		if syntaxErr := (*syntax.Error)(nil); errors.As(err, &syntaxErr) {
+			reason = string(syntaxErr.Code)
+		}
+		return "", fmt.Errorf("routing rule user %s cannot be matched against per-inbound client names: %s",
+			shortEntry(entry), reason)
 	}
 	return userRulePrefix + rewritten, nil
+}
+
+// shortEntry quotes entry for an error message, cut to its first 48 runes when longer than 64.
+func shortEntry(entry string) string {
+	if runes := []rune(entry); len(runes) > 64 {
+		return fmt.Sprintf("%q… (%d bytes)", string(runes[:48]), len(entry))
+	}
+	return strconv.Quote(entry)
 }
 
 // matchBeforeSuffix returns re followed by next, with re's end-of-text anchors holding where the
