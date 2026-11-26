@@ -1,0 +1,115 @@
+---
+title: Per-inbound Client Names
+description: Why clients reach Xray as email/inbound-tag, how routing user rules are rewritten or refused, and how to check and recover a template before and after upgrading.
+icon: Tags
+---
+
+The panel hands every client to Xray under one name per inbound:
+`<email>/<inbound tag>`. A client attached to the inbounds `inbound-443` and
+`inbound-8443` is `alice/inbound-443` on one and `alice/inbound-8443` on the
+other. Xray counts traffic per user name, so this split is what lets the panel
+tell which inbound — and therefore which landing exit — a client's traffic used.
+
+The panel maps these names back to the email everywhere it reads them: traffic
+stats, online users and the access log. You keep writing panel emails; the
+suffix only shows up in Xray's own output, for example in `access.log` lines.
+
+## How routing user rules are rewritten
+
+Routing rules in the Xray template that select clients with `user` are written
+against panel emails. When the panel generates the Xray config it rewrites each
+entry so it keeps matching the same clients under their new names:
+
+- **A plain name** such as `alice` matches `alice` and `alice/<any inbound tag>`,
+  and nothing else (not `alice2`, not `alice/x/inbound-1`).
+- **A regular expression** such as `regexp:^vip-` keeps its match set on the
+  email: it matches a per-inbound name only when the part before the inbound
+  tag matches. `regexp:443` matches `bob443/inbound-1` but not
+  `alice/inbound-443`.
+- **A comma-separated string** such as `"user": "alice,bob"` is split the way
+  Xray splits it, then each name is rewritten.
+
+The stored template is not changed; only the generated config carries the
+rewritten rules.
+
+### Rules that are refused
+
+A few regular expressions cannot be rewritten exactly within Go's regexp limits:
+for example a counted repeat that contains `$` with a large count, such as
+`regexp:(?:e$|a){2,1000}`, or a pattern nested close to 1000 levels deep.
+Passing such an entry to Xray unchanged would let it match the inbound suffix,
+and dropping it would make the rule match nobody, so the panel refuses it
+instead:
+
+- **Saving** the Xray settings fails with an error that names the entry.
+- **An already saved template** (for example one saved before upgrading) keeps
+  Xray from starting until the rule is fixed.
+
+Ordinary expressions are not affected — including long repeats without `$`
+inside, such as `regexp:^\w{1,1000}$`.
+
+## Before upgrading: check the saved template
+
+Everything the rewrite reads is in the `xrayTemplateConfig` setting. To list
+every user entry without changing anything:
+
+```bash title="list routing user entries (read-only)"
+sqlite3 -readonly /etc/x-ui/x-ui.db "
+  SELECT j.value FROM settings, json_tree(settings.value, '\$.routing.rules') AS j
+  WHERE settings.key = 'xrayTemplateConfig' AND j.type = 'text'
+    AND (j.key = 'user' OR j.path LIKE '%].user')"
+```
+
+It prints one entry per line (a comma-separated string as one line). Plain names and everyday expressions need nothing. Look closer only at
+`regexp:` entries that put `$` inside `{n,m}` with a large `m`, or that nest
+groups hundreds of levels deep; rewrite them before upgrading (for example,
+move the `$` out of the repeat).
+
+## Symptoms after upgrading
+
+The panel itself runs, but Xray does not, and the panel log shows:
+
+```text title="panel log"
+start xray failed: routing rule user "regexp:(?:e$|a){2,1000}" cannot be matched against per-inbound client names: expression nests too deeply
+Restart xray failed: routing rule user "regexp:(?:e$|a){2,1000}" cannot be matched against per-inbound client names: expression nests too deeply
+```
+
+Search for `cannot be matched against per-inbound client names`. The watchdog
+keeps retrying, but logs an unchanged failure only once; an entry longer than 64
+characters is shown cut short with its length.
+
+## Recovering
+
+**From the panel (preferred).** Open the Xray settings, edit or remove the
+named rule in the routing section and save. Saving checks the rules again, so a
+remaining bad entry is reported at once; once the save succeeds the watchdog
+starts Xray within a few seconds (or restart Xray from the overview).
+
+**From the database**, if you cannot use the panel. Stop the panel and back up
+the database first (see [Backup & Restore](/docs/operations/backup-restore)):
+
+```bash title="edit the template in the database"
+cp /etc/x-ui/x-ui.db /root/x-ui-before-template-fix.db
+sqlite3 /etc/x-ui/x-ui.db \
+  "SELECT value FROM settings WHERE key = 'xrayTemplateConfig'" > template.json
+# edit template.json: fix or remove the named user entry
+sqlite3 /etc/x-ui/x-ui.db \
+  "UPDATE settings SET value = readfile('template.json') WHERE key = 'xrayTemplateConfig'"
+```
+
+Then start the panel again.
+
+## Rolling back
+
+Going back to a release without per-inbound names is a binary swap. One caveat:
+the panel records, once, when its Xray first ran with per-inbound names
+(setting `xrayInboundNamesSince`) and uses it to read older `access.log` lines.
+If you roll back and later upgrade again, rotate the access log first, or delete
+that setting while the panel is stopped.
+
+If the release you are leaving also records traffic per landing exit, its
+traffic tables cannot be read by an older binary: never start the older binary
+directly on the upgraded database. Follow the backup-before-deploy and restore
+runbook of that release ([PR #19](https://github.com/TingChieh/FluxPanel/pull/19),
+"Migration and rollback runbook") together with
+[Backup & Restore](/docs/operations/backup-restore).

@@ -1,0 +1,95 @@
+---
+title: 按入站命名客户端
+description: 为什么客户端在 Xray 里叫 email/入站标签，路由 user 规则如何被改写或拒绝，以及升级前后如何检查和恢复模板。
+icon: Tags
+---
+
+面板把每个客户端交给 Xray 时，每个入站各用一个名字：`<email>/<入站标签>`。
+挂在 `inbound-443` 和 `inbound-8443` 两个入站上的客户端，在前者叫
+`alice/inbound-443`，在后者叫 `alice/inbound-8443`。Xray 按用户名分别计流量，
+所以这样拆开，面板才能分清客户端的流量走的是哪个入站，也就是哪个落地出口。
+
+面板在读取这些名字的地方都会还原成 email：流量统计、在线用户、访问日志。
+你照常填写面板 email；后缀只出现在 Xray 自己的输出里，比如 `access.log` 的日志行。
+
+## 路由 user 规则如何改写
+
+Xray 模板里用 `user` 选择客户端的路由规则，写的是面板 email。面板生成 Xray
+配置时会逐条改写，让它在新名字下仍匹配同样的客户端：
+
+- **普通名字**，如 `alice`，匹配 `alice` 和 `alice/<任意入站标签>`，不匹配别的
+  （不匹配 `alice2`，也不匹配 `alice/x/inbound-1`）。
+- **正则表达式**，如 `regexp:^vip-`，保持它对 email 的匹配集合：只有入站标签之前的
+  部分匹配时，才算匹配这个按入站命名的名字。`regexp:443` 匹配 `bob443/inbound-1`，
+  不匹配 `alice/inbound-443`。
+- **逗号分隔的字符串**，如 `"user": "alice,bob"`，先按 Xray 的方式拆开，再逐个改写。
+
+保存的模板本身不变，只有生成的配置里是改写后的规则。
+
+### 会被拒绝的规则
+
+少数正则表达式无法在 Go 正则的限制内精确改写，例如包含 `$` 且次数很大的计数重复
+（`regexp:(?:e$|a){2,1000}`），或者嵌套接近 1000 层的表达式。原样交给 Xray 会让它
+命中入站后缀，丢掉又会让规则谁都不匹配，所以面板会拒绝：
+
+- **保存** Xray 设置会失败，错误信息点名这条规则。
+- **已经保存的模板**（例如升级前保存的）会让 Xray 无法启动，直到规则改好。
+
+普通表达式不受影响，包括重复里不含 `$` 的长重复，例如 `regexp:^\w{1,1000}$`。
+
+## 升级前：检查已保存的模板
+
+改写只读取 `xrayTemplateConfig` 这项设置。下面的命令只读地列出所有 user 条目：
+
+```bash title="列出路由 user 条目（只读）"
+sqlite3 -readonly /etc/x-ui/x-ui.db "
+  SELECT j.value FROM settings, json_tree(settings.value, '\$.routing.rules') AS j
+  WHERE settings.key = 'xrayTemplateConfig' AND j.type = 'text'
+    AND (j.key = 'user' OR j.path LIKE '%].user')"
+```
+
+每行一个条目（逗号分隔的字符串占一行）。普通名字和常见正则不用处理。只需细看把 `$` 放在大次数 `{n,m}` 里、或者分组嵌套
+几百层的 `regexp:` 条目，升级前改写它们（例如把 `$` 移到重复外面）。
+
+## 升级后的症状
+
+面板本身在运行，但 Xray 没有起来，面板日志里有：
+
+```text title="面板日志"
+start xray failed: routing rule user "regexp:(?:e$|a){2,1000}" cannot be matched against per-inbound client names: expression nests too deeply
+Restart xray failed: routing rule user "regexp:(?:e$|a){2,1000}" cannot be matched against per-inbound client names: expression nests too deeply
+```
+
+搜索 `cannot be matched against per-inbound client names` 即可。看门狗会一直重试，
+但同样的失败只记一次；超过 64 个字符的条目会截短显示并附上长度。
+
+## 恢复
+
+**在面板里改（推荐）。** 打开 Xray 设置，在路由部分修改或删除被点名的规则后保存。
+保存时会重新检查规则，剩下的问题条目会立即报出来；保存成功后，看门狗会在几秒内拉起
+Xray（也可以在概览页手动重启 Xray）。
+
+**改数据库**，在无法使用面板时。先停面板并备份数据库（见
+[备份与恢复](/docs/operations/backup-restore)）：
+
+```bash title="在数据库里修改模板"
+cp /etc/x-ui/x-ui.db /root/x-ui-before-template-fix.db
+sqlite3 /etc/x-ui/x-ui.db \
+  "SELECT value FROM settings WHERE key = 'xrayTemplateConfig'" > template.json
+# 编辑 template.json：修改或删除被点名的 user 条目
+sqlite3 /etc/x-ui/x-ui.db \
+  "UPDATE settings SET value = readfile('template.json') WHERE key = 'xrayTemplateConfig'"
+```
+
+然后重新启动面板。
+
+## 回滚
+
+回到没有按入站命名的版本只需换回二进制。有一点要注意：面板会记录一次 Xray
+首次以按入站命名运行的时间（设置项 `xrayInboundNamesSince`），用来解读更早的
+`access.log` 日志行。如果回滚后又再次升级，请先轮转访问日志，或在面板停止时删除这项设置。
+
+如果你要离开的版本还按落地出口记录流量，旧版二进制读不了它的流量表：绝不能让旧版
+二进制直接在升级后的数据库上启动。请按该版本的“部署前备份、出问题恢复”流程操作
+（[PR #19](https://github.com/TingChieh/FluxPanel/pull/19) 中的
+“Migration and rollback runbook”），并参考 [备份与恢复](/docs/operations/backup-restore)。
