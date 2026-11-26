@@ -9,6 +9,8 @@ import (
 	"sync/atomic"
 	"time"
 	"unicode"
+
+	"github.com/TingChieh/FluxPanel/internal/logger"
 )
 
 const inboundIdentitySep = "/"
@@ -106,7 +108,13 @@ func UserRulePattern(entry string) string {
 	// The core searches the whole name; only a match inside the email part may count.
 	inboundName := matchBeforeSuffix(concat(anyRunes, re, anyRunes), tagSuffix, tagSuffix)
 	bareName := concat(slashFreeRunes, withoutSlash(re), slashFreeRunes, endText)
-	return userRulePrefix + concat(beginText, alternate(inboundName, bareName)).String()
+	rewritten := concat(beginText, alternate(inboundName, bareName)).String()
+	if _, err := regexp.Compile(rewritten); err != nil {
+		// The core would drop it silently; as written it at least still matches the bare email.
+		logger.Warning("routing user rule", entry, "kept as written, its per-inbound form does not compile:", err)
+		return entry
+	}
+	return userRulePrefix + rewritten
 }
 
 // matchBeforeSuffix returns re followed by next, with re's end-of-text anchors holding where the

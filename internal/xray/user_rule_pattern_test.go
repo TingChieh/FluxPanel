@@ -2,6 +2,7 @@ package xray
 
 import (
 	"regexp"
+	"strings"
 	"testing"
 
 	"github.com/xtls/xray-core/app/router"
@@ -43,6 +44,23 @@ func TestUserRulePatternKeepsTheRegexpMatchSetOfTheEmail(t *testing.T) {
 			if got := matcher.Apply(userContext{user: email}); got != want {
 				t.Errorf("regexp:%s on bare %q matched = %v, want %v", pattern, email, got, want)
 			}
+		}
+	}
+}
+
+// The core silently drops a user entry it cannot compile, so a rewrite past Go's regexp limits
+// must hand the core the entry as written rather than a pattern that matches nobody.
+func TestUserRulePatternKeepsAnEntryWhoseRewriteCannotCompile(t *testing.T) {
+	for _, pattern := range []string{
+		`(?:e$|a){2,1000}`,
+		strings.Repeat("(", 998) + "a" + strings.Repeat(")", 998),
+	} {
+		entry := userRulePrefix + pattern
+		if _, err := regexp.Compile(pattern); err != nil {
+			t.Fatalf("test pattern must compile as written: %v", err)
+		}
+		if got := UserRulePattern(entry); got != entry {
+			t.Errorf("UserRulePattern(%.40q) = %.60q, want the entry as written", entry, got)
 		}
 	}
 }
