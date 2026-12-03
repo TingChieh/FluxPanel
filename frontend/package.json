@@ -76,7 +76,7 @@
     "msw": "^3.0.7",
     "oxfmt": "0.78.0",
     "oxlint": "1.90.0",
-    "oxlint-tsgolint": "^7.0.2006",
+    "oxlint-tsgolint": "^7.0.2009",
     "playwright": "^1.65.1",
     "storybook": "^10.6.7",
     "typescript": "7.0.2",
