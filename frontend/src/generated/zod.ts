@@ -979,6 +979,24 @@ export const InboundTrafficSummarySchema = z.object({
 });
 export type InboundTrafficSummary = z.infer<typeof InboundTrafficSummarySchema>;
 
+export const LandingAliasSchema = z.object({
+  label: z.string().optional(),
+  landingTag: z.string(),
+  outboundTag: z.string(),
+});
+export type LandingAlias = z.infer<typeof LandingAliasSchema>;
+
+export const LandingAliasConfigSchema = z.object({
+  aliases: z.array(z.lazy(() => LandingAliasSchema)),
+  knownTags: z.array(z.string()),
+});
+export type LandingAliasConfig = z.infer<typeof LandingAliasConfigSchema>;
+
+export const LandingAliasSaveRequestSchema = z.object({
+  aliases: z.array(z.lazy(() => LandingAliasSchema)),
+});
+export type LandingAliasSaveRequest = z.infer<typeof LandingAliasSaveRequestSchema>;
+
 export const LiveSpeedSchema = z.object({
   down: z.number().int(),
   up: z.number().int(),

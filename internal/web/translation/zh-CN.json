@@ -2213,7 +2213,22 @@
       "unassigned": "未分配",
       "seriesAll": "全部流量",
       "seriesSelect": "曲线",
-      "retry": "重试"
+      "retry": "重试",
+      "landingAliases": {
+        "button": "落地合并",
+        "title": "把出站合并到落地",
+        "hint": "把多个出站 tag 计为同一个落地，例如经不同中转线路到达同一台落地机。只改变流量统计的分组：Xray 出站和路由保持不变、不会重启，历史流量也按新对照重新归组。删除某行即恢复拆开显示。",
+        "outboundTag": "出站 tag",
+        "landingTag": "计入落地",
+        "label": "显示名",
+        "labelPlaceholder": "可选",
+        "add": "添加对照",
+        "empty": "暂无对照：每个出站各自作为一个落地。",
+        "tagRequired": "请选择或填写出站 tag",
+        "landingRequired": "请选择或填写要计入的落地",
+        "saved": "落地对照已保存",
+        "saveFailed": "保存落地对照失败"
+      }
     }
   },
   "tgbot": {

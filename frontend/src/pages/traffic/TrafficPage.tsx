@@ -25,6 +25,7 @@ import {
   ClusterOutlined,
   LeftOutlined,
   LineChartOutlined,
+  MergeCellsOutlined,
   RightOutlined,
   TeamOutlined,
   ThunderboltOutlined,
@@ -54,6 +55,7 @@ import TrafficAccountDrawer, {
   type TrafficWindow,
 } from './TrafficAccountDrawer';
 import LandingMatrixTable from './LandingMatrixTable';
+import LandingAliasModal from './LandingAliasModal';
 import { childEmailsByAccount, mergeLiveForEmails, shiftAnchor } from './landingMatrix';
 import './TrafficPage.css';
 
@@ -85,6 +87,7 @@ export default function TrafficPage() {
   // Set when a child is opened from the account drawer, which owns its own period and anchor.
   const [clientWindow, setClientWindow] = useState<TrafficWindow | null>(null);
   const [viewChoice, setViewChoice] = useState<TrafficView | null>(null);
+  const [aliasesOpen, setAliasesOpen] = useState(false);
 
   const live = useLiveTrafficSpeeds();
 
@@ -407,6 +410,12 @@ export default function TrafficPage() {
                   {t('pages.traffic.backToCurrent')}
                 </Button>
               )}
+              <Button
+                icon={<MergeCellsOutlined aria-hidden />}
+                onClick={() => setAliasesOpen(true)}
+              >
+                {t('pages.traffic.landingAliases.button')}
+              </Button>
             </Space>
           </div>
 
@@ -846,6 +855,7 @@ export default function TrafficPage() {
             }}
             onSelectClient={(email) => setDrawerTarget({ kind: 'client', email })}
           />
+          {aliasesOpen && <LandingAliasModal onClose={() => setAliasesOpen(false)} />}
           <TrafficAccountDrawer
             target={accountTarget}
             period={period}

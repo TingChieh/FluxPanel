@@ -3254,6 +3254,26 @@ export const sections: readonly Section[] = [
         ],
         responseSchema: 'TrafficLandingExport',
       },
+      {
+        method: 'GET',
+        path: '/panel/api/traffic/landingAliases',
+        summary:
+          'Return the outbound-tag → landing aliases that traffic reports merge by, plus the exit tags the editor can offer.',
+        description:
+          'knownTags lists the outbound and balancer tags of the running core, landing tags that carried traffic on any node in the last 7 days, and the tags logical-account children are bound to; direct, blocked and legacy are never offered.',
+        responseSchema: 'LandingAliasConfig',
+      },
+      {
+        method: 'POST',
+        path: '/panel/api/traffic/landingAliases',
+        summary: 'Replace the whole outbound-tag → landing alias table used by traffic reports.',
+        description:
+          'Applied only when traffic is read: every landing view (client and account breakdowns, the account × landing matrix, per-landing series and speeds, node rows split from landingExport) sums the aliased tags into their landing. Xray, routing and the stored ledger are untouched, so nothing restarts, and clearing the table brings back the split view. Tags are trimmed and saved sorted. Rejected: an empty, reserved (direct, blocked, legacy) or repeated outbound tag; an empty or reserved landing; a tag mapped to itself; a chain (a landing that is itself an aliased tag — aliases resolve exactly one hop); and two different labels for one landing.',
+        requestSchema: { $ref: '#/components/schemas/LandingAliasSaveRequest' },
+        body: '{\n  "aliases": [\n    { "outboundTag": "to-relay-exit-a", "landingTag": "to-exit-a", "label": "Exit A" }\n  ]\n}',
+        responseSchema: 'LandingAlias',
+        responseSchemaArray: true,
+      },
     ],
   },
 

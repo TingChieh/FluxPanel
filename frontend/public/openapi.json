@@ -4074,6 +4074,69 @@
         ],
         "type": "object"
       },
+      "LandingAlias": {
+        "description": "LandingAlias folds one routing exit into another landing in traffic reports only;\nXray never reads it, and the ledger keeps the raw exit tag.",
+        "properties": {
+          "label": {
+            "example": "Exit A",
+            "type": "string"
+          },
+          "landingTag": {
+            "example": "to-exit-a",
+            "type": "string"
+          },
+          "outboundTag": {
+            "example": "to-relay-exit-a",
+            "type": "string"
+          }
+        },
+        "required": [
+          "landingTag",
+          "outboundTag"
+        ],
+        "type": "object"
+      },
+      "LandingAliasConfig": {
+        "description": "LandingAliasConfig is returned by GET /panel/api/traffic/landingAliases.",
+        "properties": {
+          "aliases": {
+            "items": {
+              "$ref": "#/components/schemas/LandingAlias"
+            },
+            "type": "array"
+          },
+          "knownTags": {
+            "example": [
+              "to-exit-a",
+              "to-relay-exit-a"
+            ],
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "aliases",
+          "knownTags"
+        ],
+        "type": "object"
+      },
+      "LandingAliasSaveRequest": {
+        "description": "LandingAliasSaveRequest is the body of POST /panel/api/traffic/landingAliases.",
+        "properties": {
+          "aliases": {
+            "items": {
+              "$ref": "#/components/schemas/LandingAlias"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "aliases"
+        ],
+        "type": "object"
+      },
       "LiveSpeed": {
         "description": "LiveSpeed holds instantaneous upload and download rates in bytes per second.",
         "properties": {
@@ -19963,6 +20026,118 @@
                     ],
                     "sinceHour": 1764000000
                   }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/panel/api/traffic/landingAliases": {
+      "get": {
+        "tags": [
+          "Traffic Analytics"
+        ],
+        "summary": "Return the outbound-tag → landing aliases that traffic reports merge by, plus the exit tags the editor can offer.",
+        "operationId": "get_panel_api_traffic_landingAliases",
+        "description": "knownTags lists the outbound and balancer tags of the running core, landing tags that carried traffic on any node in the last 7 days, and the tags logical-account children are bound to; direct, blocked and legacy are never offered.",
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean"
+                    },
+                    "msg": {
+                      "type": "string"
+                    },
+                    "obj": {
+                      "$ref": "#/components/schemas/LandingAliasConfig"
+                    }
+                  }
+                },
+                "example": {
+                  "success": true,
+                  "obj": {
+                    "aliases": [
+                      {
+                        "label": "Exit A",
+                        "landingTag": "to-exit-a",
+                        "outboundTag": "to-relay-exit-a"
+                      }
+                    ],
+                    "knownTags": [
+                      "to-exit-a",
+                      "to-relay-exit-a"
+                    ]
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "Traffic Analytics"
+        ],
+        "summary": "Replace the whole outbound-tag → landing alias table used by traffic reports.",
+        "operationId": "post_panel_api_traffic_landingAliases",
+        "description": "Applied only when traffic is read: every landing view (client and account breakdowns, the account × landing matrix, per-landing series and speeds, node rows split from landingExport) sums the aliased tags into their landing. Xray, routing and the stored ledger are untouched, so nothing restarts, and clearing the table brings back the split view. Tags are trimmed and saved sorted. Rejected: an empty, reserved (direct, blocked, legacy) or repeated outbound tag; an empty or reserved landing; a tag mapped to itself; a chain (a landing that is itself an aliased tag — aliases resolve exactly one hop); and two different labels for one landing.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LandingAliasSaveRequest"
+              },
+              "example": {
+                "aliases": [
+                  {
+                    "outboundTag": "to-relay-exit-a",
+                    "landingTag": "to-exit-a",
+                    "label": "Exit A"
+                  }
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean"
+                    },
+                    "msg": {
+                      "type": "string"
+                    },
+                    "obj": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/LandingAlias"
+                      }
+                    }
+                  }
+                },
+                "example": {
+                  "success": true,
+                  "obj": [
+                    {
+                      "label": "Exit A",
+                      "landingTag": "to-exit-a",
+                      "outboundTag": "to-relay-exit-a"
+                    }
+                  ]
                 }
               }
             }

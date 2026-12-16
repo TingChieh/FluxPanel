@@ -57,6 +57,7 @@ export const keys = {
     landings: (params: unknown) => ['traffic', 'landings', params] as const,
     accountDetail: (accountId: number, period: string, anchor: string) =>
       ['traffic', 'accountDetail', accountId, period, anchor] as const,
+    landingAliases: () => ['traffic', 'landingAliases'] as const,
   },
   xray: {
     root: () => ['xray'] as const,

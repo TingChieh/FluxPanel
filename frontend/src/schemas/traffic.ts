@@ -1,5 +1,8 @@
 import { z } from 'zod';
 import {
+  LandingAliasConfigSchema,
+  LandingAliasSaveRequestSchema,
+  LandingAliasSchema,
   LiveSpeedSchema,
   TrafficAccountChildItemSchema,
   TrafficAccountDetailResponseSchema,
@@ -24,6 +27,9 @@ import {
 } from '@/generated/zod';
 
 export {
+  LandingAliasConfigSchema,
+  LandingAliasSaveRequestSchema,
+  LandingAliasSchema,
   LiveSpeedSchema,
   TrafficAccountChildItemSchema,
   TrafficAccountDetailResponseSchema,
@@ -73,3 +79,16 @@ export type TrafficLandingBreakdownItem = z.infer<typeof TrafficLandingBreakdown
 export type TrafficAccountChildItem = z.infer<typeof TrafficAccountChildItemSchema>;
 export type TrafficAccountDetailResponse = z.infer<typeof TrafficAccountDetailResponseSchema>;
 export type TrafficLandingSeries = z.infer<typeof TrafficLandingSeriesSchema>;
+export type LandingAlias = z.infer<typeof LandingAliasSchema>;
+export type LandingAliasConfig = z.infer<typeof LandingAliasConfigSchema>;
+export type LandingAliasSaveRequest = z.infer<typeof LandingAliasSaveRequestSchema>;
+
+export const LandingAliasRowSchema = LandingAliasSchema.extend({
+  outboundTag: z.string().trim().min(1, 'pages.traffic.landingAliases.tagRequired'),
+  landingTag: z.string().trim().min(1, 'pages.traffic.landingAliases.landingRequired'),
+  label: z.string(),
+});
+export type LandingAliasRow = z.infer<typeof LandingAliasRowSchema>;
+
+export const LandingAliasFormSchema = z.object({ aliases: z.array(LandingAliasRowSchema) });
+export type LandingAliasFormValues = z.infer<typeof LandingAliasFormSchema>;

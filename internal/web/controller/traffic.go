@@ -32,6 +32,8 @@ func (tc *TrafficController) initRouter(g *gin.RouterGroup) {
 	g.GET("/landings", tc.landings)
 	g.GET("/account/:id", tc.accountDetail)
 	g.GET("/landingExport", tc.landingExport)
+	g.GET("/landingAliases", tc.getLandingAliases)
+	g.POST("/landingAliases", tc.saveLandingAliases)
 }
 
 func writeTrafficError(c *gin.Context, err error) {
@@ -151,6 +153,29 @@ func (tc *TrafficController) landingExport(c *gin.Context) {
 		return
 	}
 	jsonObj(c, res, nil)
+}
+
+func (tc *TrafficController) getLandingAliases(c *gin.Context) {
+	res, err := tc.trafficService.GetLandingAliases()
+	if err != nil {
+		writeTrafficError(c, err)
+		return
+	}
+	jsonObj(c, res, nil)
+}
+
+func (tc *TrafficController) saveLandingAliases(c *gin.Context) {
+	var req service.LandingAliasSaveRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		jsonMsg(c, I18nWeb(c, "pages.traffic.landingAliases.saveFailed"), err)
+		return
+	}
+	saved, err := tc.trafficService.SaveLandingAliases(req.Aliases)
+	if err != nil {
+		jsonMsg(c, I18nWeb(c, "pages.traffic.landingAliases.saveFailed"), err)
+		return
+	}
+	jsonMsgObj(c, I18nWeb(c, "pages.traffic.landingAliases.saved"), saved, nil)
 }
 
 func (tc *TrafficController) accountDetail(c *gin.Context) {

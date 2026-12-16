@@ -2213,7 +2213,22 @@
       "unassigned": "Not assigned",
       "seriesAll": "All traffic",
       "seriesSelect": "Series",
-      "retry": "Retry"
+      "retry": "Retry",
+      "landingAliases": {
+        "button": "Merge landings",
+        "title": "Merge outbounds into landings",
+        "hint": "Count several outbound tags as one landing, such as relay lines that end at the same exit. Only the grouping in traffic reports changes: Xray outbounds and routing stay as they are, nothing restarts, and past traffic is regrouped too. Delete a row to split it again.",
+        "outboundTag": "Outbound tag",
+        "landingTag": "Counts as landing",
+        "label": "Display name",
+        "labelPlaceholder": "Optional",
+        "add": "Add mapping",
+        "empty": "No mappings yet: every outbound is its own landing.",
+        "tagRequired": "Pick or type an outbound tag",
+        "landingRequired": "Pick or type the landing it counts as",
+        "saved": "Landing mappings saved",
+        "saveFailed": "Failed to save landing mappings"
+      }
     }
   },
   "tgbot": {
