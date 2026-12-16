@@ -2227,7 +2227,11 @@
         "tagRequired": "Pick or type an outbound tag",
         "landingRequired": "Pick or type the landing it counts as",
         "saved": "Landing mappings saved",
-        "saveFailed": "Failed to save landing mappings"
+        "saveFailed": "Failed to save landing mappings",
+        "loadFailed": "Failed to load landing mappings",
+        "changedElsewhere": "The stored mappings changed after this editor opened. Load them to drop your edits, or keep your edits to replace them when you save.",
+        "loadStored": "Load stored mappings",
+        "keepEdits": "Keep my edits"
       }
     }
   },

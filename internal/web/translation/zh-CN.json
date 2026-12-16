@@ -2227,7 +2227,11 @@
         "tagRequired": "请选择或填写出站 tag",
         "landingRequired": "请选择或填写要计入的落地",
         "saved": "落地对照已保存",
-        "saveFailed": "保存落地对照失败"
+        "saveFailed": "保存落地对照失败",
+        "loadFailed": "加载落地对照失败",
+        "changedElsewhere": "打开编辑器后，已保存的对照被改动了。可以载入最新对照（放弃你的修改），或保留你的修改并在保存时覆盖。",
+        "loadStored": "载入最新对照",
+        "keepEdits": "保留我的修改"
       }
     }
   },

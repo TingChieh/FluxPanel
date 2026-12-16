@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { MemoryRouter } from 'react-router';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -72,32 +72,43 @@ const stored: LandingAliasConfig = {
 
 function mockTrafficApi(saveResult: Msg<unknown>) {
   const gets: string[] = [];
+  let aliasesReply: Msg<unknown> = new Msg(true, '', stored);
   vi.spyOn(HttpUtil, 'get').mockImplementation(async (url: string) => {
     gets.push(url);
     if (url.startsWith('/panel/api/traffic/overview')) return new Msg(true, '', overview);
     if (url.startsWith('/panel/api/traffic/clients')) {
       return new Msg(true, '', { total: 0, page: 1, pageSize: 25, periodTotal: 0, items: [] });
     }
-    if (url === '/panel/api/traffic/landingAliases') return new Msg(true, '', stored);
+    if (url === '/panel/api/traffic/landingAliases') return aliasesReply;
     return new Msg(true, '', {});
   });
   const post = vi.spyOn(HttpUtil, 'post').mockResolvedValue(saveResult);
   const clientFetches = () => gets.filter((u) => u.startsWith('/panel/api/traffic/clients')).length;
-  return { post, clientFetches };
+  const replyAliases = (reply: Msg<unknown>) => {
+    aliasesReply = reply;
+  };
+  return { post, clientFetches, replyAliases };
 }
 
-async function openEditor() {
+function renderTrafficPage() {
+  // Reads stay fresh for 30s, as in the app's client, so a reopened editor meets a warm cache.
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: 30_000 } },
+  });
   render(
     <ThemeProvider>
-      <QueryClientProvider
-        client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}
-      >
+      <QueryClientProvider client={queryClient}>
         <MemoryRouter initialEntries={['/traffic']}>
           <TrafficPage />
         </MemoryRouter>
       </QueryClientProvider>
     </ThemeProvider>,
   );
+  return queryClient;
+}
+
+async function openEditor() {
+  const queryClient = renderTrafficPage();
   fireEvent.click(await screen.findByRole('button', { name: /Merge landings/ }));
   const dialog = await screen.findByRole('dialog');
   await waitFor(() =>
@@ -106,8 +117,29 @@ async function openEditor() {
       'to-relay-exit-a',
     ),
   );
-  return dialog;
+  const refetchAliases = () =>
+    act(() => queryClient.refetchQueries({ queryKey: ['traffic', 'landingAliases'] }));
+  return { dialog, refetchAliases };
 }
+
+function draftEdits(dialog: HTMLElement) {
+  fireEvent.change(within(dialog).getByLabelText('Display name 1'), {
+    target: { value: 'draft' },
+  });
+  addRow(dialog, 'to-relay-exit-b', 'to-exit-b');
+}
+
+const draftTable = {
+  aliases: [
+    { outboundTag: 'to-relay-exit-a', landingTag: 'to-exit-a', label: 'draft' },
+    { outboundTag: 'to-relay-exit-b', landingTag: 'to-exit-b', label: '' },
+  ],
+};
+
+const saveButton = (dialog: HTMLElement) => within(dialog).getByRole('button', { name: /Save/ });
+
+const optionTexts = () =>
+  Array.from(document.querySelectorAll('.ant-select-item-option')).map((o) => o.textContent);
 
 function addRow(dialog: HTMLElement, outboundTag: string, landingTag: string) {
   fireEvent.click(within(dialog).getByRole('button', { name: /Add mapping/ }));
@@ -128,7 +160,7 @@ describe('Traffic landing alias editor', () => {
   // landings only show up after a manual reload.
   it('saves the whole table and refreshes the traffic views', async () => {
     const { post, clientFetches } = mockTrafficApi(new Msg(true, 'Landing mappings saved', []));
-    const dialog = await openEditor();
+    const { dialog } = await openEditor();
     await waitFor(() => expect(clientFetches()).toBeGreaterThan(0));
     const fetchesBeforeSave = clientFetches();
 
@@ -156,7 +188,7 @@ describe('Traffic landing alias editor', () => {
     const { post, clientFetches } = mockTrafficApi(
       new Msg(false, 'invalid landing alias: "to-relay-exit-b" is mapped to itself'),
     );
-    const dialog = await openEditor();
+    const { dialog } = await openEditor();
     await waitFor(() => expect(clientFetches()).toBeGreaterThan(0));
     const fetchesBeforeSave = clientFetches();
 
@@ -175,12 +207,141 @@ describe('Traffic landing alias editor', () => {
   // An empty row is a typing slip, not a request: block it inline rather than send it.
   it('blocks a row without an outbound tag before posting', async () => {
     const { post } = mockTrafficApi(new Msg(true, '', []));
-    const dialog = await openEditor();
+    const { dialog } = await openEditor();
 
     addRow(dialog, '', 'to-exit-b');
     fireEvent.click(within(dialog).getByRole('button', { name: 'Save' }));
 
     expect(await within(dialog).findByText('Pick or type an outbound tag')).toBeTruthy();
+    expect(post).not.toHaveBeenCalled();
+  });
+
+  // The panel refetches on focus; a refresh that only brings new suggestions must not
+  // throw away rows the admin is still typing.
+  it('keeps unsaved edits when a refetch only brings new suggestions', async () => {
+    const { post, replyAliases } = mockTrafficApi(new Msg(true, '', []));
+    const { dialog, refetchAliases } = await openEditor();
+    draftEdits(dialog);
+
+    replyAliases(new Msg(true, '', { ...stored, knownTags: [...stored.knownTags, 'to-new-exit'] }));
+    await refetchAliases();
+
+    expect(within(dialog).getByLabelText('Display name 1')).toHaveProperty('value', 'draft');
+    expect(within(dialog).getByLabelText('Outbound tag 2')).toHaveProperty(
+      'value',
+      'to-relay-exit-b',
+    );
+    const landing2 = within(dialog).getByLabelText('Counts as landing 2');
+    fireEvent.focus(landing2);
+    fireEvent.change(landing2, { target: { value: 'new' } });
+    await waitFor(() => expect(optionTexts()).toContain('to-new-exit'));
+    fireEvent.change(within(dialog).getByLabelText('Counts as landing 2'), {
+      target: { value: 'to-exit-b' },
+    });
+    expect(within(dialog).getByLabelText('Display name 1')).toHaveProperty('value', 'draft');
+    fireEvent.click(saveButton(dialog));
+    await waitFor(() => expect(post).toHaveBeenCalledTimes(1));
+    expect(post.mock.calls[0][1]).toEqual(draftTable);
+  });
+
+  // A table saved elsewhere while this editor was open must not be overwritten unseen:
+  // the save stops and asks, and only an explicit choice lets the draft replace it.
+  it('asks before overwriting mappings that changed on the server', async () => {
+    const { post, replyAliases } = mockTrafficApi(new Msg(true, '', []));
+    const { dialog } = await openEditor();
+    draftEdits(dialog);
+    replyAliases(new Msg(true, '', { ...stored, aliases: [] }));
+
+    fireEvent.click(saveButton(dialog));
+
+    expect(
+      await within(dialog).findByText(/stored mappings changed after this editor opened/),
+    ).toBeTruthy();
+    expect(post).not.toHaveBeenCalled();
+    await waitFor(() => expect(saveButton(dialog)).toHaveProperty('disabled', true));
+    expect(within(dialog).getByLabelText('Display name 1')).toHaveProperty('value', 'draft');
+
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Keep my edits' }));
+    fireEvent.click(saveButton(dialog));
+    await waitFor(() => expect(post).toHaveBeenCalledTimes(1));
+    expect(post.mock.calls[0][1]).toEqual(draftTable);
+  });
+
+  it('loads the changed server table when the admin chooses it', async () => {
+    const { post, replyAliases } = mockTrafficApi(new Msg(true, '', []));
+    const { dialog, refetchAliases } = await openEditor();
+    draftEdits(dialog);
+    const changed = { outboundTag: 'to-relay-exit-c', landingTag: 'to-exit-c', label: '' };
+    replyAliases(new Msg(true, '', { ...stored, aliases: [changed] }));
+    await refetchAliases();
+
+    expect(within(dialog).getByLabelText('Display name 1')).toHaveProperty('value', 'draft');
+    fireEvent.click(await within(dialog).findByRole('button', { name: 'Load stored mappings' }));
+
+    expect(within(dialog).getByLabelText('Outbound tag 1')).toHaveProperty(
+      'value',
+      'to-relay-exit-c',
+    );
+    expect(within(dialog).queryByLabelText('Outbound tag 2')).toBeNull();
+    fireEvent.click(saveButton(dialog));
+    await waitFor(() => expect(post).toHaveBeenCalledTimes(1));
+    expect(post.mock.calls[0][1]).toEqual({ aliases: [changed] });
+  });
+
+  it('reads the stored table again each time the editor opens', async () => {
+    const { replyAliases } = mockTrafficApi(new Msg(true, '', []));
+    const { dialog } = await openEditor();
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+
+    const changed = { outboundTag: 'to-relay-exit-c', landingTag: 'to-exit-c', label: '' };
+    replyAliases(new Msg(true, '', { ...stored, aliases: [changed] }));
+    fireEvent.click(screen.getByRole('button', { name: /Merge landings/ }));
+    const reopened = await screen.findByRole('dialog');
+    await waitFor(() =>
+      expect(within(reopened).getByLabelText('Outbound tag 1')).toHaveProperty(
+        'value',
+        'to-relay-exit-c',
+      ),
+    );
+    expect(within(reopened).queryByLabelText('Outbound tag 2')).toBeNull();
+  });
+
+  // Without the stored table there is nothing to edit against: say so and offer a retry
+  // instead of spinning, and never let a stale copy be saved over the real table.
+  it('shows a retryable error when the table cannot be loaded', async () => {
+    const { post, replyAliases } = mockTrafficApi(new Msg(true, '', []));
+    replyAliases(new Msg(false, 'boom'));
+    renderTrafficPage();
+    fireEvent.click(await screen.findByRole('button', { name: /Merge landings/ }));
+    const dialog = await screen.findByRole('dialog');
+
+    expect(await within(dialog).findByText('Failed to load landing mappings')).toBeTruthy();
+    await waitFor(() => expect(saveButton(dialog)).toHaveProperty('disabled', true));
+
+    replyAliases(new Msg(true, '', stored));
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Retry' }));
+    await waitFor(() =>
+      expect(within(dialog).getByLabelText('Outbound tag 1')).toHaveProperty(
+        'value',
+        'to-relay-exit-a',
+      ),
+    );
+    expect(saveButton(dialog)).toHaveProperty('disabled', false);
+    expect(post).not.toHaveBeenCalled();
+  });
+
+  it('blocks saving while a refresh of the stored table is failing', async () => {
+    const { post, replyAliases } = mockTrafficApi(new Msg(true, '', []));
+    const { dialog, refetchAliases } = await openEditor();
+    draftEdits(dialog);
+    replyAliases(new Msg(false, 'boom'));
+    await refetchAliases();
+
+    expect(await within(dialog).findByText('Failed to load landing mappings')).toBeTruthy();
+    await waitFor(() => expect(saveButton(dialog)).toHaveProperty('disabled', true));
+    expect(within(dialog).getByLabelText('Display name 1')).toHaveProperty('value', 'draft');
+    fireEvent.click(saveButton(dialog));
     expect(post).not.toHaveBeenCalled();
   });
 });

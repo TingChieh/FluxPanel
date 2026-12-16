@@ -35,6 +35,7 @@ type LandingAliasSaveRequest struct {
 // landingAliases folds raw exit tags into the landings traffic reports show.
 type landingAliases struct {
 	landingOf map[string]string
+	landings  map[string]struct{}
 	labelOf   map[string]string
 }
 
@@ -43,9 +44,14 @@ func loadLandingAliases(db *gorm.DB) (landingAliases, error) {
 	if err := db.Find(&rows).Error; err != nil {
 		return landingAliases{}, err
 	}
-	a := landingAliases{landingOf: make(map[string]string, len(rows)), labelOf: make(map[string]string)}
+	a := landingAliases{
+		landingOf: make(map[string]string, len(rows)),
+		landings:  make(map[string]struct{}, len(rows)),
+		labelOf:   make(map[string]string),
+	}
 	for _, r := range rows {
 		a.landingOf[r.OutboundTag] = r.LandingTag
+		a.landings[r.LandingTag] = struct{}{}
 		if r.Label != "" {
 			a.labelOf[r.LandingTag] = r.Label
 		}
@@ -53,10 +59,15 @@ func loadLandingAliases(db *gorm.DB) (landingAliases, error) {
 	return a, nil
 }
 
-// landing resolves one hop only; the save refuses chains, so that hop is final.
+// landing resolves one hop only; the save refuses chains, so that hop is final. The table
+// holds trimmed tags and catches every padded spelling; other tags stay exactly as recorded.
 func (a landingAliases) landing(tag string) string {
-	if to, ok := a.landingOf[tag]; ok {
+	key := strings.TrimSpace(tag)
+	if to, ok := a.landingOf[key]; ok {
 		return to
+	}
+	if _, ok := a.landings[key]; ok {
+		return key
 	}
 	return tag
 }
@@ -75,9 +86,15 @@ func (a landingAliases) label(landing string) string {
 	return landingLabel(landing)
 }
 
+// isReservedLandingTag matches direct and blocked exactly, as Xray tags are case-sensitive,
+// and legacy in any case, as account bindings read it.
 func isReservedLandingTag(tag string) bool {
 	return isLegacyLandingTag(tag) || tag == "direct" || tag == "blocked"
 }
+
+// unshowableLanding vanishes from byLanding in the browser: the schema parser copies cells onto
+// a plain object, where assigning __proto__ sets the prototype instead of adding the cell.
+const unshowableLanding = "__proto__"
 
 // GetLandingAliases returns the stored aliases and the exits the editor can offer.
 func (s *TrafficAnalyticsService) GetLandingAliases() (*LandingAliasConfig, error) {
@@ -191,6 +208,9 @@ func normalizeLandingAliases(aliases []model.LandingAlias) ([]model.LandingAlias
 			return nil, fmt.Errorf("%w: %q is mapped to itself", ErrInvalidLandingAlias, r.OutboundTag)
 		case isReservedLandingTag(r.LandingTag):
 			return nil, fmt.Errorf("%w: %q cannot be mapped into reserved tag %q", ErrInvalidLandingAlias, r.OutboundTag, r.LandingTag)
+		case r.LandingTag == unshowableLanding:
+			return nil, fmt.Errorf("%w: %q cannot be mapped into %q: the traffic page cannot show a landing by that name",
+				ErrInvalidLandingAlias, r.OutboundTag, r.LandingTag)
 		}
 		landingOf[r.OutboundTag] = r.LandingTag
 		rows = append(rows, r)

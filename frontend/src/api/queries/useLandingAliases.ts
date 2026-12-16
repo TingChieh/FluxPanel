@@ -9,9 +9,11 @@ import {
   type LandingAliasSaveRequest,
 } from '@/schemas/traffic';
 
+// Always refetched on mount: the editor starts from a current read, never a cached copy.
 export function useLandingAliasesQuery() {
   return useQuery({
     queryKey: keys.traffic.landingAliases(),
+    refetchOnMount: 'always',
     queryFn: async () => {
       const msg = await HttpUtil.get('/panel/api/traffic/landingAliases');
       const parsed = parseMsg(

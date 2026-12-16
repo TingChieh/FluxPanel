@@ -281,6 +281,179 @@ func TestLandingAliases_ClearingRestoresTheSplitViews(t *testing.T) {
 	}
 }
 
+// Xray records exit tags verbatim while the editor offers and saves them trimmed, so a tag in
+// the table must catch its padded spellings too; tags outside the table keep their exact rows.
+func TestLandingAliases_PaddedTagsJoinTheirLanding(t *testing.T) {
+	db := initTrafficLedgerTestDB(t)
+	ResetLiveSpeedsForTest()
+	t.Cleanup(ResetLiveSpeedsForTest)
+	setPanelTimeLocationForTest(t, "UTC")
+
+	now := time.Date(2026, 11, 20, 12, 0, 0, 0, time.UTC)
+	h := now.Truncate(time.Hour).Unix()
+	acc := model.ClientAccount{Name: "alice", Enable: true}
+	if err := db.Create(&acc).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Create(&[]model.ClientRecord{
+		{Email: "carol", UUID: "u1", SubID: "s1", Enable: true},
+		{Email: "alice__r", UUID: "u2", SubID: "s2", Enable: true, AccountID: &acc.Id, LandingTag: " to-relay "},
+	}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Create(&[]model.TrafficHourly{
+		{HourBucket: h, Email: "carol", LandingTag: " to-relay ", Up: 100, Down: 200},
+		{HourBucket: h, Email: "carol", LandingTag: "to-relay", Up: 10, Down: 20},
+		{HourBucket: h, Email: "carol", LandingTag: " to-end ", Up: 30, Down: 40},
+		{HourBucket: h, Email: "carol", LandingTag: "to-end", Up: 50, Down: 60},
+		{HourBucket: h, Email: "carol", LandingTag: " to-other ", Up: 1, Down: 2},
+		{HourBucket: h, Email: "carol", LandingTag: "to-other", Up: 3, Down: 4},
+		{HourBucket: h, Email: "alice__r", LandingTag: " to-relay ", Up: 5, Down: 5},
+	}).Error; err != nil {
+		t.Fatal(err)
+	}
+	svc := TrafficAnalyticsService{nowFn: func() time.Time { return now }}
+
+	type views struct {
+		Carol, Child *TrafficClientDetailResponse
+		Clients      *TrafficClientsPageResponse
+		Matrix       *TrafficLandingsResponse
+	}
+	read := func() views {
+		t.Helper()
+		var v views
+		var err error
+		if v.Carol, err = svc.GetClientDetail("carol", "day", "2026-11-20"); err != nil {
+			t.Fatalf("GetClientDetail(carol): %v", err)
+		}
+		if v.Child, err = svc.GetClientDetail("alice__r", "day", "2026-11-20"); err != nil {
+			t.Fatalf("GetClientDetail(alice__r): %v", err)
+		}
+		if v.Clients, err = svc.GetClientsPage("day", "2026-11-20", "", "traffic", false, 1, 25); err != nil {
+			t.Fatalf("GetClientsPage: %v", err)
+		}
+		if v.Matrix, err = svc.GetLandingsPage("day", "2026-11-20", "", "traffic", false, 1, 25); err != nil {
+			t.Fatalf("GetLandingsPage: %v", err)
+		}
+		return v
+	}
+
+	before := read()
+	if len(before.Carol.Landings) != 6 {
+		t.Fatalf("baseline must keep all six raw spellings apart, got %+v", before.Carol.Landings)
+	}
+	saveLandingAliasesForTest(t, model.LandingAlias{OutboundTag: " to-relay ", LandingTag: " to-end "})
+	merged := read()
+
+	wantCarol := []TrafficClientLandingItem{
+		{Tag: "to-end", Label: "end", Up: 190, Down: 320, Total: 510, SharePct: 98.08},
+		{Tag: "to-other", Label: "other", Up: 3, Down: 4, Total: 7, SharePct: 1.35},
+		{Tag: " to-other ", Label: "other", Up: 1, Down: 2, Total: 3, SharePct: 0.58},
+	}
+	if !slices.Equal(merged.Carol.Landings, wantCarol) {
+		t.Fatalf("carol detail landings = %+v, want %+v", merged.Carol.Landings, wantCarol)
+	}
+	if items := merged.Clients.Items; len(items) != 2 || items[0].Email != "carol" || !slices.Equal(items[0].Landings, wantCarol) {
+		t.Fatalf("clients page = %+v, want carol first with landings %+v", items, wantCarol)
+	}
+	wantChild := []TrafficClientLandingItem{{Tag: "to-end", Label: "end", Up: 5, Down: 5, Total: 10, SharePct: 100}}
+	if !slices.Equal(merged.Child.Landings, wantChild) {
+		t.Fatalf("child detail landings = %+v, want %+v", merged.Child.Landings, wantChild)
+	}
+	wantCols := []TrafficLandingColumn{{Tag: "to-end", Label: "end", Up: 5, Down: 5, Total: 10, SharePct: 100}}
+	if !slices.Equal(merged.Matrix.Landings, wantCols) {
+		t.Fatalf("matrix columns = %+v, want the child's client landing %+v", merged.Matrix.Landings, wantCols)
+	}
+
+	saveLandingAliasesForTest(t)
+	if after := read(); !reflect.DeepEqual(after, before) {
+		t.Fatalf("views after deleting the alias differ from before:\nbefore %+v\nafter  %+v", before, after)
+	}
+}
+
+// Matrix columns, drawer landings and series keep the landing-key order they had before
+// aliases existed; only a client's breakdown is ranked by its merged traffic.
+func TestLandingAliases_AccountViewsKeepLandingKeyOrder(t *testing.T) {
+	db := initTrafficLedgerTestDB(t)
+	ResetLiveSpeedsForTest()
+	t.Cleanup(ResetLiveSpeedsForTest)
+	setPanelTimeLocationForTest(t, "UTC")
+
+	now := time.Date(2026, 11, 20, 12, 0, 0, 0, time.UTC)
+	h := now.Truncate(time.Hour).Unix()
+	acc := model.ClientAccount{Name: "alice", Enable: true}
+	if err := db.Create(&acc).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Create(&[]model.ClientRecord{
+		{Email: "alice__a", UUID: "u1", SubID: "s1", Enable: true, AccountID: &acc.Id, LandingTag: "to-a"},
+		{Email: "alice__z", UUID: "u2", SubID: "s2", Enable: true, AccountID: &acc.Id, LandingTag: "to-relay-z"},
+	}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Create(&[]model.TrafficHourly{
+		{HourBucket: h, Email: "alice__a", LandingTag: "to-a", Up: 5, Down: 5},
+		{HourBucket: h, Email: "alice__a", LandingTag: "to-relay-z", Up: 0, Down: 40},
+		{HourBucket: h, Email: "alice__z", LandingTag: "to-relay-z", Up: 100, Down: 900},
+	}).Error; err != nil {
+		t.Fatal(err)
+	}
+	saveLandingAliasesForTest(t, model.LandingAlias{OutboundTag: "to-relay-z", LandingTag: "to-z"})
+	svc := TrafficAnalyticsService{nowFn: func() time.Time { return now }}
+
+	type tagTotal struct {
+		tag   string
+		total int64
+	}
+	keyOrder := []tagTotal{{"to-a", 50}, {"to-z", 1000}}
+	page, err := svc.GetLandingsPage("day", "2026-11-20", "", "traffic", false, 1, 25)
+	if err != nil {
+		t.Fatalf("GetLandingsPage: %v", err)
+	}
+	var cols []tagTotal
+	for _, c := range page.Landings {
+		cols = append(cols, tagTotal{c.Tag, c.Total})
+	}
+	if !slices.Equal(cols, keyOrder) {
+		t.Fatalf("matrix columns = %v, want key order %v", cols, keyOrder)
+	}
+	detail, err := svc.GetAccountDetail(acc.Id, "day", "2026-11-20")
+	if err != nil {
+		t.Fatalf("GetAccountDetail: %v", err)
+	}
+	var landings []tagTotal
+	for _, l := range detail.Landings {
+		landings = append(landings, tagTotal{l.Tag, l.Total})
+	}
+	var series []string
+	for _, s := range detail.LandingSeries {
+		series = append(series, s.Tag)
+	}
+	if !slices.Equal(landings, keyOrder) || !slices.Equal(series, []string{"to-a", "to-z"}) {
+		t.Fatalf("account landings = %v, series = %v; want key order %v", landings, series, keyOrder)
+	}
+	client, err := svc.GetClientDetail("alice__a", "day", "2026-11-20")
+	if err != nil {
+		t.Fatalf("GetClientDetail: %v", err)
+	}
+	var ranked []tagTotal
+	for _, l := range client.Landings {
+		ranked = append(ranked, tagTotal{l.Tag, l.Total})
+	}
+	if want := []tagTotal{{"to-z", 40}, {"to-a", 10}}; !slices.Equal(ranked, want) {
+		t.Fatalf("client landings = %v, want ranked by merged total %v", ranked, want)
+	}
+}
+
+// SQLite lets a non-integer primary key hold NULL unless the column says NOT NULL.
+func TestLandingAliases_SchemaRefusesNullSource(t *testing.T) {
+	db := initTrafficLedgerTestDB(t)
+	err := db.Exec("INSERT INTO landing_aliases (outbound_tag, landing_tag) VALUES (NULL, 'to-exit-a')").Error
+	if err == nil || err.Error() != "NOT NULL constraint failed: landing_aliases.outbound_tag" {
+		t.Fatalf("insert with NULL outbound_tag: err = %v, want the NOT NULL constraint", err)
+	}
+}
+
 func TestLandingAliases_SaveValidation(t *testing.T) {
 	initTrafficLedgerTestDB(t)
 	svc := &TrafficAnalyticsService{}
@@ -347,6 +520,16 @@ func TestLandingAliases_SaveValidation(t *testing.T) {
 			`invalid landing alias: "to-relay-a" cannot be mapped into reserved tag "direct"`,
 		},
 		{
+			"legacy landing",
+			[]model.LandingAlias{alias("to-relay-a", "LEGACY", "")},
+			`invalid landing alias: "to-relay-a" cannot be mapped into reserved tag "LEGACY"`,
+		},
+		{
+			"prototype key landing",
+			[]model.LandingAlias{alias("to-relay-a", "__proto__", "")},
+			`invalid landing alias: "to-relay-a" cannot be mapped into "__proto__": the traffic page cannot show a landing by that name`,
+		},
+		{
 			"conflicting labels",
 			[]model.LandingAlias{alias("to-relay-a", "to-exit-a", "A"), alias("to-relay2-a", "to-exit-a", "Exit A")},
 			`invalid landing alias: landing "to-exit-a" has conflicting labels "A" and "Exit A"`,
@@ -368,12 +551,15 @@ func TestLandingAliases_SaveValidation(t *testing.T) {
 		})
 	}
 
+	// Xray tags are case-sensitive, so only the exact direct and blocked are reserved.
 	saved, err := svc.SaveLandingAliases([]model.LandingAlias{
 		alias(" to-relay2-a ", " to-exit-a ", " Exit A "),
 		alias("to-relay-a", "to-exit-a", ""),
 		alias("to-relay-b", "to-exit-b", ""),
+		alias("DIRECT", "Blocked", ""),
 	})
 	want := []model.LandingAlias{
+		alias("DIRECT", "Blocked", ""),
 		alias("to-relay-a", "to-exit-a", ""),
 		alias("to-relay-b", "to-exit-b", ""),
 		alias("to-relay2-a", "to-exit-a", "Exit A"),

@@ -2,6 +2,7 @@ package controller
 
 import (
 	"errors"
+	"fmt"
 	"net/http"
 	"strconv"
 
@@ -11,6 +12,8 @@ import (
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
 )
+
+var errLandingAliasesMissing = fmt.Errorf("%w: aliases must be a JSON array; send [] to clear every mapping", service.ErrInvalidLandingAlias)
 
 // TrafficController exposes historical day/week/month traffic analytics and live-speed endpoints.
 type TrafficController struct {
@@ -168,6 +171,11 @@ func (tc *TrafficController) saveLandingAliases(c *gin.Context) {
 	var req service.LandingAliasSaveRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
 		jsonMsg(c, I18nWeb(c, "pages.traffic.landingAliases.saveFailed"), err)
+		return
+	}
+	// A missing, misspelled or null field binds to nil; read as "no mappings" it would wipe the table.
+	if req.Aliases == nil {
+		jsonMsg(c, I18nWeb(c, "pages.traffic.landingAliases.saveFailed"), errLandingAliasesMissing)
 		return
 	}
 	saved, err := tc.trafficService.SaveLandingAliases(req.Aliases)

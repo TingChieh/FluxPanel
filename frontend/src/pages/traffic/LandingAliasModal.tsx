@@ -1,6 +1,17 @@
-import { useEffect, useMemo } from 'react';
+import { useLayoutEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Alert, AutoComplete, Button, Empty, Form, Input, Modal, Spin, Typography } from 'antd';
+import {
+  Alert,
+  AutoComplete,
+  Button,
+  Empty,
+  Form,
+  Input,
+  Modal,
+  Space,
+  Spin,
+  Typography,
+} from 'antd';
 import { DeleteOutlined, PlusOutlined } from '@ant-design/icons';
 import { FormProvider, useFieldArray, useForm } from 'react-hook-form';
 
@@ -8,6 +19,7 @@ import { FormField, rhfZodValidate } from '@/components/form/rhf';
 import { useLandingAliasesQuery, useSaveLandingAliases } from '@/api/queries/useLandingAliases';
 import {
   LandingAliasRowSchema,
+  type LandingAlias,
   type LandingAliasFormValues,
   type LandingAliasRow,
 } from '@/schemas/traffic';
@@ -19,40 +31,78 @@ function matchesTag(input: string, option?: { value?: string }): boolean {
   return (option?.value ?? '').toLowerCase().includes(input.toLowerCase());
 }
 
+function toRows(aliases: LandingAlias[]): LandingAliasRow[] {
+  return aliases.map((alias) => ({
+    outboundTag: alias.outboundTag,
+    landingTag: alias.landingTag,
+    label: alias.label ?? '',
+  }));
+}
+
+function sameRows(a: LandingAliasRow[], b: LandingAliasRow[]): boolean {
+  return (
+    a.length === b.length &&
+    a.every(
+      (row, i) =>
+        row.outboundTag === b[i].outboundTag &&
+        row.landingTag === b[i].landingTag &&
+        row.label === b[i].label,
+    )
+  );
+}
+
 export interface LandingAliasModalProps {
   onClose: () => void;
 }
 
-// Mounted only while open, so every session starts from the stored table.
+// Mounted only while open, so every session starts from a fresh read of the stored table.
 export default function LandingAliasModal({ onClose }: LandingAliasModalProps) {
   const { t } = useTranslation();
   const aliasesQuery = useLandingAliasesQuery();
   const save = useSaveLandingAliases();
   const methods = useForm<LandingAliasFormValues>({ defaultValues: { aliases: [] } });
   const { fields, append, remove } = useFieldArray({ control: methods.control, name: 'aliases' });
-  const config = aliasesQuery.data;
+  const current =
+    aliasesQuery.isFetchedAfterMount && aliasesQuery.isSuccess ? aliasesQuery.data : undefined;
+  const storedRows = useMemo(() => (current ? toRows(current.aliases) : null), [current]);
 
-  useEffect(() => {
-    if (!config) return;
-    methods.reset({
-      aliases: config.aliases.map((alias) => ({
-        outboundTag: alias.outboundTag,
-        landingTag: alias.landingTag,
-        label: alias.label ?? '',
-      })),
-    });
-  }, [config, methods]);
+  // The first current read fills the form; baseRows is the table a save may replace, moved
+  // only by the admin's choice when the stored table changes under the editor.
+  const [initialRows, setInitialRows] = useState<LandingAliasRow[] | null>(null);
+  const [baseRows, setBaseRows] = useState<LandingAliasRow[] | null>(null);
+  if (initialRows === null && storedRows !== null) {
+    setInitialRows(storedRows);
+    setBaseRows(storedRows);
+  }
+  useLayoutEffect(() => {
+    if (initialRows !== null) methods.reset({ aliases: initialRows });
+  }, [initialRows, methods]);
+
+  const changedElsewhere =
+    baseRows !== null && storedRows !== null && !sameRows(storedRows, baseRows);
+  const canSave = baseRows !== null && storedRows !== null && !changedElsewhere;
 
   const tagOptions = useMemo(() => {
+    const config = aliasesQuery.data;
     const tags = new Set(config?.knownTags ?? []);
     for (const alias of config?.aliases ?? []) {
       tags.add(alias.outboundTag);
       tags.add(alias.landingTag);
     }
     return [...tags].sort((a, b) => a.localeCompare(b)).map((tag) => ({ value: tag }));
-  }, [config]);
+  }, [aliasesQuery.data]);
 
+  const loadStoredRows = () => {
+    if (storedRows === null) return;
+    methods.reset({ aliases: storedRows });
+    setBaseRows(storedRows);
+  };
+
+  // A fresh read right before the save keeps a table changed elsewhere from being overwritten unseen.
   const onSubmit = async ({ aliases }: LandingAliasFormValues) => {
+    const latest = await aliasesQuery.refetch();
+    if (!latest.isSuccess || baseRows === null) return;
+    if (!sameRows(toRows(latest.data.aliases), baseRows)) return;
     const msg = await save.mutateAsync(aliases);
     if (msg?.success) onClose();
   };
@@ -67,8 +117,8 @@ export default function LandingAliasModal({ onClose }: LandingAliasModalProps) {
       title={t('pages.traffic.landingAliases.title')}
       okText={t('save')}
       cancelText={t('cancel')}
-      okButtonProps={{ disabled: !config }}
-      confirmLoading={save.isPending}
+      okButtonProps={{ disabled: !canSave }}
+      confirmLoading={methods.formState.isSubmitting}
       mask={{ closable: false }}
       width={760}
       onOk={methods.handleSubmit(onSubmit)}
@@ -80,10 +130,47 @@ export default function LandingAliasModal({ onClose }: LandingAliasModalProps) {
         className="landing-alias-hint"
         title={t('pages.traffic.landingAliases.hint')}
       />
-      {!config ? (
-        <div className="landing-alias-loading">
-          <Spin />
-        </div>
+      {aliasesQuery.isError && (
+        <Alert
+          type="error"
+          showIcon
+          className="landing-alias-hint"
+          title={t('pages.traffic.landingAliases.loadFailed')}
+          action={
+            <Button
+              size="small"
+              loading={aliasesQuery.isFetching}
+              onClick={() => void aliasesQuery.refetch()}
+            >
+              {t('pages.traffic.retry')}
+            </Button>
+          }
+        />
+      )}
+      {changedElsewhere && (
+        <Alert
+          type="warning"
+          showIcon
+          className="landing-alias-hint"
+          title={t('pages.traffic.landingAliases.changedElsewhere')}
+          action={
+            <Space orientation="vertical" size={4}>
+              <Button size="small" onClick={loadStoredRows}>
+                {t('pages.traffic.landingAliases.loadStored')}
+              </Button>
+              <Button size="small" onClick={() => setBaseRows(storedRows)}>
+                {t('pages.traffic.landingAliases.keepEdits')}
+              </Button>
+            </Space>
+          }
+        />
+      )}
+      {initialRows === null ? (
+        !aliasesQuery.isError && (
+          <div className="landing-alias-loading">
+            <Spin />
+          </div>
+        )
       ) : (
         <FormProvider {...methods}>
           <Form layout="vertical" component="div">
