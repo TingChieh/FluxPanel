@@ -29,8 +29,8 @@ func postLandingAliases(t *testing.T, engine http.Handler, body string) entity.M
 	return msg
 }
 
-// The save replaces the whole table, so a body that does not carry the table must be
-// refused, not read as "no mappings": only an explicit [] may clear it.
+// The save replaces the whole table, so a body that does not carry exactly one table must be
+// refused, not read as "no mappings" or as a later key's value: only an explicit [] may clear it.
 func TestTrafficController_SaveLandingAliasesRequiresTheTable(t *testing.T) {
 	engine := newTrafficControllerTestEngine(t)
 	svc := &service.TrafficAnalyticsService{}
@@ -51,13 +51,24 @@ func TestTrafficController_SaveLandingAliasesRequiresTheTable(t *testing.T) {
 	}
 
 	const missing = "invalid landing alias: aliases must be a JSON array; send [] to clear every mapping"
+	const valid = `[{"outboundTag":"to-relay-exit-c","landingTag":"to-exit-c"}]`
+	unknown := func(key string) string {
+		return `invalid landing alias: unknown field "` + key + `"; the body takes only "aliases"`
+	}
 	cases := []struct {
 		name, body, wantDetail string
 	}{
 		{"missing field", `{}`, missing},
-		{"misspelled field", `{"alias":[]}`, missing},
+		{"misspelled field", `{"alias":[]}`, unknown("alias")},
 		{"null", `{"aliases":null}`, missing},
-		{"wrong type", `{"aliases":"to-relay-exit-a"}`, "cannot unmarshal string into Go struct field LandingAliasSaveRequest.aliases"},
+		{"wrong type", `{"aliases":"to-relay-exit-a"}`, "cannot unmarshal string into Go value of type []model.LandingAlias"},
+		{"later key in another case", `{"aliases":` + valid + `,"Aliases":[]}`, unknown("Aliases")},
+		{"null then another case", `{"aliases":null,"Aliases":[]}`, unknown("Aliases")},
+		{"upper case only", `{"ALIASES":[]}`, unknown("ALIASES")},
+		{"repeated key", `{"aliases":` + valid + `,"aliases":[]}`, `invalid landing alias: "aliases" appears more than once`},
+		{"trailing data", `{"aliases":[]} trailing`, "invalid landing alias: unexpected data after the JSON object"},
+		{"second object", `{"aliases":[]}{"aliases":[]}`, "invalid landing alias: unexpected data after the JSON object"},
+		{"not an object", `[]`, "invalid landing alias: the body must be one JSON object"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

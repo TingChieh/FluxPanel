@@ -784,14 +784,11 @@ func (s *TrafficAnalyticsService) GetAccountDetail(accountID int, period, anchor
 		accUpSpeed += sp.Up
 		accDownSpeed += sp.Down
 
-		boundKey := landingTagBucketKey(c.LandingTag)
-		tag := aliases.landing(boundKey)
+		tag := aliases.bucketKey(c.LandingTag)
 		isLegacy := tag == ""
-		// An aliased child reports the landing it counts toward, so the drawer labels it alike.
-		childLanding := c.LandingTag
-		if tag != boundKey {
-			childLanding = tag
-		}
+		// A child in the alias table reports the landing it counts toward, so the drawer labels it
+		// alike; any other child keeps its stored tag, as without aliases.
+		childLanding := aliases.landing(c.LandingTag)
 
 		var childPeriodUp, childPeriodDown int64
 		for bk, d := range byEmailBucket[c.Email] {

@@ -72,7 +72,7 @@ const stored: LandingAliasConfig = {
 
 function mockTrafficApi(saveResult: Msg<unknown>) {
   const gets: string[] = [];
-  let aliasesReply: Msg<unknown> = new Msg(true, '', stored);
+  let aliasesReply: Msg<unknown> | Promise<Msg<unknown>> = new Msg(true, '', stored);
   vi.spyOn(HttpUtil, 'get').mockImplementation(async (url: string) => {
     gets.push(url);
     if (url.startsWith('/panel/api/traffic/overview')) return new Msg(true, '', overview);
@@ -84,7 +84,7 @@ function mockTrafficApi(saveResult: Msg<unknown>) {
   });
   const post = vi.spyOn(HttpUtil, 'post').mockResolvedValue(saveResult);
   const clientFetches = () => gets.filter((u) => u.startsWith('/panel/api/traffic/clients')).length;
-  const replyAliases = (reply: Msg<unknown>) => {
+  const replyAliases = (reply: Msg<unknown> | Promise<Msg<unknown>>) => {
     aliasesReply = reply;
   };
   return { post, clientFetches, replyAliases };
@@ -137,6 +137,14 @@ const draftTable = {
 };
 
 const saveButton = (dialog: HTMLElement) => within(dialog).getByRole('button', { name: /Save/ });
+
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((r) => {
+    resolve = r;
+  });
+  return { promise, resolve };
+}
 
 const optionTexts = () =>
   Array.from(document.querySelectorAll('.ant-select-item-option')).map((o) => o.textContent);
@@ -286,6 +294,50 @@ describe('Traffic landing alias editor', () => {
     fireEvent.click(saveButton(dialog));
     await waitFor(() => expect(post).toHaveBeenCalledTimes(1));
     expect(post.mock.calls[0][1]).toEqual({ aliases: [changed] });
+  });
+
+  // Save reads the stored table, then posts the form as it was when clicked; anything typed,
+  // added or removed in between would be dropped, so the editor must lock until it settles.
+  it('locks the editor while a save is in flight and posts the table as clicked', async () => {
+    const { post, replyAliases } = mockTrafficApi(new Msg(true, '', []));
+    const { dialog } = await openEditor();
+    draftEdits(dialog);
+    const preSaveRead = deferred<Msg<unknown>>();
+    replyAliases(preSaveRead.promise);
+    const write = deferred<Msg<unknown>>();
+    post.mockReturnValueOnce(write.promise);
+
+    const tryToEdit = async () => {
+      await waitFor(() =>
+        expect(within(dialog).getByLabelText('Display name 1')).toHaveProperty('disabled', true),
+      );
+      for (const field of ['Outbound tag', 'Counts as landing', 'Display name']) {
+        for (const row of [1, 2]) {
+          expect(within(dialog).getByLabelText(`${field} ${row}`)).toHaveProperty('disabled', true);
+        }
+      }
+      fireEvent.click(within(dialog).getByRole('button', { name: /Add mapping/ }));
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Remove 1' }));
+      expect(within(dialog).getByLabelText('Display name 1')).toHaveProperty('value', 'draft');
+      expect(within(dialog).getByLabelText('Outbound tag 2')).toHaveProperty(
+        'value',
+        'to-relay-exit-b',
+      );
+      expect(within(dialog).queryByLabelText('Outbound tag 3')).toBeNull();
+    };
+
+    fireEvent.click(saveButton(dialog));
+    await tryToEdit();
+    expect(post).not.toHaveBeenCalled();
+
+    preSaveRead.resolve(new Msg(true, '', stored));
+    await waitFor(() => expect(post).toHaveBeenCalledTimes(1));
+    await tryToEdit();
+
+    write.resolve(new Msg(true, 'Landing mappings saved', []));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(post).toHaveBeenCalledTimes(1);
+    expect(post.mock.calls[0][1]).toEqual(draftTable);
   });
 
   it('reads the stored table again each time the editor opens', async () => {

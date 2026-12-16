@@ -94,8 +94,10 @@ _openapi:
           table also matches recorded spellings with outer whitespace; tags
           outside it keep their exact rows. Xray, routing and the stored ledger
           are untouched, so nothing restarts, and clearing the table brings back
-          the split view. aliases is required: send [] to clear every mapping,
-          as a missing or null field is refused. Tags are trimmed and saved
+          the split view. The body must be one JSON object whose only member is
+          a literal, case-sensitive aliases array: unknown, differently-cased or
+          repeated keys, trailing data and a missing or null aliases are
+          refused. Send [] to clear every mapping. Tags are trimmed and saved
           sorted. Rejected: an empty, reserved or repeated outbound tag; an
           empty or reserved landing, or __proto__; a tag mapped to itself; a
           chain (a landing that is itself an aliased tag — aliases resolve

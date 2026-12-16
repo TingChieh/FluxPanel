@@ -1,11 +1,14 @@
 package controller
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"strconv"
 
+	"github.com/TingChieh/FluxPanel/internal/database/model"
 	"github.com/TingChieh/FluxPanel/internal/web/entity"
 	"github.com/TingChieh/FluxPanel/internal/web/service"
 
@@ -14,6 +17,52 @@ import (
 )
 
 var errLandingAliasesMissing = fmt.Errorf("%w: aliases must be a JSON array; send [] to clear every mapping", service.ErrInvalidLandingAlias)
+
+// decodeLandingAliasTable reads one JSON object whose only member is a literal "aliases" array.
+// encoding/json would let a later key in another case, or a repeated key, replace it unseen.
+func decodeLandingAliasTable(body io.Reader) ([]model.LandingAlias, error) {
+	invalid := func(format string, args ...any) error {
+		return fmt.Errorf("%w: "+format, append([]any{service.ErrInvalidLandingAlias}, args...)...)
+	}
+	dec := json.NewDecoder(body)
+	if tok, err := dec.Token(); err != nil || tok != json.Delim('{') {
+		return nil, invalid("the body must be one JSON object")
+	}
+	var raw json.RawMessage
+	seen := false
+	for dec.More() {
+		tok, err := dec.Token()
+		if err != nil {
+			return nil, invalid("%v", err)
+		}
+		switch key, _ := tok.(string); {
+		case key != "aliases":
+			return nil, invalid(`unknown field %q; the body takes only "aliases"`, key)
+		case seen:
+			return nil, invalid(`"aliases" appears more than once`)
+		}
+		seen = true
+		if err := dec.Decode(&raw); err != nil {
+			return nil, invalid("%v", err)
+		}
+	}
+	if _, err := dec.Token(); err != nil {
+		return nil, invalid("%v", err)
+	}
+	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
+		return nil, invalid("unexpected data after the JSON object")
+	}
+	var aliases []model.LandingAlias
+	if seen {
+		if err := json.Unmarshal(raw, &aliases); err != nil {
+			return nil, invalid("aliases: %v", err)
+		}
+	}
+	if aliases == nil {
+		return nil, errLandingAliasesMissing
+	}
+	return aliases, nil
+}
 
 // TrafficController exposes historical day/week/month traffic analytics and live-speed endpoints.
 type TrafficController struct {
@@ -168,17 +217,12 @@ func (tc *TrafficController) getLandingAliases(c *gin.Context) {
 }
 
 func (tc *TrafficController) saveLandingAliases(c *gin.Context) {
-	var req service.LandingAliasSaveRequest
-	if err := c.ShouldBindJSON(&req); err != nil {
+	aliases, err := decodeLandingAliasTable(c.Request.Body)
+	if err != nil {
 		jsonMsg(c, I18nWeb(c, "pages.traffic.landingAliases.saveFailed"), err)
 		return
 	}
-	// A missing, misspelled or null field binds to nil; read as "no mappings" it would wipe the table.
-	if req.Aliases == nil {
-		jsonMsg(c, I18nWeb(c, "pages.traffic.landingAliases.saveFailed"), errLandingAliasesMissing)
-		return
-	}
-	saved, err := tc.trafficService.SaveLandingAliases(req.Aliases)
+	saved, err := tc.trafficService.SaveLandingAliases(aliases)
 	if err != nil {
 		jsonMsg(c, I18nWeb(c, "pages.traffic.landingAliases.saveFailed"), err)
 		return

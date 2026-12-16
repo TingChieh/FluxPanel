@@ -78,6 +78,8 @@ export default function LandingAliasModal({ onClose }: LandingAliasModalProps) {
     if (initialRows !== null) methods.reset({ aliases: initialRows });
   }, [initialRows, methods]);
 
+  // Save posts the form as it stood when clicked, so nothing may change until it settles.
+  const saving = methods.formState.isSubmitting;
   const changedElsewhere =
     baseRows !== null && storedRows !== null && !sameRows(storedRows, baseRows);
   const canSave = baseRows !== null && storedRows !== null && !changedElsewhere;
@@ -118,7 +120,7 @@ export default function LandingAliasModal({ onClose }: LandingAliasModalProps) {
       okText={t('save')}
       cancelText={t('cancel')}
       okButtonProps={{ disabled: !canSave }}
-      confirmLoading={methods.formState.isSubmitting}
+      confirmLoading={saving}
       mask={{ closable: false }}
       width={760}
       onOk={methods.handleSubmit(onSubmit)}
@@ -140,6 +142,7 @@ export default function LandingAliasModal({ onClose }: LandingAliasModalProps) {
             <Button
               size="small"
               loading={aliasesQuery.isFetching}
+              disabled={saving}
               onClick={() => void aliasesQuery.refetch()}
             >
               {t('pages.traffic.retry')}
@@ -155,10 +158,10 @@ export default function LandingAliasModal({ onClose }: LandingAliasModalProps) {
           title={t('pages.traffic.landingAliases.changedElsewhere')}
           action={
             <Space orientation="vertical" size={4}>
-              <Button size="small" onClick={loadStoredRows}>
+              <Button size="small" disabled={saving} onClick={loadStoredRows}>
                 {t('pages.traffic.landingAliases.loadStored')}
               </Button>
-              <Button size="small" onClick={() => setBaseRows(storedRows)}>
+              <Button size="small" disabled={saving} onClick={() => setBaseRows(storedRows)}>
                 {t('pages.traffic.landingAliases.keepEdits')}
               </Button>
             </Space>
@@ -173,7 +176,7 @@ export default function LandingAliasModal({ onClose }: LandingAliasModalProps) {
         )
       ) : (
         <FormProvider {...methods}>
-          <Form layout="vertical" component="div">
+          <Form layout="vertical" component="div" disabled={saving}>
             {fields.length === 0 ? (
               <Empty
                 image={Empty.PRESENTED_IMAGE_SIMPLE}

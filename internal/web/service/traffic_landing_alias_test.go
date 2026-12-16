@@ -371,6 +371,67 @@ func TestLandingAliases_PaddedTagsJoinTheirLanding(t *testing.T) {
 	}
 }
 
+// The drawer labels each child by looking its landingTag up among the landings, so a child
+// bound to a padded spelling of a landing must report that landing's key, and only while aliased.
+func TestLandingAliases_PaddedDestinationChildTakesItsLanding(t *testing.T) {
+	db := initTrafficLedgerTestDB(t)
+	ResetLiveSpeedsForTest()
+	t.Cleanup(ResetLiveSpeedsForTest)
+	setPanelTimeLocationForTest(t, "UTC")
+
+	now := time.Date(2026, 11, 20, 12, 0, 0, 0, time.UTC)
+	h := now.Truncate(time.Hour).Unix()
+	acc := model.ClientAccount{Name: "alice", Enable: true}
+	if err := db.Create(&acc).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Create(&[]model.ClientRecord{
+		{Email: "alice__a", UUID: "u1", SubID: "s1", Enable: true, AccountID: &acc.Id, LandingTag: " to-exit-a "},
+		{Email: "alice__ra", UUID: "u2", SubID: "s2", Enable: true, AccountID: &acc.Id, LandingTag: "to-relay-exit-a"},
+	}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Create(&[]model.TrafficHourly{
+		{HourBucket: h, Email: "alice__a", LandingTag: " to-exit-a ", Up: 100, Down: 100},
+		{HourBucket: h, Email: "alice__ra", LandingTag: "to-relay-exit-a", Up: 50, Down: 250},
+	}).Error; err != nil {
+		t.Fatal(err)
+	}
+	svc := TrafficAnalyticsService{nowFn: func() time.Time { return now }}
+	read := func() *TrafficAccountDetailResponse {
+		t.Helper()
+		detail, err := svc.GetAccountDetail(acc.Id, "day", "2026-11-20")
+		if err != nil {
+			t.Fatalf("GetAccountDetail: %v", err)
+		}
+		return detail
+	}
+
+	before := read()
+	saveLandingAliasesForTest(t, model.LandingAlias{OutboundTag: "to-relay-exit-a", LandingTag: "to-exit-a", Label: "Exit A"})
+	merged := read()
+	labelOf := map[string]string{}
+	for _, l := range merged.Landings {
+		labelOf[l.Tag] = l.Label
+	}
+	wantLandings := []TrafficLandingBreakdownItem{
+		{Tag: "to-exit-a", Label: "Exit A", Up: 150, Down: 350, Total: 500, SharePct: 100, Assigned: true},
+	}
+	if !slices.Equal(merged.Landings, wantLandings) {
+		t.Fatalf("account landings = %+v, want %+v", merged.Landings, wantLandings)
+	}
+	for _, c := range merged.Children {
+		if c.LandingTag != "to-exit-a" || labelOf[c.LandingTag] != "Exit A" {
+			t.Fatalf("child %s landingTag = %q (label %q), want to-exit-a labelled Exit A", c.Email, c.LandingTag, labelOf[c.LandingTag])
+		}
+	}
+
+	saveLandingAliasesForTest(t)
+	if after := read(); !reflect.DeepEqual(after, before) {
+		t.Fatalf("account detail after clearing differs from before:\nbefore %+v\nafter  %+v", before, after)
+	}
+}
+
 // Matrix columns, drawer landings and series keep the landing-key order they had before
 // aliases existed; only a client's breakdown is ranked by its merged traffic.
 func TestLandingAliases_AccountViewsKeepLandingKeyOrder(t *testing.T) {
