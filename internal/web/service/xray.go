@@ -26,7 +26,9 @@ var (
 	isNeedXrayReconcile atomic.Bool
 	isNeedXrayRestart   atomic.Bool // Indicates that restart was requested for Xray
 	isManuallyStopped   atomic.Bool // Indicates that Xray was stopped manually from the panel
-	xrayState           xrayLifecycle
+	// The API removed a client's credential; only a new process ends its open sessions.
+	isXraySessionDropPending atomic.Bool
+	xrayState                xrayLifecycle
 )
 
 type xrayLifecycle struct {
@@ -1110,7 +1112,7 @@ func (s *XrayService) TestRoute(req xray.RouteTestRequest) (*xray.RouteTestResul
 // the Xray gRPC API without restarting the process (inbounds, outbounds and
 // routing rules/balancers are hot-reloadable); only changes the core cannot
 // take at runtime — or a force request — stop and restart the process.
-func (s *XrayService) RestartXray(isForce bool) error {
+func (s *XrayService) RestartXray(isForce bool) (err error) {
 	s.rewriteUserRulesAhead()
 	lock.Lock()
 	defer lock.Unlock()
@@ -1119,6 +1121,14 @@ func (s *XrayService) RestartXray(isForce bool) error {
 		return nil
 	}
 	isManuallyStopped.Store(false)
+
+	// Taken before the config is read, so a removal that config may miss stays queued.
+	dropSessions := isXraySessionDropPending.Swap(false)
+	defer func() {
+		if err != nil && dropSessions {
+			isXraySessionDropPending.Store(true)
+		}
+	}()
 
 	xrayConfig, err := s.GetXrayConfig()
 	if err != nil {
@@ -1131,7 +1141,7 @@ func (s *XrayService) RestartXray(isForce bool) error {
 	process := currentXrayProcess()
 	if process != nil && process.IsRunning() {
 		configUnchanged := process.GetConfig().Equals(xrayConfig)
-		if !isForce && configUnchanged && !isNeedXrayRestart.Load() {
+		if !isForce && !dropSessions && configUnchanged && !isNeedXrayRestart.Load() {
 			logger.Debug("It does not need to restart Xray")
 			return nil
 		}
@@ -1147,7 +1157,10 @@ func (s *XrayService) RestartXray(isForce bool) error {
 			xrayState.holdBack(refused)
 			return fmt.Errorf("xray %s", refused)
 		}
-		if !isForce && !configUnchanged {
+		if dropSessions {
+			logger.Info("clients left the running core, restarting to drop their live sessions")
+		}
+		if !isForce && !dropSessions && !configUnchanged {
 			applied, err := s.tryHotApply(process, xrayConfig)
 			if err != nil {
 				return err
@@ -1406,7 +1419,8 @@ func (s *XrayService) IsNeedRestartAndSetFalse() bool {
 func (s *XrayService) ApplyPendingRestart() {
 	reconcile := isNeedXrayReconcile.Swap(false)
 	restart := s.IsNeedRestartAndSetFalse()
-	if !restart && !reconcile {
+	dropSessions := isXraySessionDropPending.Load() && s.IsXrayRunning()
+	if !restart && !reconcile && !dropSessions {
 		return
 	}
 	if err := s.RestartXray(false); err != nil {

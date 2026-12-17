@@ -115,7 +115,9 @@ func (s *InboundService) applyTrafficMutationBatch(b *trafficMutationBatch) bool
 				err = rt.AddUser(context.Background(), &plan.inbound, plan.client)
 			case trafficRemoveUser:
 				err = rt.RemoveUser(context.Background(), &plan.inbound, plan.email)
-				if err != nil && strings.Contains(err.Error(), "not found") {
+				if err == nil {
+					endDroppedClientSessions(&plan.inbound)
+				} else if strings.Contains(err.Error(), "not found") {
 					err = nil
 				}
 			case trafficDisableInbound:
