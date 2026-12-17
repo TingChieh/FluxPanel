@@ -1139,7 +1139,7 @@ func (s *XrayService) RestartXray(isForce bool) error {
 		// start exits the core, and the watchdog would then loop on it forever.
 		conflicts := bindConflicts(xrayConfig, process.GetConfig())
 		if len(conflicts) == 0 {
-			conflicts = socketsHeldElsewhere(xrayConfig, process.GetConfig())
+			conflicts = unbindableSockets(xrayConfig, process.GetConfig())
 		}
 		if len(conflicts) > 0 {
 			refused := fmt.Sprintf("config refused: %s", conflicts[0])
