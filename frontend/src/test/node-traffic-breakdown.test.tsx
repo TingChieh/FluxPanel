@@ -83,6 +83,7 @@ describe('Node traffic breakdown UI', () => {
         onToggleEnable={noop}
         onUpdateNode={noop}
         onUpdateSelected={noop}
+        onRestart={noop}
       />,
     );
 
