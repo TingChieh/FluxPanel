@@ -38,6 +38,7 @@ import { useRawHostsQuery } from '@/api/queries/useRawHostsQuery';
 import { DateTimePicker, SelectAllClearButtons, selectTagRender } from '@/components/form';
 import { FormField } from '@/components/form/rhf';
 import { TLS_FLOW_CONTROL, TRAFFIC_RESETS } from '@/schemas/primitives';
+import { OptionalNumericKeepAliveInputSchema } from '@/schemas/primitives/keepalive';
 import type {
   ClientRecord,
   InboundOption,
@@ -108,6 +109,8 @@ interface ClientFormModalProps {
   open: boolean;
   mode: Mode;
   client: ClientRecord | null;
+  /** Add mode only: an existing client whose limits and attachments seed the new one. */
+  cloneOf?: ClientRecord | null;
   inbounds: InboundOption[];
   attachedExternalLinks?: ExternalLink[];
   attachedIds?: number[];
@@ -207,10 +210,41 @@ export function resolveTotalBytes(
   return gbToBytes(displayedGB);
 }
 
+function clientPolicySeed(source: ClientRecord, attachedIds: number[]) {
+  const et = Number(source.expiryTime) || 0;
+  return {
+    flow: source.flow || '',
+    security:
+      !source.security || source.security === 'none' || source.security === 'zero'
+        ? 'auto'
+        : source.security,
+    totalGB: bytesToGB(source.totalGB || 0),
+    reset: Number(source.reset) || 0,
+    resetDay: Number(source.resetDay) || 0,
+    resetWeekday: Number(source.resetWeekday) || 0,
+    resetMax: Number(source.resetMax) || 0,
+    trafficReset: (source.trafficReset as ClientFormValues['trafficReset']) || 'never',
+    trafficResetDay: Number(source.trafficResetDay) || 1,
+    limitIp: source.limitIp || 0,
+    group: source.group || '',
+    comment: source.comment || '',
+    enable: !!source.enable,
+    delayedStart: et < 0,
+    delayedDays: et < 0 ? Math.round(et / -86400000) : 0,
+    expiryDate: et > 0 ? et : 0,
+    inboundIds: Array.isArray(attachedIds) ? [...attachedIds] : [],
+    clientHostRuleIds: [
+      ...new Set((source.clientHostRuleIds || []).filter((id) => Number.isInteger(id) && id > 0)),
+    ],
+    wgKeepAlive: source.keepAlive,
+  };
+}
+
 export default function ClientFormModal({
   open,
   mode,
   client,
+  cloneOf,
   inbounds,
   attachedExternalLinks = [],
   attachedIds = [],
@@ -289,8 +323,8 @@ export default function ClientFormModal({
     setIpsModalOpen(false);
 
     if (isEdit && client) {
-      const et = Number(client.expiryTime) || 0;
-      const seedIds = Array.isArray(attachedIds) ? attachedIds : [];
+      const policies = clientPolicySeed(client, attachedIds);
+      const seedIds = policies.inboundIds;
       const attachedWireguardId = seedIds.find((id) => wireguardIds.has(id));
       const wgTunnelIPs =
         attachedWireguardId != null ? tunnelAllowedIPs[attachedWireguardId] : undefined;
@@ -301,50 +335,30 @@ export default function ClientFormModal({
         uuid: client.uuid || '',
         password: client.password || '',
         auth: client.auth || '',
-        flow: client.flow || '',
-        security:
-          !client.security || client.security === 'none' || client.security === 'zero'
-            ? 'auto'
-            : client.security,
+        ...policies,
         reverseTag: client.reverse?.tag || '',
-        clientHostRuleIds: [
-          ...new Set(
-            (client.clientHostRuleIds || []).filter((id) => Number.isInteger(id) && id > 0),
-          ),
-        ],
-        totalGB: bytesToGB(client.totalGB || 0),
-        reset: Number(client.reset) || 0,
-        resetDay: Number(client.resetDay) || 0,
-        resetWeekday: Number(client.resetWeekday) || 0,
-        resetMax: Number(client.resetMax) || 0,
-        trafficReset: (client.trafficReset as ClientFormValues['trafficReset']) || 'never',
-        trafficResetDay: Number(client.trafficResetDay) || 1,
-        limitIp: client.limitIp || 0,
         tgId: Number(client.tgId) || 0,
-        group: client.group || '',
-        comment: client.comment || '',
-        enable: !!client.enable,
-        inboundIds: Array.isArray(attachedIds) ? [...attachedIds] : [],
         externalLinks: toExternalLinkRows(attachedExternalLinks),
         wgPrivateKey: client.privateKey || '',
         wgPublicKey: client.publicKey || '',
         wgPreSharedKey: client.preSharedKey || '',
         wgAllowedIPs: wgTunnelIPs ?? client.allowedIPs ?? '',
-        wgKeepAlive: client.keepAlive,
       };
-      if (et < 0) {
-        seed.delayedStart = true;
-        seed.delayedDays = Math.round(et / -86400000);
-        seed.expiryDate = 0;
-      } else {
-        seed.delayedStart = false;
-        seed.delayedDays = 0;
-        seed.expiryDate = et > 0 ? et : 0;
-      }
       methods.reset(seed);
       void loadIps();
     } else {
       const wgKeypair = Wireguard.generateKeypair();
+      let policies: Partial<Values> = {};
+      if (cloneOf) {
+        const source = clientPolicySeed(cloneOf, attachedIds);
+        const keepAlive = OptionalNumericKeepAliveInputSchema.safeParse(source.wgKeepAlive);
+        policies = {
+          ...source,
+          wgKeepAlive: keepAlive.success
+            ? (keepAlive.data ?? EMPTY.wgKeepAlive)
+            : EMPTY.wgKeepAlive,
+        };
+      }
       methods.reset({
         ...EMPTY,
         email: RandomUtil.randomLowerAndNum(10),
@@ -354,6 +368,7 @@ export default function ClientFormModal({
         auth: RandomUtil.randomLowerAndNum(16),
         wgPrivateKey: wgKeypair.privateKey,
         wgPublicKey: wgKeypair.publicKey,
+        ...policies,
       });
     }
 
@@ -638,7 +653,8 @@ export default function ClientFormModal({
     const expiryTime = values.delayedStart
       ? -86400000 * (Number(values.delayedDays) || 0)
       : values.expiryDate || 0;
-    const totalBytes = resolveTotalBytes(client ? (client.totalGB ?? 0) : null, values.totalGB);
+    const originalBytes = (isEdit ? client : cloneOf)?.totalGB ?? null;
+    const totalBytes = resolveTotalBytes(originalBytes, values.totalGB);
     const clientPayload: Record<string, unknown> = {
       email: values.email.trim(),
       subId: values.subId,
