@@ -93,7 +93,7 @@ func (g *cronClockGuard) run(ctx context.Context, prev clockSample) {
 			return
 		case <-ticker.C:
 			curr := g.sample()
-			shift := backwardClockShift(prev, curr)
+			shift := g.stall(prev, curr)
 			prev = curr
 			if shift <= g.threshold {
 				continue
@@ -105,6 +105,28 @@ func (g *cronClockGuard) run(ctx context.Context, prev clockSample) {
 			prev = nextPrev
 		}
 	}
+}
+
+// stall is how long cron may be asleep past its work. A forward jump wakes cron by itself,
+// and a restart before it does would skip the @daily runs the jump passed.
+func (g *cronClockGuard) stall(prev, curr clockSample) time.Duration {
+	shift := backwardClockShift(prev, curr)
+	if shift < -g.threshold {
+		return 0
+	}
+	return max(shift, g.overdue(curr.wall))
+}
+
+// overdue is how far the earliest entry is past due. cron sleeps on a duration timer, so a
+// backward excursion corrected before the next tick still leaves it asleep with jobs overdue.
+func (g *cronClockGuard) overdue(now time.Time) time.Duration {
+	var worst time.Duration
+	for _, e := range g.cron.Entries() {
+		if !e.Next.IsZero() {
+			worst = max(worst, now.Sub(e.Next))
+		}
+	}
+	return worst
 }
 
 func (g *cronClockGuard) resync(ctx context.Context, shift time.Duration) (clockSample, bool) {
