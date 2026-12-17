@@ -120,7 +120,8 @@ type Server struct {
 
 	wsHub *websocket.Hub
 
-	cron *cron.Cron
+	cron      *cron.Cron
+	cronGuard *cronClockGuard
 
 	ctx    context.Context
 	cancel context.CancelFunc
@@ -412,6 +413,7 @@ func (s *Server) start(restartXray bool) (err error) {
 		),
 	)
 	s.cron.Start()
+	s.cronGuard = startCronClockGuard(s.ctx, s.cron)
 
 	// Wire the inbound-runtime manager once so InboundService can route
 	// add/update/delete to either the local xray or a remote node panel.
@@ -530,8 +532,8 @@ func (s *Server) stop(stopXray bool) error {
 		err1 = s.httpServer.Shutdown(shutdownCtx)
 		shutdownCancel()
 	}
-	if s.cron != nil {
-		<-s.cron.Stop().Done()
+	if s.cronGuard != nil {
+		s.cronGuard.stop()
 	}
 	if stopXray {
 		if err := s.xrayService.StopXray(); err != nil && !errors.Is(err, service.ErrXrayNotRunning) {
