@@ -24,18 +24,39 @@ import (
 // depleted — otherwise the operator's purge deletes it between cycles (#6239).
 const depletedClientsClause = "reset = 0 and reset_day = 0 and reset_weekday = 0 and ((total > 0 and up + down >= total) or (expiry_time > 0 and expiry_time <= ?))"
 
+// AddTraffic books traffic that is not a poller sample, or none, and runs the lifecycle
+// maintenance. It leaves the sample receipt alone: the poller may still owe a retry.
 func (s *InboundService) AddTraffic(inboundTraffics []*xray.Traffic, clientTraffics []*xray.ClientTraffic, clientInboundTraffics []*xray.ClientInboundTraffic) (needRestart bool, clientsDisabled bool, err error) {
+	sample := NewXrayTrafficSample(inboundTraffics, clientTraffics, clientInboundTraffics, localLandingResolver())
+	return s.addTraffic(sample, func(tx *gorm.DB) error {
+		return s.accountLocalTraffic(tx, sample)
+	})
+}
+
+func (s *InboundService) addTraffic(sample *XrayTrafficSample, account func(tx *gorm.DB) error) (needRestart bool, clientsDisabled bool, err error) {
 	var disabledNodeIDs []int
 	var remotePlans []trafficInboundUpdatePlan
 	var renewed []string
+	committed := false
 	// The periodic poll takes the background lane: an operator's save or reset
 	// queued while a poll runs must not sit behind the next merge batch.
 	err = submitTrafficWriteBackground(func() error {
+		if err := database.GetDB().Transaction(account); err != nil {
+			return err
+		}
+		// From here on the traffic is durable, so neither a maintenance error nor a
+		// panic safeApply recovers may report it as unsaved.
+		committed = true
+		sample.bookLedger()
 		var inner error
-		needRestart, clientsDisabled, disabledNodeIDs, remotePlans, renewed, inner = s.addTrafficLocked(inboundTraffics, clientTraffics, clientInboundTraffics)
+		needRestart, clientsDisabled, disabledNodeIDs, remotePlans, renewed, inner = s.maintainTrafficLocked()
 		return inner
 	})
 	if err != nil {
+		if committed {
+			logger.Warning("traffic lifecycle maintenance failed after traffic commit:", err)
+			err = nil
+		}
 		return
 	}
 	_ = renewed
@@ -47,26 +68,19 @@ func (s *InboundService) AddTraffic(inboundTraffics []*xray.Traffic, clientTraff
 	return
 }
 
-func (s *InboundService) addTrafficLocked(inboundTraffics []*xray.Traffic, clientTraffics []*xray.ClientTraffic, clientInboundTraffics []*xray.ClientInboundTraffic) (bool, bool, []int, []trafficInboundUpdatePlan, []string, error) {
-	db := database.GetDB()
-	var committedClients []*xray.ClientTraffic
-	// Commit durable traffic before best-effort lifecycle maintenance so helper
-	// failures cannot discard usage already reported by Xray.
-	if err := db.Transaction(func(tx *gorm.DB) error {
-		if err := s.addInboundTraffic(tx, inboundTraffics); err != nil {
-			return err
-		}
-		var err error
-		committedClients, err = s.addClientTrafficCommitted(tx, clientTraffics)
-		if err != nil {
-			return err
-		}
-		return activateAccountDelayedExpiries(tx, committedClients)
-	}); err != nil {
-		return false, false, nil, nil, nil, err
+func (s *InboundService) accountLocalTraffic(tx *gorm.DB, sample *XrayTrafficSample) error {
+	if err := s.addInboundTraffic(tx, sample.Traffics); err != nil {
+		return err
 	}
-	recordLocalTrafficLedger(time.Now(), inboundTraffics, committedClients, clientInboundTraffics, localLandingResolver())
+	stored, err := s.addClientTrafficCommitted(tx, sample.Clients)
+	if err != nil {
+		return err
+	}
+	sample.storedClients = stored
+	return activateAccountDelayedExpiries(tx, stored)
+}
 
+func (s *InboundService) maintainTrafficLocked() (bool, bool, []int, []trafficInboundUpdatePlan, []string, error) {
 	var (
 		needRestart          bool
 		clientsDisabled      bool
@@ -74,7 +88,7 @@ func (s *InboundService) addTrafficLocked(inboundTraffics []*xray.Traffic, clien
 		disabledClientsCount int64
 	)
 	batch := newTrafficMutationBatch()
-	err := db.Transaction(func(tx *gorm.DB) error {
+	err := database.GetDB().Transaction(func(tx *gorm.DB) error {
 		needRestart0, count, err := s.autoRenewClients(tx, batch)
 		if err != nil {
 			return fmt.Errorf("renew clients: %w", err)
@@ -116,8 +130,7 @@ func (s *InboundService) addTrafficLocked(inboundTraffics []*xray.Traffic, clien
 		return nil
 	})
 	if err != nil {
-		logger.Warning("traffic lifecycle maintenance failed after traffic commit:", err)
-		return false, false, nil, nil, nil, nil
+		return false, false, nil, nil, nil, err
 	}
 	needRestart = needRestart || s.applyTrafficMutationBatch(batch)
 	return needRestart, clientsDisabled, disabledNodeIDs, batch.remotePlans, batch.renewedEmails, nil

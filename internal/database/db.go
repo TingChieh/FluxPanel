@@ -81,6 +81,7 @@ func allModels() []any {
 		&model.TrafficHourly{},
 		&model.TrafficDaily{},
 		&model.LandingAlias{},
+		&model.XrayTrafficReceipt{},
 	}
 }
 

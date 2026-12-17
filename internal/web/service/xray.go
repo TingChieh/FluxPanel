@@ -966,18 +966,18 @@ func stripDisabledRules(routerCfg json_util.RawMessage) json_util.RawMessage {
 	return out
 }
 
-// GetXrayTraffic fetches the current traffic statistics from the running Xray process.
-func (s *XrayService) GetXrayTraffic() ([]*xray.Traffic, []*xray.ClientTraffic, []*xray.ClientInboundTraffic, error) {
+// GetXrayTraffic collects one traffic sample from the running Xray process.
+func (s *XrayService) GetXrayTraffic() (*XrayTrafficSample, error) {
 	process := currentXrayProcess()
 	if process == nil || !process.IsRunning() {
 		err := ErrXrayNotRunning
 		logger.Debug("Attempted to fetch Xray traffic, but Xray is not running:", err)
-		return nil, nil, nil, err
+		return nil, err
 	}
 	apiPort := process.GetAPIPort()
 	if err := s.xrayAPI.Init(apiPort); err != nil {
 		logger.Debug("Failed to initialize Xray API:", err)
-		return nil, nil, nil, err
+		return nil, err
 	}
 	defer s.xrayAPI.Close()
 
@@ -985,9 +985,9 @@ func (s *XrayService) GetXrayTraffic() ([]*xray.Traffic, []*xray.ClientTraffic, 
 	traffic, clientTraffic, clientInboundTraffic, err := s.xrayAPI.GetTraffic()
 	if err != nil {
 		logger.Debug("Failed to fetch Xray traffic:", err)
-		return nil, nil, nil, err
+		return nil, err
 	}
-	return traffic, clientTraffic, clientInboundTraffic, nil
+	return NewXrayTrafficSample(traffic, clientTraffic, clientInboundTraffic, xray.NewLandingResolver(process.GetConfig())), nil
 }
 
 // GetOnlineUsers returns connection-based online users (email + source IPs)
