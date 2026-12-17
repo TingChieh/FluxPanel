@@ -202,6 +202,14 @@ func migrateNodeClientTrafficAccColumns() error {
 	return nil
 }
 
+func migrateNodeClientTrafficDippedWhileFrozenColumn(tx *gorm.DB) error {
+	migrator := tx.Migrator()
+	if !migrator.HasTable(&model.NodeClientTraffic{}) || migrator.HasColumn(&model.NodeClientTraffic{}, "dipped_while_frozen") {
+		return nil
+	}
+	return migrator.AddColumn(&model.NodeClientTraffic{}, "DippedWhileFrozen")
+}
+
 func updateInboundSettingsCol(q *gorm.DB, id int, raw string) error {
 	stored, err := model.EncryptInboundSettings(raw)
 	if err != nil {
@@ -282,6 +290,9 @@ func initModels() error {
 		return err
 	}
 	if err := migrateNodeClientTrafficAccColumns(); err != nil {
+		return err
+	}
+	if err := migrateNodeClientTrafficDippedWhileFrozenColumn(db); err != nil {
 		return err
 	}
 	if err := migrateNodeSkipClientIpSyncColumn(); err != nil {

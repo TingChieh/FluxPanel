@@ -246,26 +246,28 @@ type nodeTrafficCounter struct {
 	Down int64
 }
 
-func (s *InboundService) upsertNodeBaseline(tx *gorm.DB, nodeID int, email string, up, down, addUp, addDown int64) error {
+func (s *InboundService) upsertNodeBaseline(tx *gorm.DB, nodeID int, email string, counter nodeTrafficCounter, addUp, addDown int64, dippedWhileFrozen bool) error {
 	addUp = max(int64(0), addUp)
 	addDown = max(int64(0), addDown)
 	return tx.Clauses(clause.OnConflict{
 		Columns: []clause.Column{{Name: "node_id"}, {Name: "email"}},
 		DoUpdates: clause.Assignments(map[string]any{
-			"up":       up,
-			"down":     down,
-			"acc_up":   gorm.Expr(database.ClampedAddExpr("acc_up"), addUp),
-			"acc_down": gorm.Expr(database.ClampedAddExpr("acc_down"), addDown),
-			"detached": false,
+			"up":                  counter.Up,
+			"down":                counter.Down,
+			"acc_up":              gorm.Expr(database.ClampedAddExpr("acc_up"), addUp),
+			"acc_down":            gorm.Expr(database.ClampedAddExpr("acc_down"), addDown),
+			"detached":            false,
+			"dipped_while_frozen": dippedWhileFrozen,
 		}),
 	}).Create(&model.NodeClientTraffic{
-		NodeId:   nodeID,
-		Email:    email,
-		Up:       up,
-		Down:     down,
-		AccUp:    clampTrafficCounter(addUp),
-		AccDown:  clampTrafficCounter(addDown),
-		Detached: false,
+		NodeId:            nodeID,
+		Email:             email,
+		Up:                counter.Up,
+		Down:              counter.Down,
+		AccUp:             clampTrafficCounter(addUp),
+		AccDown:           clampTrafficCounter(addDown),
+		Detached:          false,
+		DippedWhileFrozen: dippedWhileFrozen,
 	}).Error
 }
 
@@ -386,8 +388,8 @@ func applyMasterClientLifecycle(c *model.Client, master *xray.ClientTraffic, cs 
 }
 
 // nodeClientRenewed reports a node-side auto-renew: an absolute deadline moved
-// forward, evidenced by a renewal-count bump or a drop below the stored baseline.
-func nodeClientRenewed(existing *xray.ClientTraffic, cs xray.ClientTraffic, canon, base nodeTrafficCounter) bool {
+// forward, evidenced by a renewal-count bump or a counter that fell below its baseline.
+func nodeClientRenewed(existing *xray.ClientTraffic, cs xray.ClientTraffic, counterDipped bool) bool {
 	if (cs.Reset <= 0 && cs.ResetDay <= 0 && cs.ResetWeekday <= 0) || cs.ExpiryTime <= 0 || existing.ExpiryTime <= 0 {
 		return false
 	}
@@ -399,7 +401,7 @@ func nodeClientRenewed(existing *xray.ClientTraffic, cs xray.ClientTraffic, cano
 	if cs.ResetCount > existing.ResetCount {
 		return true
 	}
-	return canon.Up < base.Up || canon.Down < base.Down
+	return counterDipped
 }
 
 // liftActivatedClientRecordExpiries copies a node-activated deadline from
@@ -702,6 +704,7 @@ func (s *InboundService) setRemoteTrafficLocked(nodeID int, snap *runtime.Traffi
 	}
 
 	nodeBaselines := make(map[string]nodeTrafficCounter)
+	dippedWhileFrozen := make(map[string]bool)
 	var baselineRows []model.NodeClientTraffic
 	if err := db.Model(&model.NodeClientTraffic{}).
 		Where("node_id = ? AND detached = ?", nodeID, false).
@@ -710,6 +713,9 @@ func (s *InboundService) setRemoteTrafficLocked(nodeID int, snap *runtime.Traffi
 	}
 	for i := range baselineRows {
 		nodeBaselines[baselineRows[i].Email] = nodeTrafficCounter{Up: baselineRows[i].Up, Down: baselineRows[i].Down}
+		if baselineRows[i].DippedWhileFrozen {
+			dippedWhileFrozen[baselineRows[i].Email] = true
+		}
 	}
 
 	var defaultUserId int
@@ -1232,6 +1238,9 @@ func (s *InboundService) setRemoteTrafficLocked(nodeID int, snap *runtime.Traffi
 					deltaDown = 0
 				}
 			}
+			dippedNow := seen && (canon.Up < base.Up || canon.Down < base.Down)
+			// A dip seen while frozen stays owed until an unfrozen tick judges it.
+			owedDip := dippedWhileFrozen[cs.Email]
 
 			if _, rowExists := statByEmail[cs.Email]; !rowExists {
 				if dirty {
@@ -1273,10 +1282,11 @@ func (s *InboundService) setRemoteTrafficLocked(nodeID int, snap *runtime.Traffi
 				centralCSByEmail[cs.Email] = row
 				statByEmail[cs.Email] = row
 				structuralChange = true
-				if err := s.upsertNodeBaseline(tx, nodeID, cs.Email, canon.Up, canon.Down, seedUp, seedDown); err != nil {
+				if err := s.upsertNodeBaseline(tx, nodeID, cs.Email, canon, seedUp, seedDown, false); err != nil {
 					return false, err
 				}
-				nodeBaselines[cs.Email] = nodeTrafficCounter{Up: canon.Up, Down: canon.Down}
+				nodeBaselines[cs.Email] = canon
+				delete(dippedWhileFrozen, cs.Email)
 				continue
 			}
 
@@ -1293,7 +1303,7 @@ func (s *InboundService) setRemoteTrafficLocked(nodeID int, snap *runtime.Traffi
 				}
 			}
 
-			renewed := !clientFrozen && seen && existing != nil && nodeClientRenewed(existing, cs, canon, base)
+			renewed := !clientFrozen && seen && existing != nil && nodeClientRenewed(existing, cs, dippedNow || owedDip)
 			if renewed {
 				// Reject when the node's own settings still carry the old absolute:
 				// lagging ClientStats after a master shorten mimic a renew (#6228).
@@ -1363,31 +1373,39 @@ func (s *InboundService) setRemoteTrafficLocked(nodeID int, snap *runtime.Traffi
 					*row = next
 				}
 			}
-			// A dip plus a lagging longer expiry mimics nodeClientRenewed and would
-			// undo a master shorten once the freeze lifts (#6228).
-			if clientFrozen && seen && (canon.Up < base.Up || canon.Down < base.Down) {
+			// The baseline always follows the node so a delta is added once; a frozen
+			// tick cannot judge a renewal, so its dip is carried on the row instead.
+			stillOwed := clientFrozen && (dippedNow || owedDip)
+			if !renewed && seen && base == canon && stillOwed == owedDip {
 				continue
 			}
 			addUp, addDown := deltaUp, deltaDown
+			ledgerUp, ledgerDown := deltaUp, deltaDown
 			if renewed {
 				addUp, addDown = canon.Up, canon.Down
+				// Frozen ticks already recorded what followed a carried dip.
+				if dippedNow || !owedDip {
+					ledgerUp, ledgerDown = canon.Up, canon.Down
+				}
 			}
-			if !renewed && seen && base == canon && addUp == 0 && addDown == 0 {
-				continue
-			}
-			if err := s.upsertNodeBaseline(tx, nodeID, cs.Email, canon.Up, canon.Down, addUp, addDown); err != nil {
+			if err := s.upsertNodeBaseline(tx, nodeID, cs.Email, canon, addUp, addDown, stillOwed); err != nil {
 				return false, err
 			}
-			if seen && (addUp > 0 || addDown > 0) {
+			if seen && (ledgerUp > 0 || ledgerDown > 0) {
 				cur := ledgerClientDeltas[cs.Email]
-				cur.Up += max(addUp, 0)
-				cur.Down += max(addDown, 0)
+				cur.Up += max(ledgerUp, 0)
+				cur.Down += max(ledgerDown, 0)
 				ledgerClientDeltas[cs.Email] = cur
 				remoteActiveAccountEmails = append(remoteActiveAccountEmails, cs.Email)
 			} else if !seen && !owed && (canon.Up > 0 || canon.Down > 0) {
 				remoteActiveAccountEmails = append(remoteActiveAccountEmails, cs.Email)
 			}
-			nodeBaselines[cs.Email] = nodeTrafficCounter{Up: canon.Up, Down: canon.Down}
+			nodeBaselines[cs.Email] = canon
+			if stillOwed {
+				dippedWhileFrozen[cs.Email] = true
+			} else {
+				delete(dippedWhileFrozen, cs.Email)
+			}
 		}
 
 		for k, existing := range centralCS {
