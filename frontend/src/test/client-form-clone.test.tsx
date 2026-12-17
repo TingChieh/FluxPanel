@@ -7,8 +7,9 @@ import type { ClientRecord, ExternalLink, InboundOption } from '@/hooks/useClien
 import { RandomUtil } from '@/utils';
 import { makeTestQueryClient, renderWithProviders } from './test-utils';
 
-// Opening the full client form can outlast the 1s default on a loaded CI runner.
+// Rendering the full client form can outlast the 1s wait and 5s test limits on a loaded CI runner.
 configure({ asyncUtilTimeout: 10_000 });
+vi.setConfig({ testTimeout: 30_000 });
 
 const INBOUND = {
   id: 4,

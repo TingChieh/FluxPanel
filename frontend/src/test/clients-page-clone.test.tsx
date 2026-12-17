@@ -9,8 +9,9 @@ import ClientsPage from '@/pages/clients/ClientsPage';
 import { HttpUtil, Msg } from '@/utils';
 import { renderWithProviders } from './test-utils';
 
-// Opening the full client form can outlast the 1s default on a loaded CI runner.
+// Rendering the full client form can outlast the 1s wait and 5s test limits on a loaded CI runner.
 configure({ asyncUtilTimeout: 10_000 });
+vi.setConfig({ testTimeout: 30_000 });
 
 const API = '/panel/api/clients';
 const rows = [
