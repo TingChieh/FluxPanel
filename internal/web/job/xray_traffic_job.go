@@ -2,6 +2,7 @@ package job
 
 import (
 	"encoding/json"
+	"sync"
 	"time"
 
 	"github.com/TingChieh/FluxPanel/internal/logger"
@@ -20,6 +21,8 @@ type XrayTrafficJob struct {
 	inboundService  service.InboundService
 	outboundService outbound.OutboundService
 	lastPollAt      time.Time
+	runMu           sync.Mutex
+	pending         *service.XrayTrafficSample
 }
 
 // clientStatsSnapshotMaxClients caps how many client_traffics rows the job
@@ -69,58 +72,75 @@ func NewXrayTrafficJob() *XrayTrafficJob {
 	return new(XrayTrafficJob)
 }
 
+// pollTraffic books the sample still owed, or collects a new one and books that. An unbooked
+// sample stays pending; the core's counters run on, so the next poll misses nothing.
+func (j *XrayTrafficJob) pollTraffic(collect func() (*service.XrayTrafficSample, error)) (sample *service.XrayTrafficSample, needRestart, clientsDisabled bool) {
+	if j.pending == nil {
+		collected, err := collect()
+		if err != nil {
+			return nil, false, false
+		}
+		j.pending = collected
+	}
+	needRestart, clientsDisabled, err := j.inboundService.AddXrayTrafficSample(j.pending)
+	if err != nil {
+		logger.Warning("xray traffic not saved, keeping the sample for a retry:", err)
+		return nil, false, false
+	}
+	sample, j.pending = j.pending, nil
+	return sample, needRestart, clientsDisabled
+}
+
 // Run collects traffic statistics from Xray, updates the database, and pushes
 // real-time updates over WebSocket using compact delta payloads — no REST
 // fallback, scales to 10k–20k+ clients per inbound.
 func (j *XrayTrafficJob) Run() {
-	if !j.xrayService.IsXrayRunning() {
+	j.runMu.Lock()
+	defer j.runMu.Unlock()
+	if j.pending == nil && !j.xrayService.IsXrayRunning() {
 		return
 	}
-	traffics, clientTraffics, clientInboundTraffics, err := j.xrayService.GetXrayTraffic()
-	if err != nil {
+	sample, needRestart, clientsDisabled := j.pollTraffic(j.xrayService.GetXrayTraffic)
+	if sample == nil {
 		return
 	}
-	needRestart0, clientsDisabled, err := j.inboundService.AddTraffic(traffics, clientTraffics, clientInboundTraffics)
-	if err != nil {
-		logger.Warning("add inbound traffic failed:", err)
-	}
-	err, needRestart1 := j.outboundService.AddTraffic(traffics, clientTraffics)
-	if err != nil {
-		logger.Warning("add outbound traffic failed:", err)
-	}
+	traffics, clientTraffics := sample.Traffics, sample.Clients
 	if clientsDisabled {
 		restartOnDisable, settingErr := j.settingService.GetRestartXrayOnClientDisable()
 		if settingErr != nil {
 			logger.Warning("get RestartXrayOnClientDisable failed:", settingErr)
 		}
 		if restartOnDisable {
-			if err := j.xrayService.RestartXray(false); err != nil {
+			if !j.xrayService.IsXrayRunning() {
+				needRestart = true
+			} else if err := j.xrayService.RestartXray(false); err != nil {
 				logger.Warning("reconcile xray after disabling clients failed:", err)
-				j.xrayService.SetToNeedRestart()
+				needRestart = true
 			}
 		}
 		websocket.BroadcastInvalidate(websocket.MessageTypeInbounds)
+	}
+	if needRestart {
+		j.xrayService.SetToNeedRestart()
 	}
 	if ExternalTrafficInformEnable, err := j.settingService.GetExternalTrafficInformEnable(); ExternalTrafficInformEnable {
 		j.informTrafficToExternalAPI(traffics, clientTraffics)
 	} else if err != nil {
 		logger.Warning("get ExternalTrafficInformEnable failed:", err)
 	}
-	if needRestart0 || needRestart1 {
-		j.xrayService.SetToNeedRestart()
-	}
 
-	now := time.Now()
+	// The bytes moved between two collections, however long the booking took.
 	windowSec := 5.0
 	if !j.lastPollAt.IsZero() {
-		windowSec = now.Sub(j.lastPollAt).Seconds()
-		if windowSec < 1 {
-			windowSec = 1
-		} else if windowSec > 60 {
-			windowSec = 60
-		}
+		windowSec = min(max(sample.CollectedAt.Sub(j.lastPollAt).Seconds(), 1), 60)
 	}
-	j.lastPollAt = now
+	j.lastPollAt = sample.CollectedAt
+
+	// Booking a kept sample needs no core; live speeds and onlines do.
+	if !j.xrayService.IsXrayRunning() {
+		return
+	}
+	now := time.Now()
 	service.UpdateLocalLiveSpeeds(now, windowSec, traffics, clientTraffics)
 
 	// Derive the local online set from this poll's per-email deltas rather
@@ -191,6 +211,7 @@ func (j *XrayTrafficJob) Run() {
 
 	var lastOnlineMap map[string]int64
 	if snapshot {
+		var err error
 		if lastOnlineMap, err = j.inboundService.GetClientsLastOnline(); err != nil {
 			logger.Warning("get clients last online failed:", err)
 		}
