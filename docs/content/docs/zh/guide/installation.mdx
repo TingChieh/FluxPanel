@@ -1,6 +1,6 @@
 ---
 title: 安装
-description: 通过官方脚本（稳定版、指定版本或开发最新版）、无人值守 / cloud-init 或 Docker 安装 3x-ui，并选择 SQLite 或 PostgreSQL。
+description: 通过官方脚本（稳定版、指定版本或开发最新版）或无人值守 / cloud-init 安装 3x-ui，并选择 SQLite 或 PostgreSQL。
 icon: Download
 ---
 
@@ -14,7 +14,7 @@ Virtuozzo、Arch、Manjaro、openSUSE（Tumbleweed/Leap）、Alpine——以及 
   配置 `x-ui` 管理命令，并将面板设为开机自启。
 </Callout>
 
-<Tabs items={['Script', 'Docker', 'Manual']}>
+<Tabs items={['Script', 'Manual']}>
 
 <Tab value="Script">
 
@@ -41,45 +41,6 @@ bash <(curl -Ls https://raw.githubusercontent.com/TingChieh/FluxPanel/main/insta
 安装完成后，记下打印出的登录信息并运行 `x-ui` 打开
 [管理菜单](/docs/guide/update-uninstall#the-x-ui-management-menu)，然后
 继续阅读[首次登录](/docs/guide/first-login)。
-
-</Tab>
-
-<Tab value="Docker">
-
-默认的 Compose 配置使用 SQLite。克隆仓库（或复制其
-`docker-compose.yml` 和 `Dockerfile`）并启动：
-
-```bash
-docker compose up -d
-```
-
-如需使用内置的 **PostgreSQL** 服务，请取消 `docker-compose.yml` 中两行 `XUI_DB_*`
-的注释，并使用对应 profile 启动：
-
-```bash
-docker compose --profile postgres up -d
-```
-
-更想用预构建镜像？它已发布到 GitHub Container Registry。该镜像内置了 Fail2ban（用于
-[IP 限制](/docs/operations/security)），其封禁通过 `iptables` 实现，因此需要 `NET_ADMIN`
-（IPv6 还需 `NET_RAW`）——
-否则封禁只会被记录，而不会实际生效：
-
-```bash title="docker run"
-docker run -d \
-  --cap-add=NET_ADMIN \
-  --cap-add=NET_RAW \
-  -e XUI_ENABLE_FAIL2BAN=true \
-  -v $PWD/db/:/etc/x-ui/ \
-  -v $PWD/cert/:/root/cert/ \
-  --network=host \
-  --restart=unless-stopped \
-  --name 3x-ui \
-  ghcr.io/tingchieh/fluxpanel:latest
-```
-
-`db/` 卷保存 SQLite 数据库（`/etc/x-ui/x-ui.db`），`cert/`
-保存 TLS 证书，因此你的数据可在升级后保留。
 
 </Tab>
 

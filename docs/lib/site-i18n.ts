@@ -72,7 +72,7 @@ const en: SiteMessages = {
     {
       title: 'Self-hosted & scriptable',
       description:
-        'A single Go binary or Docker image, an SQLite/PostgreSQL backend, and a full REST API for automation.',
+        'A single Go binary, an SQLite/PostgreSQL backend, and a full REST API for automation.',
     },
   ],
   licenseBefore: 'released under the ',
@@ -122,8 +122,7 @@ const fa: SiteMessages = {
     },
     {
       title: 'خودمیزبان و قابل‌اسکریپت',
-      description:
-        'یک باینری Go یا ایمیج Docker، بک‌اندِ SQLite/PostgreSQL، و یک REST API کامل برای خودکارسازی.',
+      description: 'یک باینری Go، بک‌اندِ SQLite/PostgreSQL، و یک REST API کامل برای خودکارسازی.',
     },
   ],
   licenseBefore: 'تحت مجوز ',
@@ -174,7 +173,7 @@ const ru: SiteMessages = {
     {
       title: 'Свой хостинг и скрипты',
       description:
-        'Один бинарный файл Go или Docker-образ, бэкенд SQLite/PostgreSQL и полноценный REST API для автоматизации.',
+        'Один бинарный файл Go, бэкенд SQLite/PostgreSQL и полноценный REST API для автоматизации.',
     },
   ],
   licenseBefore: 'распространяется под лицензией ',
@@ -223,8 +222,7 @@ const zh: SiteMessages = {
     },
     {
       title: '自托管且可脚本化',
-      description:
-        '单个 Go 二进制文件或 Docker 镜像、SQLite/PostgreSQL 后端，以及用于自动化的完整 REST API。',
+      description: '单个 Go 二进制文件、SQLite/PostgreSQL 后端，以及用于自动化的完整 REST API。',
     },
   ],
   licenseBefore: '基于 ',

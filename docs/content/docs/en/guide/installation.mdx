@@ -1,6 +1,6 @@
 ---
 title: Installation
-description: Install 3x-ui via the official script (stable, pinned, or dev-latest), unattended/cloud-init, or Docker — and choose SQLite or PostgreSQL.
+description: Install 3x-ui via the official script (stable, pinned, or dev-latest), or unattended/cloud-init — and choose SQLite or PostgreSQL.
 icon: Download
 ---
 
@@ -14,7 +14,7 @@ across `amd64`, `386`, `arm64`, `armv7`, `armv6`, `armv5`, and `s390x`.
   sets up the `x-ui` management command, and enables the panel on boot.
 </Callout>
 
-<Tabs items={['Script', 'Docker', 'Manual']}>
+<Tabs items={['Script', 'Manual']}>
 
 <Tab value="Script">
 
@@ -42,45 +42,6 @@ bash <(curl -Ls https://raw.githubusercontent.com/TingChieh/FluxPanel/main/insta
 When it finishes, note the printed login details and run `x-ui` to open the
 [management menu](/docs/guide/update-uninstall#the-x-ui-management-menu), then
 continue to [First login](/docs/guide/first-login).
-
-</Tab>
-
-<Tab value="Docker">
-
-The default Compose setup uses SQLite. Clone the repo (or copy its
-`docker-compose.yml` and `Dockerfile`) and start it:
-
-```bash
-docker compose up -d
-```
-
-To run with the bundled **PostgreSQL** service, uncomment the two `XUI_DB_*`
-lines in `docker-compose.yml` and start with the profile:
-
-```bash
-docker compose --profile postgres up -d
-```
-
-Prefer the prebuilt image? It's published to the GitHub Container Registry. The
-image bundles Fail2ban (for [IP limits](/docs/operations/security)), which bans
-with `iptables` and therefore needs `NET_ADMIN` (and `NET_RAW` for IPv6) —
-otherwise bans are logged but never applied:
-
-```bash title="docker run"
-docker run -d \
-  --cap-add=NET_ADMIN \
-  --cap-add=NET_RAW \
-  -e XUI_ENABLE_FAIL2BAN=true \
-  -v $PWD/db/:/etc/x-ui/ \
-  -v $PWD/cert/:/root/cert/ \
-  --network=host \
-  --restart=unless-stopped \
-  --name 3x-ui \
-  ghcr.io/tingchieh/fluxpanel:latest
-```
-
-The `db/` volume holds the SQLite database (`/etc/x-ui/x-ui.db`) and `cert/`
-holds TLS certificates, so your data survives upgrades.
 
 </Tab>
 

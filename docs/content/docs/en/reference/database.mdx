@@ -29,16 +29,6 @@ XUI_DB_DSN=postgres://xui:password@127.0.0.1:5432/xui?sslmode=disable
 Tune the connection pool with `XUI_DB_MAX_OPEN_CONNS` and
 `XUI_DB_MAX_IDLE_CONNS`.
 
-### Docker
-
-`docker compose up -d` keeps using SQLite. To run with the bundled PostgreSQL
-service, uncomment the two `XUI_DB_*` lines in `docker-compose.yml` and start
-with the profile:
-
-```bash
-docker compose --profile postgres up -d
-```
-
 ## Migrate SQLite → PostgreSQL
 
 Move an existing SQLite install to PostgreSQL with the built-in command:

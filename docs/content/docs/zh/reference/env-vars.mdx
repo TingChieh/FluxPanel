@@ -6,8 +6,7 @@ icon: Variable
 
 3x-ui 从 `XUI_*` 环境变量中读取其运行时配置。使用脚本安装时，安装程序会将
 这些变量写入服务环境文件（`/etc/default/x-ui`，或视发行版而定的
-`/etc/conf.d/x-ui` / `/etc/sysconfig/x-ui`）；使用 Docker 时，则在
-`docker-compose.yml` 或 `docker run -e` 中设置。默认值已足够合理——只需设置
+`/etc/conf.d/x-ui` / `/etc/sysconfig/x-ui`）。默认值已足够合理——只需设置
 你需要更改的项，然后重启即可：`systemctl restart x-ui`。
 
 ## 数据库

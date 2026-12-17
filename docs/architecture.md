@@ -625,7 +625,8 @@ root → `go build ./...` / `go run main.go`.
 
 **CI** (`.github/workflows/`): `ci.yml` (build/test/lint), `codeql.yml` (security scan),
 `docs-ci.yml` (docs build/spec check), `mutation.yml` (mutation testing),
-`docker.yml` + `release.yml` (multi-arch image + release builds), `cleanup_caches.yml`.
+`release.yml` (release builds), `cleanup_caches.yml`. `docker.yml` (container image) is turned off
+in the repository's Actions settings, so a release tag publishes no image.
 
 ---
 

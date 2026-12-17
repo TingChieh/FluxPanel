@@ -29,16 +29,6 @@ XUI_DB_DSN=postgres://xui:password@127.0.0.1:5432/xui?sslmode=disable
 استخر اتصال را با `XUI_DB_MAX_OPEN_CONNS` و
 `XUI_DB_MAX_IDLE_CONNS` تنظیم کنید.
 
-### Docker
-
-دستور `docker compose up -d` همچنان از SQLite استفاده می‌کند. برای اجرا با سرویس
-PostgreSQL همراه، دو خط `XUI_DB_*` را در `docker-compose.yml` از حالت کامنت خارج کنید و
-با این پروفایل اجرا کنید:
-
-```bash
-docker compose --profile postgres up -d
-```
-
 ## مهاجرت از SQLite به PostgreSQL
 
 یک نصب موجود SQLite را با دستور داخلی به PostgreSQL منتقل کنید:

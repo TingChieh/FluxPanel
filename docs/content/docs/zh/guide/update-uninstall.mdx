@@ -80,12 +80,6 @@ x-ui
 更新会保留你的数据库和设置。在跨大版本升级前请先做一次
 [备份](/docs/operations/backup-restore)。
 
-<Callout type="info">
-  Docker 用户的更新方式不同——拉取新镜像并重新创建容器
-  （`docker compose pull && docker compose up -d`），而不是使用
-  `x-ui` 更新命令。
-</Callout>
-
 ## 卸载
 
 菜单选项 **6** 或 `x-ui uninstall`。它会停止并禁用服务、移除服务单元，

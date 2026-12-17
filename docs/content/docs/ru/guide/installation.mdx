@@ -1,6 +1,6 @@
 ---
 title: Установка
-description: Установите 3x-ui с помощью официального скрипта (стабильная, фиксированная или dev-сборка), в автоматическом режиме / через cloud-init либо в Docker — и выберите SQLite или PostgreSQL.
+description: Установите 3x-ui с помощью официального скрипта (стабильная, фиксированная или dev-сборка), либо в автоматическом режиме / через cloud-init — и выберите SQLite или PostgreSQL.
 icon: Download
 ---
 
@@ -15,7 +15,7 @@ Virtuozzo, Arch, Manjaro, openSUSE (Tumbleweed/Leap), Alpine — а также �
   автозапуск панели при загрузке.
 </Callout>
 
-<Tabs items={['Script', 'Docker', 'Manual']}>
+<Tabs items={['Script', 'Manual']}>
 
 <Tab value="Script">
 
@@ -43,45 +43,6 @@ bash <(curl -Ls https://raw.githubusercontent.com/TingChieh/FluxPanel/main/insta
 По завершении запишите выведенные данные для входа и выполните `x-ui`, чтобы
 открыть [меню управления](/docs/guide/update-uninstall#the-x-ui-management-menu),
 а затем переходите к разделу [Первый вход](/docs/guide/first-login).
-
-</Tab>
-
-<Tab value="Docker">
-
-В конфигурации Compose по умолчанию используется SQLite. Клонируйте репозиторий
-(или скопируйте его файлы `docker-compose.yml` и `Dockerfile`) и запустите:
-
-```bash
-docker compose up -d
-```
-
-Чтобы запустить со встроенной службой **PostgreSQL**, раскомментируйте две
-строки `XUI_DB_*` в `docker-compose.yml` и запустите с соответствующим профилем:
-
-```bash
-docker compose --profile postgres up -d
-```
-
-Предпочитаете готовый образ? Он публикуется в GitHub Container Registry. Образ
-включает Fail2ban (для [ограничений по IP](/docs/operations/security)), который
-блокирует через `iptables` и поэтому требует `NET_ADMIN` (а для IPv6 — ещё и
-`NET_RAW`); в противном случае блокировки логируются, но никогда не применяются:
-
-```bash title="docker run"
-docker run -d \
-  --cap-add=NET_ADMIN \
-  --cap-add=NET_RAW \
-  -e XUI_ENABLE_FAIL2BAN=true \
-  -v $PWD/db/:/etc/x-ui/ \
-  -v $PWD/cert/:/root/cert/ \
-  --network=host \
-  --restart=unless-stopped \
-  --name 3x-ui \
-  ghcr.io/tingchieh/fluxpanel:latest
-```
-
-Том `db/` хранит базу данных SQLite (`/etc/x-ui/x-ui.db`), а `cert/` — TLS-сертификаты,
-поэтому ваши данные сохраняются при обновлениях.
 
 </Tab>
 

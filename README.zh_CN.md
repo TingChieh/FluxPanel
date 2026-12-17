@@ -25,8 +25,6 @@
 bash <(curl -Ls https://raw.githubusercontent.com/TingChieh/FluxPanel/main/install.sh)
 ```
 
-或使用 [`docker-compose.yml`](docker-compose.yml) / [`Dockerfile`](Dockerfile) 部署容器版。
-
 ## 本地开发与校验
 
 ### 环境要求

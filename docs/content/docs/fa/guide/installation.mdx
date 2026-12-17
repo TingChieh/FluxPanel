@@ -1,6 +1,6 @@
 ---
 title: نصب
-description: نصب 3x-ui با اسکریپت رسمی (نسخهٔ پایدار، نسخهٔ مشخص یا dev-latest)، نصب خودکار/cloud-init یا Docker — و انتخاب میان SQLite و PostgreSQL.
+description: نصب 3x-ui با اسکریپت رسمی (نسخهٔ پایدار، نسخهٔ مشخص یا dev-latest) یا نصب خودکار/cloud-init — و انتخاب میان SQLite و PostgreSQL.
 icon: Download
 ---
 
@@ -15,7 +15,7 @@ Virtuozzo، Arch، Manjaro، openSUSE (Tumbleweed/Leap)، Alpine — و همچن
   بوت فعال می‌سازد.
 </Callout>
 
-<Tabs items={['Script', 'Docker', 'Manual']}>
+<Tabs items={['Script', 'Manual']}>
 
 <Tab value="Script">
 
@@ -43,45 +43,6 @@ bash <(curl -Ls https://raw.githubusercontent.com/TingChieh/FluxPanel/main/insta
 پس از پایان نصب، مشخصات ورود چاپ‌شده را یادداشت کنید و دستور `x-ui` را اجرا کنید تا
 [منوی مدیریت](/docs/guide/update-uninstall#the-x-ui-management-menu) باز شود، سپس
 به [نخستین ورود](/docs/guide/first-login) ادامه دهید.
-
-</Tab>
-
-<Tab value="Docker">
-
-پیکربندی پیش‌فرض Compose از SQLite استفاده می‌کند. مخزن را کلون کنید (یا فایل‌های
-`docker-compose.yml` و `Dockerfile` آن را کپی کنید) و آن را اجرا کنید:
-
-```bash
-docker compose up -d
-```
-
-برای اجرا با سرویس **PostgreSQL** همراه، دو خط `XUI_DB_*` را در
-`docker-compose.yml` از حالت کامنت خارج کنید و با پروفایل مربوطه اجرا کنید:
-
-```bash
-docker compose --profile postgres up -d
-```
-
-ترجیح می‌دهید از ایمیج از‌پیش‌ساخته استفاده کنید؟ این ایمیج روی GitHub Container Registry
-منتشر شده است. این ایمیج Fail2ban را به‌همراه دارد (برای [محدودیت‌های IP](/docs/operations/security))
-که با `iptables` مسدودسازی انجام می‌دهد و بنابراین به `NET_ADMIN` (و `NET_RAW` برای IPv6)
-نیاز دارد — در غیر این صورت مسدودسازی‌ها فقط ثبت می‌شوند ولی هرگز اعمال نمی‌شوند:
-
-```bash title="docker run"
-docker run -d \
-  --cap-add=NET_ADMIN \
-  --cap-add=NET_RAW \
-  -e XUI_ENABLE_FAIL2BAN=true \
-  -v $PWD/db/:/etc/x-ui/ \
-  -v $PWD/cert/:/root/cert/ \
-  --network=host \
-  --restart=unless-stopped \
-  --name 3x-ui \
-  ghcr.io/tingchieh/fluxpanel:latest
-```
-
-والیوم `db/` پایگاه‌دادهٔ SQLite (`/etc/x-ui/x-ui.db`) را نگه می‌دارد و `cert/`
-گواهی‌های TLS را، بنابراین داده‌های شما در ارتقاها حفظ می‌شوند.
 
 </Tab>
 
