@@ -421,6 +421,10 @@ func (s *TrafficAnalyticsService) GetLandingsPage(period, anchor, search, sortBy
 	if err != nil {
 		return nil, err
 	}
+	aliases, err := loadLandingAliases(db)
+	if err != nil {
+		return nil, err
+	}
 
 	childrenByAcc := make(map[int][]model.ClientRecord, len(accounts))
 	landingTagSet := make(map[string]struct{})
@@ -433,7 +437,7 @@ func (s *TrafficAnalyticsService) GetLandingsPage(period, anchor, search, sortBy
 		if c.Email != "" {
 			allChildEmails = append(allChildEmails, c.Email)
 		}
-		if tag := landingTagBucketKey(c.LandingTag); tag != "" {
+		if tag := aliases.bucketKey(c.LandingTag); tag != "" {
 			landingTagSet[tag] = struct{}{}
 		}
 	}
@@ -503,7 +507,7 @@ func (s *TrafficAnalyticsService) GetLandingsPage(period, anchor, search, sortBy
 			accUp += emailUp
 			accDown += emailDown
 
-			tag := landingTagBucketKey(c.LandingTag)
+			tag := aliases.bucketKey(c.LandingTag)
 			if tag == "" {
 				legacyUp += emailUp
 				legacyDown += emailDown
@@ -559,7 +563,7 @@ func (s *TrafficAnalyticsService) GetLandingsPage(period, anchor, search, sortBy
 		tot := d.Up + d.Down
 		landings = append(landings, TrafficLandingColumn{
 			Tag:      tag,
-			Label:    landingLabel(tag),
+			Label:    aliases.label(tag),
 			Up:       d.Up,
 			Down:     d.Down,
 			Total:    tot,
@@ -640,6 +644,10 @@ func (s *TrafficAnalyticsService) GetAccountDetail(accountID int, period, anchor
 		return nil, err
 	}
 
+	aliases, err := loadLandingAliases(db)
+	if err != nil {
+		return nil, err
+	}
 	var rawGlobalTags []string
 	if err := db.Model(&model.ClientRecord{}).
 		Where("account_id IS NOT NULL AND landing_tag <> ''").
@@ -649,7 +657,7 @@ func (s *TrafficAnalyticsService) GetAccountDetail(accountID int, period, anchor
 	}
 	landingTagSet := make(map[string]struct{}, len(rawGlobalTags))
 	for _, t := range rawGlobalTags {
-		if tag := landingTagBucketKey(t); tag != "" {
+		if tag := aliases.bucketKey(t); tag != "" {
 			landingTagSet[tag] = struct{}{}
 		}
 	}
@@ -662,7 +670,7 @@ func (s *TrafficAnalyticsService) GetAccountDetail(accountID int, period, anchor
 		if c.Email != "" {
 			childEmails = append(childEmails, c.Email)
 		}
-		if tag := landingTagBucketKey(c.LandingTag); tag != "" {
+		if tag := aliases.bucketKey(c.LandingTag); tag != "" {
 			landingTagSet[tag] = struct{}{}
 			assignedLandings[tag] = struct{}{}
 		}
@@ -776,8 +784,11 @@ func (s *TrafficAnalyticsService) GetAccountDetail(accountID int, period, anchor
 		accUpSpeed += sp.Up
 		accDownSpeed += sp.Down
 
-		tag := landingTagBucketKey(c.LandingTag)
+		tag := aliases.bucketKey(c.LandingTag)
 		isLegacy := tag == ""
+		// A child in the alias table reports the landing it counts toward, so the drawer labels it
+		// alike; any other child keeps its stored tag, as without aliases.
+		childLanding := aliases.landing(c.LandingTag)
 
 		var childPeriodUp, childPeriodDown int64
 		for bk, d := range byEmailBucket[c.Email] {
@@ -833,7 +844,7 @@ func (s *TrafficAnalyticsService) GetAccountDetail(accountID int, period, anchor
 		childItems = append(childItems, TrafficAccountChildItem{
 			ClientId:    c.Id,
 			Email:       c.Email,
-			LandingTag:  c.LandingTag,
+			LandingTag:  childLanding,
 			IsLegacy:    isLegacy,
 			Enable:      c.Enable,
 			Online:      isOn,
@@ -861,7 +872,7 @@ func (s *TrafficAnalyticsService) GetAccountDetail(accountID int, period, anchor
 		ltot := ls.up + ls.down
 		landings = append(landings, TrafficLandingBreakdownItem{
 			Tag:       tag,
-			Label:     landingLabel(tag),
+			Label:     aliases.label(tag),
 			Up:        ls.up,
 			Down:      ls.down,
 			Total:     ltot,
@@ -874,7 +885,7 @@ func (s *TrafficAnalyticsService) GetAccountDetail(accountID int, period, anchor
 		if assigned {
 			landingSeries = append(landingSeries, TrafficLandingSeries{
 				Tag:      tag,
-				Label:    landingLabel(tag),
+				Label:    aliases.label(tag),
 				IsLegacy: false,
 				Series:   buildSeriesPoints(rng.buckets, landingBuckets[tag]),
 			})

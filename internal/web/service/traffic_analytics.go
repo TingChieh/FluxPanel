@@ -737,8 +737,7 @@ func projectByEmail[K comparable](src map[string]map[trafficDim]TrafficDelta, ke
 	return out
 }
 
-func nodeOfDim(d trafficDim) int       { return d.NodeId }
-func landingOfDim(d trafficDim) string { return d.LandingTag }
+func nodeOfDim(d trafficDim) int { return d.NodeId }
 
 func queryTrafficByEmailAndNode(db *gorm.DB, plan trafficWindowPlan, pending map[TrafficLedgerKey]TrafficDelta, filter trafficFilter) (map[string]map[int]TrafficDelta, error) {
 	byDim, err := queryTrafficByEmailAndDim(db, plan, pending, filter)
@@ -850,7 +849,7 @@ func buildClientNodeBreakdown(nodeTotals map[int]TrafficDelta, clientTotal int64
 	return nodes
 }
 
-func buildClientLandingBreakdown(landingTotals map[string]TrafficDelta, clientTotal int64) []TrafficClientLandingItem {
+func buildClientLandingBreakdown(landingTotals map[string]TrafficDelta, clientTotal int64, aliases landingAliases) []TrafficClientLandingItem {
 	landings := make([]TrafficClientLandingItem, 0, len(landingTotals))
 	for tag, d := range landingTotals {
 		tot := d.Up + d.Down
@@ -859,7 +858,7 @@ func buildClientLandingBreakdown(landingTotals map[string]TrafficDelta, clientTo
 		}
 		landings = append(landings, TrafficClientLandingItem{
 			Tag:      tag,
-			Label:    landingLabel(tag),
+			Label:    aliases.label(tag),
 			Up:       d.Up,
 			Down:     d.Down,
 			Total:    tot,
@@ -1159,6 +1158,10 @@ func (s *TrafficAnalyticsService) GetClientsPage(period, anchor, search, sortBy 
 	if err != nil {
 		return nil, err
 	}
+	aliases, err := loadLandingAliases(db)
+	if err != nil {
+		return nil, err
+	}
 	onlineSet := s.onlineEmailSet()
 	live := GetLiveSpeedSnapshot(now)
 
@@ -1262,7 +1265,7 @@ func (s *TrafficAnalyticsService) GetClientsPage(period, anchor, search, sortBy 
 				return dimErr
 			}
 			byEmailNode = projectByEmail(byDim, nodeOfDim)
-			byEmailLanding = projectByEmail(byDim, landingOfDim)
+			byEmailLanding = projectByEmail(byDim, aliases.landingOfDim)
 		}
 		return nil
 	}); err != nil {
@@ -1277,7 +1280,7 @@ func (s *TrafficAnalyticsService) GetClientsPage(period, anchor, search, sortBy 
 			nodeMap,
 			localStatus,
 		)
-		pageItems[i].Landings = buildClientLandingBreakdown(byEmailLanding[pageItems[i].Email], pageItems[i].Total)
+		pageItems[i].Landings = buildClientLandingBreakdown(byEmailLanding[pageItems[i].Email], pageItems[i].Total, aliases)
 	}
 
 	return &TrafficClientsPageResponse{
@@ -1306,6 +1309,10 @@ func (s *TrafficAnalyticsService) GetClientDetail(email, period, anchor string) 
 	prevPlan := buildWindowPlan(rng.bucketUnit, rng.prevStartTime, rng.prevEndTime, rng.prevDates, cutoffDate, cutoffUnix, loc)
 	db := database.GetDB()
 	filter := trafficFilter{email: &email}
+	aliases, err := loadLandingAliases(db)
+	if err != nil {
+		return nil, err
+	}
 
 	var (
 		seriesMap  map[string]TrafficDelta
@@ -1325,7 +1332,7 @@ func (s *TrafficAnalyticsService) GetClientDetail(email, period, anchor string) 
 		}
 		byDim, dimErr := queryTrafficByEmailAndDim(db, curPlan, pending, filter)
 		nodeTotals = projectByEmail(byDim, nodeOfDim)[email]
-		byLanding = projectByEmail(byDim, landingOfDim)
+		byLanding = projectByEmail(byDim, aliases.landingOfDim)
 		return dimErr
 	}); err != nil {
 		return nil, err
@@ -1367,7 +1374,7 @@ func (s *TrafficAnalyticsService) GetClientDetail(email, period, anchor string) 
 		},
 		Series:   buildSeriesPoints(rng.buckets, seriesMap),
 		Nodes:    nodes,
-		Landings: buildClientLandingBreakdown(byLanding[email], total),
+		Landings: buildClientLandingBreakdown(byLanding[email], total, aliases),
 	}, nil
 }
 

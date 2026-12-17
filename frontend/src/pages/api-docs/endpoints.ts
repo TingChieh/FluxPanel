@@ -3254,6 +3254,26 @@ export const sections: readonly Section[] = [
         ],
         responseSchema: 'TrafficLandingExport',
       },
+      {
+        method: 'GET',
+        path: '/panel/api/traffic/landingAliases',
+        summary:
+          'Return the outbound-tag → landing aliases that traffic reports merge by, plus the exit tags the editor can offer.',
+        description:
+          'knownTags lists the outbound and balancer tags of the running core, landing tags that carried traffic on any node in the last 7 days, and the tags logical-account children are bound to; direct, blocked and legacy are never offered.',
+        responseSchema: 'LandingAliasConfig',
+      },
+      {
+        method: 'POST',
+        path: '/panel/api/traffic/landingAliases',
+        summary: 'Replace the whole outbound-tag → landing alias table used by traffic reports.',
+        description:
+          "Applied only when traffic is read, summing aliased tags into their landing: client landing breakdowns (ranked by merged total), the account × landing matrix columns and cells, the account drawer's landings with their live speed, its series and its children's landingTag, and node rows split from landingExport. Matrix columns, drawer landings and series keep their landing-key order, as without aliases; /traffic/landings has no per-landing speed. A tag in the table also matches recorded spellings with outer whitespace; tags outside it keep their exact rows. Xray, routing and the stored ledger are untouched, so nothing restarts, and clearing the table brings back the split view. The body must be one JSON object whose only member is a literal, case-sensitive aliases array: unknown, differently-cased or repeated keys, trailing data and a missing or null aliases are refused. Send [] to clear every mapping. Tags are trimmed and saved sorted. Rejected: an empty, reserved or repeated outbound tag; an empty or reserved landing, or __proto__; a tag mapped to itself; a chain (a landing that is itself an aliased tag — aliases resolve exactly one hop); and two different labels for one landing. Reserved means direct and blocked exactly (Xray tags are case-sensitive, so DIRECT is an ordinary tag) and legacy in any case.",
+        requestSchema: { $ref: '#/components/schemas/LandingAliasSaveRequest' },
+        body: '{\n  "aliases": [\n    { "outboundTag": "to-relay-exit-a", "landingTag": "to-exit-a", "label": "Exit A" }\n  ]\n}',
+        responseSchema: 'LandingAlias',
+        responseSchemaArray: true,
+      },
     ],
   },
 

@@ -1169,6 +1169,33 @@ export const EXAMPLES: Record<string, unknown> = {
     "total": 10737418240,
     "up": 1048576
   },
+  "LandingAlias": {
+    "label": "Exit A",
+    "landingTag": "to-exit-a",
+    "outboundTag": "to-relay-exit-a"
+  },
+  "LandingAliasConfig": {
+    "aliases": [
+      {
+        "label": "Exit A",
+        "landingTag": "to-exit-a",
+        "outboundTag": "to-relay-exit-a"
+      }
+    ],
+    "knownTags": [
+      "to-exit-a",
+      "to-relay-exit-a"
+    ]
+  },
+  "LandingAliasSaveRequest": {
+    "aliases": [
+      {
+        "label": "Exit A",
+        "landingTag": "to-exit-a",
+        "outboundTag": "to-relay-exit-a"
+      }
+    ]
+  },
   "LiveSpeed": {
     "down": 1048576,
     "up": 131072

@@ -80,6 +80,7 @@ func allModels() []any {
 		&model.AccessAuditAlert{},
 		&model.TrafficHourly{},
 		&model.TrafficDaily{},
+		&model.LandingAlias{},
 	}
 }
 

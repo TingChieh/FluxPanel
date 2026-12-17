@@ -4048,6 +4048,69 @@ export const SCHEMAS: Record<string, unknown> = {
     ],
     "type": "object"
   },
+  "LandingAlias": {
+    "description": "LandingAlias folds one routing exit into another landing in traffic reports only;\nXray never reads it, and the ledger keeps the raw exit tag.",
+    "properties": {
+      "label": {
+        "example": "Exit A",
+        "type": "string"
+      },
+      "landingTag": {
+        "example": "to-exit-a",
+        "type": "string"
+      },
+      "outboundTag": {
+        "example": "to-relay-exit-a",
+        "type": "string"
+      }
+    },
+    "required": [
+      "landingTag",
+      "outboundTag"
+    ],
+    "type": "object"
+  },
+  "LandingAliasConfig": {
+    "description": "LandingAliasConfig is returned by GET /panel/api/traffic/landingAliases.",
+    "properties": {
+      "aliases": {
+        "items": {
+          "$ref": "#/components/schemas/LandingAlias"
+        },
+        "type": "array"
+      },
+      "knownTags": {
+        "example": [
+          "to-exit-a",
+          "to-relay-exit-a"
+        ],
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      }
+    },
+    "required": [
+      "aliases",
+      "knownTags"
+    ],
+    "type": "object"
+  },
+  "LandingAliasSaveRequest": {
+    "description": "LandingAliasSaveRequest is the body of POST /panel/api/traffic/landingAliases.",
+    "properties": {
+      "aliases": {
+        "items": {
+          "$ref": "#/components/schemas/LandingAlias"
+        },
+        "type": "array"
+      }
+    },
+    "required": [
+      "aliases"
+    ],
+    "type": "object"
+  },
   "LiveSpeed": {
     "description": "LiveSpeed holds instantaneous upload and download rates in bytes per second.",
     "properties": {

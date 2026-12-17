@@ -900,6 +900,21 @@ export interface InboundTrafficSummary {
   up: number;
 }
 
+export interface LandingAlias {
+  label?: string;
+  landingTag: string;
+  outboundTag: string;
+}
+
+export interface LandingAliasConfig {
+  aliases: LandingAlias[];
+  knownTags: string[];
+}
+
+export interface LandingAliasSaveRequest {
+  aliases: LandingAlias[];
+}
+
 export interface LiveSpeed {
   down: number;
   up: number;

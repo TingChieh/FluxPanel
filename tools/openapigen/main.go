@@ -42,6 +42,7 @@ func run(root, outDir string) error {
 				"Host",
 				"SubBalancer",
 				"AccessAuditAlert",
+				"LandingAlias",
 			),
 			AliasAllow: setOf("Protocol"),
 			Overrides: map[string][]walkOverride{
@@ -161,6 +162,8 @@ func run(root, outDir string) error {
 				"TrafficAccountChildItem",
 				"TrafficAccountQuotaSummary",
 				"TrafficAccountDetailResponse",
+				"LandingAliasConfig",
+				"LandingAliasSaveRequest",
 				"ClientAccountChildSummary",
 				"ClientAccountView",
 				"ClientAccountMutation",
