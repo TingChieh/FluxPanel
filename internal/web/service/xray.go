@@ -2,6 +2,7 @@ package service
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"path"
 	"path/filepath"
@@ -86,6 +87,10 @@ type XrayService struct {
 	settingService SettingService
 	nodeService    NodeService
 	xrayAPI        xray.XrayAPI
+
+	trafficMu      sync.Mutex
+	trafficAPI     xray.XrayAPI
+	trafficProcess *xray.Process
 }
 
 // IsXrayRunning checks if the Xray process is currently running.
@@ -968,24 +973,35 @@ func stripDisabledRules(routerCfg json_util.RawMessage) json_util.RawMessage {
 
 // GetXrayTraffic collects one traffic sample from the running Xray process.
 func (s *XrayService) GetXrayTraffic() (*XrayTrafficSample, error) {
+	s.trafficMu.Lock()
+	defer s.trafficMu.Unlock()
+
 	process := currentXrayProcess()
 	if process == nil || !process.IsRunning() {
 		err := ErrXrayNotRunning
 		logger.Debug("Attempted to fetch Xray traffic, but Xray is not running:", err)
 		return nil, err
 	}
+	if s.trafficProcess != process {
+		s.trafficAPI.ResetTrafficForManagedProcess()
+		s.trafficProcess = process
+	}
 	apiPort := process.GetAPIPort()
-	if err := s.xrayAPI.Init(apiPort); err != nil {
+	if err := s.trafficAPI.Init(apiPort); err != nil {
 		logger.Debug("Failed to initialize Xray API:", err)
 		return nil, err
 	}
-	defer s.xrayAPI.Close()
+	defer s.trafficAPI.Close()
 
-	s.xrayAPI.UsePerInboundNames(process.PerInboundNames())
-	traffic, clientTraffic, clientInboundTraffic, err := s.xrayAPI.GetTraffic()
+	s.trafficAPI.UsePerInboundNames(process.PerInboundNames())
+	traffic, clientTraffic, clientInboundTraffic, err := s.trafficAPI.GetTraffic()
 	if err != nil {
 		logger.Debug("Failed to fetch Xray traffic:", err)
 		return nil, err
+	}
+	// A restarted core can reuse this port between the family RPCs.
+	if currentXrayProcess() != process {
+		return nil, errors.New("xray process changed during traffic collection")
 	}
 	return NewXrayTrafficSample(traffic, clientTraffic, clientInboundTraffic, xray.NewLandingResolver(process.GetConfig())), nil
 }
@@ -1168,7 +1184,6 @@ func (s *XrayService) RestartXray(isForce bool) error {
 	// GetXrayConfig names every client per inbound (model.GenXrayInboundConfig).
 	process.SetPerInboundNames(true)
 	xrayState.replace(process)
-	s.xrayAPI.StatsLastValues = nil
 	return s.settingService.StartCoreWithInboundNamesSince(time.Now(), process.Start)
 }
 
