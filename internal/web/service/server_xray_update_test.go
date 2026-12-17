@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -79,6 +80,29 @@ func xrayReleaseServer(t *testing.T, version string, asset []byte) {
 	releases, download := xrayReleasesURL, xrayDownloadURL
 	xrayReleasesURL, xrayDownloadURL = srv.URL+"/releases", srv.URL+"/download"
 	t.Cleanup(func() { xrayReleasesURL, xrayDownloadURL = releases, download })
+}
+
+// useFreeXrayAPIPort moves the template's API inbound off its default port: a real
+// core on this host may already hold it, and the bind probe would refuse the config.
+func useFreeXrayAPIPort(t *testing.T) {
+	t.Helper()
+	settings := SettingService{}
+	template, err := settings.GetXrayConfigTemplate()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cfg xray.Config
+	if err := json.Unmarshal([]byte(template), &cfg); err != nil {
+		t.Fatal(err)
+	}
+	for i := range cfg.InboundConfigs {
+		if cfg.InboundConfigs[i].Tag == "api" {
+			cfg.InboundConfigs[i].Port = freeLoopbackPort(t)
+		}
+	}
+	if err := settings.saveSetting("xrayTemplateConfig", string(mustJSON(t, cfg))); err != nil {
+		t.Fatal(err)
+	}
 }
 
 // startFakeCore runs the installed core on the panel's own config, as RestartXray
