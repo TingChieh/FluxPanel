@@ -9,4 +9,7 @@ type NodeClientTraffic struct {
 	AccUp    int64  `json:"accUp" gorm:"column:acc_up;default:0"`
 	AccDown  int64  `json:"accDown" gorm:"column:acc_down;default:0"`
 	Detached bool   `json:"detached" gorm:"column:detached;default:false"`
+	// The node counter fell below this baseline while the client's lifecycle was
+	// frozen: renewal evidence the merge has not judged yet (#6228).
+	DippedWhileFrozen bool `json:"-" gorm:"not null;default:false"`
 }
