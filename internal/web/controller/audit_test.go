@@ -201,3 +201,24 @@ func TestAuditController_IdentityDisambiguationRoutes(t *testing.T) {
 		}
 	}
 }
+
+func TestAuditConfigRejectsUnreadableStoredRules(t *testing.T) {
+	engine := newAuditControllerTestEngine(t)
+	db := database.GetDB()
+	if err := db.Create(&model.Setting{Key: "accessAuditConfig", Value: "{"}).Error; err != nil {
+		t.Fatal(err)
+	}
+	rec := httptest.NewRecorder()
+	engine.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/panel/api/audit/config", nil))
+	var env struct {
+		Success bool
+		Msg     string
+		Obj     *service.AuditConfig
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &env); err != nil {
+		t.Fatal(err)
+	}
+	if env.Success || env.Msg == "" || env.Obj != nil {
+		t.Fatalf("unreadable config exposed editable defaults: %s", rec.Body)
+	}
+}
