@@ -1071,11 +1071,164 @@ export const SCHEMAS: Record<string, unknown> = {
     ],
     "type": "object"
   },
+  "AuditConfigFields": {
+    "description": "AuditConfigFields holds the audit rules shared by reads and writes.",
+    "properties": {
+      "enabled": {
+        "example": true,
+        "type": "boolean"
+      },
+      "ignoreNoiseDomains": {
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      },
+      "maxConcurrentSubnets": {
+        "example": 3,
+        "type": "integer"
+      },
+      "maxDailySubnets": {
+        "example": 8,
+        "type": "integer"
+      },
+      "minConcurrentWindows": {
+        "example": 2,
+        "type": "integer"
+      },
+      "minSharingHits": {
+        "example": 5,
+        "type": "integer"
+      },
+      "retentionDays": {
+        "example": 30,
+        "type": "integer"
+      },
+      "sensitiveDomains": {
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      },
+      "sensitiveKeywords": {
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      },
+      "trustedClients": {
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      },
+      "trustedTargets": {
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      }
+    },
+    "required": [
+      "enabled",
+      "ignoreNoiseDomains",
+      "maxConcurrentSubnets",
+      "maxDailySubnets",
+      "minConcurrentWindows",
+      "minSharingHits",
+      "retentionDays",
+      "sensitiveDomains",
+      "sensitiveKeywords",
+      "trustedClients",
+      "trustedTargets"
+    ],
+    "type": "object"
+  },
+  "AuditConfigUpdate": {
+    "description": "AuditConfigUpdate accepts rules from clients that predate the admin test list.",
+    "properties": {
+      "adminTestClients": {
+        "description": "Omit to preserve the stored list. Send [] to clear it.",
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      },
+      "enabled": {
+        "example": true,
+        "type": "boolean"
+      },
+      "ignoreNoiseDomains": {
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      },
+      "maxConcurrentSubnets": {
+        "example": 3,
+        "type": "integer"
+      },
+      "maxDailySubnets": {
+        "example": 8,
+        "type": "integer"
+      },
+      "minConcurrentWindows": {
+        "example": 2,
+        "type": "integer"
+      },
+      "minSharingHits": {
+        "example": 5,
+        "type": "integer"
+      },
+      "retentionDays": {
+        "example": 30,
+        "type": "integer"
+      },
+      "sensitiveDomains": {
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      },
+      "sensitiveKeywords": {
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      },
+      "trustedClients": {
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      },
+      "trustedTargets": {
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      }
+    },
+    "required": [
+      "enabled",
+      "ignoreNoiseDomains",
+      "maxConcurrentSubnets",
+      "maxDailySubnets",
+      "minConcurrentWindows",
+      "minSharingHits",
+      "retentionDays",
+      "sensitiveDomains",
+      "sensitiveKeywords",
+      "trustedClients",
+      "trustedTargets"
+    ],
+    "type": "object"
+  },
   "AuditConfigUpdateRequest": {
     "description": "AuditConfigUpdateRequest carries config edits and an optional historical re-scan flag.",
     "properties": {
       "config": {
-        "$ref": "#/components/schemas/AuditConfig"
+        "$ref": "#/components/schemas/AuditConfigUpdate"
       },
       "reevaluate": {
         "example": true,

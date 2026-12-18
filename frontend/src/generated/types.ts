@@ -253,8 +253,37 @@ export interface AuditConfig {
   trustedTargets: string[];
 }
 
+export interface AuditConfigFields {
+  enabled: boolean;
+  ignoreNoiseDomains: string[];
+  maxConcurrentSubnets: number;
+  maxDailySubnets: number;
+  minConcurrentWindows: number;
+  minSharingHits: number;
+  retentionDays: number;
+  sensitiveDomains: string[];
+  sensitiveKeywords: string[];
+  trustedClients: string[];
+  trustedTargets: string[];
+}
+
+export interface AuditConfigUpdate {
+  adminTestClients?: string[];
+  enabled: boolean;
+  ignoreNoiseDomains: string[];
+  maxConcurrentSubnets: number;
+  maxDailySubnets: number;
+  minConcurrentWindows: number;
+  minSharingHits: number;
+  retentionDays: number;
+  sensitiveDomains: string[];
+  sensitiveKeywords: string[];
+  trustedClients: string[];
+  trustedTargets: string[];
+}
+
 export interface AuditConfigUpdateRequest {
-  config: AuditConfig;
+  config: AuditConfigUpdate;
   reevaluate: boolean;
 }
 

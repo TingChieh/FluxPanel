@@ -52,28 +52,44 @@ const (
 	auditCursorSettingKey = "accessAuditCursor"
 )
 
+// AuditConfigFields holds the audit rules shared by reads and writes.
+type AuditConfigFields struct {
+	Enabled              bool     `json:"enabled" example:"true"`
+	RetentionDays        int      `json:"retentionDays" example:"30"`
+	MaxDailySubnets      int      `json:"maxDailySubnets" example:"8"`
+	MaxConcurrentSubnets int      `json:"maxConcurrentSubnets" example:"3"`
+	MinSharingHits       int      `json:"minSharingHits" example:"5"`
+	MinConcurrentWindows int      `json:"minConcurrentWindows" example:"2"`
+	SensitiveDomains     []string `json:"sensitiveDomains"`
+	SensitiveKeywords    []string `json:"sensitiveKeywords"`
+	IgnoreNoiseDomains   []string `json:"ignoreNoiseDomains"`
+	TrustedTargets       []string `json:"trustedTargets"`
+	TrustedClients       []string `json:"trustedClients"`
+}
+
 // AuditConfig stores user-editable audit thresholds and domain rules in settings.
 type AuditConfig struct {
-	Enabled                 bool            `json:"enabled" example:"true"`
-	RetentionDays           int             `json:"retentionDays" example:"30"`
-	MaxDailySubnets         int             `json:"maxDailySubnets" example:"8"`
-	MaxConcurrentSubnets    int             `json:"maxConcurrentSubnets" example:"3"`
-	MinSharingHits          int             `json:"minSharingHits" example:"5"`
-	MinConcurrentWindows    int             `json:"minConcurrentWindows" example:"2"`
-	SensitiveDomains        []string        `json:"sensitiveDomains"`
-	SensitiveKeywords       []string        `json:"sensitiveKeywords"`
-	IgnoreNoiseDomains      []string        `json:"ignoreNoiseDomains"`
-	TrustedTargets          []string        `json:"trustedTargets"`
-	TrustedClients          []string        `json:"trustedClients"`
+	AuditConfigFields
 	AdminTestClients        []string        `json:"adminTestClients"`
 	adminTestRawMatches     map[string]bool `json:"-"`
 	trustedClientRawMatches map[string]bool `json:"-"`
 }
 
+// AuditConfigUpdate accepts rules from clients that predate the admin test list.
+type AuditConfigUpdate struct {
+	AuditConfigFields
+	// Omit to preserve the stored list. Send [] to clear it.
+	AdminTestClients []string `json:"adminTestClients,omitzero"`
+}
+
+func (u AuditConfigUpdate) ToConfig() AuditConfig {
+	return AuditConfig{AuditConfigFields: u.AuditConfigFields, AdminTestClients: u.AdminTestClients}
+}
+
 // AuditConfigUpdateRequest carries config edits and an optional historical re-scan flag.
 type AuditConfigUpdateRequest struct {
-	Config     AuditConfig `json:"config"`
-	Reevaluate bool        `json:"reevaluate" example:"true"`
+	Config     AuditConfigUpdate `json:"config"`
+	Reevaluate bool              `json:"reevaluate" example:"true"`
 }
 
 // AuditIngestResult reports lines consumed from the local access log and, for a
@@ -223,18 +239,20 @@ func auditLocation() *time.Location {
 // DefaultAuditConfig returns balanced thresholds for personal/small-team proxy auditing.
 func DefaultAuditConfig() AuditConfig {
 	return AuditConfig{
-		Enabled:              true,
-		RetentionDays:        30,
-		MaxDailySubnets:      8,
-		MaxConcurrentSubnets: 3,
-		MinSharingHits:       5,
-		MinConcurrentWindows: 2,
-		SensitiveDomains:     []string{},
-		SensitiveKeywords:    []string{},
-		IgnoreNoiseDomains:   []string{},
-		TrustedTargets:       []string{},
-		TrustedClients:       []string{},
-		AdminTestClients:     []string{},
+		AuditConfigFields: AuditConfigFields{
+			Enabled:              true,
+			RetentionDays:        30,
+			MaxDailySubnets:      8,
+			MaxConcurrentSubnets: 3,
+			MinSharingHits:       5,
+			MinConcurrentWindows: 2,
+			SensitiveDomains:     []string{},
+			SensitiveKeywords:    []string{},
+			IgnoreNoiseDomains:   []string{},
+			TrustedTargets:       []string{},
+			TrustedClients:       []string{},
+		},
+		AdminTestClients: []string{},
 	}
 }
 

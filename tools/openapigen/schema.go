@@ -87,7 +87,7 @@ func parseJSONTag(tag string) (name string, omit bool, omitempty bool) {
 		return "", true, false
 	}
 	for _, p := range parts[1:] {
-		if p == "omitempty" {
+		if p == "omitempty" || p == "omitzero" {
 			omitempty = true
 		}
 	}

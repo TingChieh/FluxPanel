@@ -328,6 +328,55 @@ export const EXAMPLES: Record<string, unknown> = {
       ""
     ]
   },
+  "AuditConfigFields": {
+    "enabled": true,
+    "ignoreNoiseDomains": [
+      ""
+    ],
+    "maxConcurrentSubnets": 3,
+    "maxDailySubnets": 8,
+    "minConcurrentWindows": 2,
+    "minSharingHits": 5,
+    "retentionDays": 30,
+    "sensitiveDomains": [
+      ""
+    ],
+    "sensitiveKeywords": [
+      ""
+    ],
+    "trustedClients": [
+      ""
+    ],
+    "trustedTargets": [
+      ""
+    ]
+  },
+  "AuditConfigUpdate": {
+    "adminTestClients": [
+      ""
+    ],
+    "enabled": true,
+    "ignoreNoiseDomains": [
+      ""
+    ],
+    "maxConcurrentSubnets": 3,
+    "maxDailySubnets": 8,
+    "minConcurrentWindows": 2,
+    "minSharingHits": 5,
+    "retentionDays": 30,
+    "sensitiveDomains": [
+      ""
+    ],
+    "sensitiveKeywords": [
+      ""
+    ],
+    "trustedClients": [
+      ""
+    ],
+    "trustedTargets": [
+      ""
+    ]
+  },
   "AuditConfigUpdateRequest": {
     "config": {
       "adminTestClients": [

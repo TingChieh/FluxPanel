@@ -340,17 +340,28 @@ func TestAccessAuditConfigSaveKeepsAdminTestClientsAnOlderClientOmits(t *testing
 	saveAuditConfig(t, svc, func(c *AuditConfig) { c.AdminTestClients = []string{"admin"} })
 
 	for _, step := range []struct {
-		name, body string
-		want       []string
+		name, body, wireList string
+		want                 []string
 	}{
-		{"key omitted", `{"enabled":true,"maxDailySubnets":4,"trustedClients":["roamer"]}`, []string{"admin"}},
-		{"explicit empty list", `{"enabled":true,"maxDailySubnets":4,"adminTestClients":[]}`, []string{}},
+		{"key omitted", `{"enabled":true,"maxDailySubnets":4,"trustedClients":["roamer"]}`, "", []string{"admin"}},
+		{"explicit empty list", `{"enabled":true,"maxDailySubnets":4,"adminTestClients":[]}`, "[]", []string{}},
 	} {
 		var req AuditConfigUpdateRequest
 		if err := json.Unmarshal([]byte(`{"config":`+step.body+`}`), &req); err != nil {
 			t.Fatal(err)
 		}
-		if err := svc.SaveConfig(req.Config, false); err != nil {
+		wire, err := json.Marshal(req.Config)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var posted map[string]json.RawMessage
+		if err := json.Unmarshal(wire, &posted); err != nil {
+			t.Fatal(err)
+		}
+		if got := string(posted["adminTestClients"]); got != step.wireList {
+			t.Fatalf("%s: serialized adminTestClients = %q, want %q", step.name, got, step.wireList)
+		}
+		if err := svc.SaveConfig(req.Config.ToConfig(), false); err != nil {
 			t.Fatalf("%s: SaveConfig: %v", step.name, err)
 		}
 		if got := svc.GetConfig().AdminTestClients; !slices.Equal(got, step.want) {
