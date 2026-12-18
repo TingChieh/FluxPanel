@@ -65,9 +65,21 @@ jobs:
         working-directory: frontend
 
       - name: Build FluxPanel
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           CURL_RETRY="--retry 5 --retry-all-errors --retry-delay 3"
           fetch() { wget -q --tries=5 --waitretry=10 --retry-on-http-error=429,500,502,503 "$@"; }
+          # latest/download 404s while an upstream's newest release has no assets yet
+          # (runetfreedom, 2026-12-18), so take the newest release that ships both files.
+          fetch_geodata() {
+            local repo="$1" suffix="$2" tag
+            tag=$(gh api "repos/$repo/releases?per_page=10" --jq '[.[] | select([.assets[].name] | contains(["geoip.dat", "geosite.dat"]))][0].tag_name // empty')
+            [ -n "$tag" ] || { echo "No recent $repo release ships geoip.dat and geosite.dat" >&2; return 1; }
+            echo "Geodata $repo: $tag"
+            fetch -O "geoip$suffix.dat" "https://github.com/$repo/releases/download/$tag/geoip.dat"
+            fetch -O "geosite$suffix.dat" "https://github.com/$repo/releases/download/$tag/geosite.dat"
+          }
           export CGO_ENABLED=1
           export GOOS=linux
           export GOARCH=${{ matrix.platform }}
@@ -146,12 +158,9 @@ jobs:
             rm -f Xray-linux-s390x.zip
           fi
           rm -f geoip.dat geosite.dat
-          fetch https://github.com/Loyalsoldier/v2ray-rules-dat/releases/latest/download/geoip.dat
-          fetch https://github.com/Loyalsoldier/v2ray-rules-dat/releases/latest/download/geosite.dat
-          fetch -O geoip_IR.dat https://github.com/chocolate4u/Iran-v2ray-rules/releases/latest/download/geoip.dat
-          fetch -O geosite_IR.dat https://github.com/chocolate4u/Iran-v2ray-rules/releases/latest/download/geosite.dat
-          fetch -O geoip_RU.dat https://github.com/runetfreedom/russia-v2ray-rules-dat/releases/latest/download/geoip.dat
-          fetch -O geosite_RU.dat https://github.com/runetfreedom/russia-v2ray-rules-dat/releases/latest/download/geosite.dat
+          fetch_geodata Loyalsoldier/v2ray-rules-dat ""
+          fetch_geodata chocolate4u/Iran-v2ray-rules _IR
+          fetch_geodata runetfreedom/russia-v2ray-rules-dat _RU
           mv xray xray-linux-${{ matrix.platform }}
           cd ../..
 

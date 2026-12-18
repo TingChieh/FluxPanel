@@ -50,12 +50,14 @@ function stubAuditBackend(
   summaryUrls: string[] = [],
   clients: Record<string, unknown>[] = [],
   options?: {
+    firstConfigResponse?: Response;
     alerts?: Record<string, unknown>[];
     clientDetails?: Record<string, Record<string, unknown>>;
     detailUrls?: string[];
   },
 ) {
   let trusted: string[] = [];
+  let firstConfig = options?.firstConfigResponse;
   const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input);
     if (url.endsWith('/csrf-token')) return jsonResponse('test-csrf-token');
@@ -69,6 +71,11 @@ function stubAuditBackend(
       return jsonResponse(null);
     }
     if (url.startsWith('/panel/api/audit/config')) {
+      if (firstConfig) {
+        const response = firstConfig;
+        firstConfig = undefined;
+        return response;
+      }
       return jsonResponse({
         enabled: true,
         retentionDays: 30,
@@ -194,6 +201,38 @@ describe('AuditPage', () => {
       reevaluate: true,
     });
   });
+
+  it.each(['unavailable', 'incomplete'])(
+    'protects rules when the config is %s and retries the load',
+    async (failure) => {
+      const sent: SentRequest[] = [];
+      stubAuditBackend(sent, [], [], {
+        firstConfigResponse:
+          failure === 'unavailable'
+            ? new Response(null, { status: 503 })
+            : jsonResponse({ enabled: true }),
+      });
+      renderAuditPage();
+      fireEvent.click(await screen.findByRole('tab', { name: 'Audit Rules' }));
+      const save = await screen.findByRole('button', { name: 'Save Rules' });
+      const rescore = screen.getByRole('button', { name: /Save & Re-evaluate History/ });
+      expect(save.matches(':disabled')).toBe(true);
+      expect(rescore.matches(':disabled')).toBe(true);
+      fireEvent.click(save);
+      fireEvent.click(rescore);
+      expect(sent).toEqual([]);
+      fireEvent.click(await screen.findByRole('button', { name: 'Retry loading rules' }));
+      await screen.findByDisplayValue('tester');
+      fireEvent.change(screen.getByLabelText('Min Hits per Network'), { target: { value: '10' } });
+      fireEvent.click(save);
+      await waitFor(() => expect(sent).toHaveLength(1));
+      expect(JSON.parse(sent[0].body).config).toMatchObject({
+        minSharingHits: 10,
+        trustedClients: ['roamer'],
+        adminTestClients: ['tester'],
+      });
+    },
+  );
 
   // Audit days are bucketed in the panel's zone, which can be a calendar day behind the browser.
   it('takes "today" from the server and derives "yesterday" from it', async () => {

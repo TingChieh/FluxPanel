@@ -85,6 +85,14 @@ func allModels() []any {
 	}
 }
 
+func migrateClientQuotaRevision(tx *gorm.DB) error {
+	m := tx.Migrator()
+	if !m.HasTable(&xray.ClientTraffic{}) || m.HasColumn(&xray.ClientTraffic{}, "quota_revision") {
+		return nil
+	}
+	return m.AddColumn(&xray.ClientTraffic{}, "QuotaRevision")
+}
+
 func migrateClientTrafficLastSubFetchColumn() error {
 	migrator := db.Migrator()
 	if !migrator.HasTable(&xray.ClientTraffic{}) || migrator.HasColumn(&xray.ClientTraffic{}, "last_sub_fetch") {
@@ -267,6 +275,9 @@ func dropLegacyUniqueKeys() error {
 
 func initModels() error {
 	if err := migrateClientKeepAliveRangeColumn(); err != nil {
+		return err
+	}
+	if err := migrateClientQuotaRevision(db); err != nil {
 		return err
 	}
 	if err := migrateClientTrafficLastSubFetchColumn(); err != nil {

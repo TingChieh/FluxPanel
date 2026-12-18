@@ -2067,6 +2067,8 @@
         "ackAll": "Acknowledge All"
       },
       "rules": {
+        "loadFailed": "Could not load audit rules. Reload them before saving.",
+        "retry": "Retry loading rules",
         "enabled": "Enable Access Audit",
         "retentionDays": "Retention (days)",
         "maxConcurrentSubnets": "Concurrent Networks Threshold",
