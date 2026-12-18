@@ -126,7 +126,12 @@ func TestXrayTrafficRunFinishesCommittedSampleWhileStopped(t *testing.T) {
 			job.xrayService.SetToNeedRestart()
 		}
 	})
-	job.pending = service.NewXrayTrafficSample(nil, []*xray.ClientTraffic{{Email: client.Email, Up: 10}}, nil, xray.NewLandingResolver(nil))
+	sample, err := service.BeginXrayTrafficSample(xray.NewLandingResolver(nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	sample.Clients = []*xray.ClientTraffic{{Email: client.Email, Up: 10}}
+	job.pending = sample
 
 	job.Run()
 	job.Run()
@@ -184,11 +189,12 @@ func TestXrayTrafficPollRetriesRolledBackSample(t *testing.T) {
 	poll := func(counter int64) bool {
 		fake.counter.Store(counter)
 		sample, _, _ := job.pollTraffic(func() (*service.XrayTrafficSample, error) {
-			traffics, clients, perInbound, err := api.GetTraffic()
+			sample, err := service.BeginXrayTrafficSample(xray.NewLandingResolver(nil))
 			if err != nil {
 				return nil, err
 			}
-			return service.NewXrayTrafficSample(traffics, clients, perInbound, xray.NewLandingResolver(nil)), nil
+			sample.Traffics, sample.Clients, sample.ClientInbounds, err = api.GetTraffic()
+			return sample, err
 		})
 		return sample != nil
 	}

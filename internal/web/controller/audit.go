@@ -119,7 +119,12 @@ func (a *AuditController) ackAllAlerts(c *gin.Context) {
 }
 
 func (a *AuditController) getConfig(c *gin.Context) {
-	jsonObj(c, a.auditService.GetConfig(), nil)
+	cfg, err := a.auditService.LoadConfig()
+	if err != nil {
+		jsonMsg(c, I18nWeb(c, "somethingWentWrong"), err)
+		return
+	}
+	jsonObj(c, cfg, nil)
 }
 
 func (a *AuditController) saveConfig(c *gin.Context) {

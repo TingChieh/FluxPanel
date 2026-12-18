@@ -62,6 +62,9 @@ func TestAutoRenewClients_TruncatedCatchUpKeepsCrossPanelTraffic(t *testing.T) {
 	if row.Up != 111 || row.Down != 222 {
 		t.Fatalf("local counters were reset, so this case no longer exercises the cap: up=%d down=%d", row.Up, row.Down)
 	}
+	if row.QuotaRevision != 0 {
+		t.Fatalf("unfinished catch-up advanced the quota revision to %d", row.QuotaRevision)
+	}
 	if got := countGlobalTraffic(t, "capped@x"); got != 1 {
 		t.Fatalf("cross-panel rows=%d, want 1: the window was dropped for a client that never got it", got)
 	}
@@ -100,6 +103,9 @@ func TestAutoRenewClients_RenewedClientLosesCrossPanelTraffic(t *testing.T) {
 	}
 	if row.Up != 0 || row.Down != 0 {
 		t.Fatalf("counters survived a renewal: up=%d down=%d", row.Up, row.Down)
+	}
+	if row.QuotaRevision == 0 {
+		t.Fatal("renewal did not invalidate pending quota deltas")
 	}
 	if got := countGlobalTraffic(t, "rolled@x"); got != 0 {
 		t.Fatalf("cross-panel rows=%d, want 0: stale pushed totals would re-deplete the fresh window", got)

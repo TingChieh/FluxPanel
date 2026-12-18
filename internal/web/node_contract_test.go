@@ -274,7 +274,7 @@ func TestMasterNodeContract(t *testing.T) {
 						t.Fatalf("node inbound usage = %d, want 0", ib.Up+ib.Down)
 					}
 				}},
-				{"FetchTrafficSnapshot reads every part of the snapshot", []string{"FetchTrafficSnapshot"}, func() error {
+				{"FetchTrafficSnapshot reads every part of the snapshot", []string{"FetchTrafficSnapshot", "ListInbounds"}, func() error {
 					_, err := master.FetchTrafficSnapshot(ctx)
 					return err
 				}, nil},

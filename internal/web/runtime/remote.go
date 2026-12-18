@@ -881,16 +881,28 @@ func (r *Remote) FetchHostGroups(ctx context.Context) ([]*entity.HostGroup, erro
 	return groups, nil
 }
 
-func (r *Remote) FetchTrafficSnapshot(ctx context.Context) (*TrafficSnapshot, error) {
-	snap := &TrafficSnapshot{LastOnlineMap: map[string]int64{}}
-
-	envList, err := r.do(ctx, http.MethodGet, "panel/api/inbounds/list", nil)
+// ListInbounds returns the deployed payloads for reconciliation and traffic sync.
+func (r *Remote) ListInbounds(ctx context.Context) ([]*model.Inbound, error) {
+	env, err := r.do(ctx, http.MethodGet, "panel/api/inbounds/list", nil)
 	if err != nil {
 		return nil, err
 	}
-	if snap.Inbounds, err = json_util.DecodeCappedList[*model.Inbound](envList.Obj, maxNodeInbounds); err != nil {
+	list, err := json_util.DecodeCappedList[*model.Inbound](env.Obj, maxNodeInbounds)
+	if err != nil {
 		return nil, fmt.Errorf("decode inbound list: %w", err)
 	}
+	if slices.Contains(list, nil) {
+		return nil, errors.New("null inbound in node list")
+	}
+	return list, nil
+}
+
+func (r *Remote) FetchTrafficSnapshot(ctx context.Context) (*TrafficSnapshot, error) {
+	inbounds, err := r.ListInbounds(ctx)
+	if err != nil {
+		return nil, err
+	}
+	snap := &TrafficSnapshot{Inbounds: inbounds, LastOnlineMap: map[string]int64{}}
 
 	// Prefer the GUID-keyed subtree; fall back to the flat list only when the
 	// node is an old build without the per-GUID endpoint (#4983).

@@ -2067,6 +2067,8 @@
         "ackAll": "全部确认"
       },
       "rules": {
+        "loadFailed": "无法读取审计规则。重新加载成功后才能保存。",
+        "retry": "重新加载规则",
         "enabled": "启用访问审计",
         "retentionDays": "审计数据保留天数",
         "maxConcurrentSubnets": "同窗口并发独立网段阈值",

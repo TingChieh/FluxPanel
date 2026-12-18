@@ -22,9 +22,10 @@ type ClientTraffic struct {
 	// ResetMax caps how many times auto-renew may fire; 0 means no cap.
 	ResetMax int `json:"resetMax" form:"resetMax" gorm:"default:0" example:"0"`
 	// ResetCount is how many have fired, so a prepaid plan stops on its own.
-	ResetCount   int   `json:"resetCount" form:"resetCount" gorm:"default:0" example:"0"`
-	LastOnline   int64 `json:"lastOnline" form:"lastOnline" gorm:"default:0" example:"1735680000000"`
-	LastSubFetch int64 `json:"lastSubFetch" form:"lastSubFetch" gorm:"default:0" example:"1735680000000"`
+	ResetCount    int   `json:"resetCount" form:"resetCount" gorm:"default:0" example:"0"`
+	QuotaRevision int64 `json:"-" form:"-" gorm:"not null;default:0"`
+	LastOnline    int64 `json:"lastOnline" form:"lastOnline" gorm:"default:0" example:"1735680000000"`
+	LastSubFetch  int64 `json:"lastSubFetch" form:"lastSubFetch" gorm:"default:0" example:"1735680000000"`
 }
 
 // ClientInboundTraffic is one client's traffic delta on one inbound in a stats poll;

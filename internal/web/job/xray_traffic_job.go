@@ -104,7 +104,7 @@ func (j *XrayTrafficJob) Run() {
 	if sample == nil {
 		return
 	}
-	traffics, clientTraffics := sample.Traffics, sample.Clients
+	traffics, clientTraffics := sample.Traffics, sample.BookedClients()
 	if clientsDisabled {
 		restartOnDisable, settingErr := j.settingService.GetRestartXrayOnClientDisable()
 		if settingErr != nil {
