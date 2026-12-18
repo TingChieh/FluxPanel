@@ -31,6 +31,7 @@ import type { Dayjs } from 'dayjs';
 import { Controller, FormProvider, useForm, useWatch, useFieldArray } from 'react-hook-form';
 
 import { HttpUtil, RandomUtil, Wireguard } from '@/utils';
+import { delayedDaysFromExpiry, delayedExpiry } from '@/lib/clients/delayed-start';
 import { formatInboundLabel } from '@/lib/inbounds/label';
 import { normalizeClientIps, type ClientIpInfo } from '@/lib/clients/ip-log';
 import { resolveExternalLinkExpiry } from '@/lib/clients/external-link';
@@ -230,7 +231,7 @@ function clientPolicySeed(source: ClientRecord, attachedIds: number[]) {
     comment: source.comment || '',
     enable: !!source.enable,
     delayedStart: et < 0,
-    delayedDays: et < 0 ? Math.round(et / -86400000) : 0,
+    delayedDays: delayedDaysFromExpiry(et),
     expiryDate: et > 0 ? et : 0,
     inboundIds: Array.isArray(attachedIds) ? [...attachedIds] : [],
     clientHostRuleIds: [
@@ -258,6 +259,7 @@ export default function ClientFormModal({
   const uid = useId();
   const [messageApi, messageContextHolder] = message.useMessage();
   const isEdit = mode === 'edit';
+  const source = isEdit ? client : cloneOf;
 
   const methods = useForm<Values>({ defaultValues: EMPTY });
   const inboundIds = useWatch({ control: methods.control, name: 'inboundIds' });
@@ -350,10 +352,10 @@ export default function ClientFormModal({
       const wgKeypair = Wireguard.generateKeypair();
       let policies: Partial<Values> = {};
       if (cloneOf) {
-        const source = clientPolicySeed(cloneOf, attachedIds);
-        const keepAlive = OptionalNumericKeepAliveInputSchema.safeParse(source.wgKeepAlive);
+        const seed = clientPolicySeed(cloneOf, attachedIds);
+        const keepAlive = OptionalNumericKeepAliveInputSchema.safeParse(seed.wgKeepAlive);
         policies = {
-          ...source,
+          ...seed,
           wgKeepAlive: keepAlive.success
             ? (keepAlive.data ?? EMPTY.wgKeepAlive)
             : EMPTY.wgKeepAlive,
@@ -651,9 +653,9 @@ export default function ClientFormModal({
       return;
     }
     const expiryTime = values.delayedStart
-      ? -86400000 * (Number(values.delayedDays) || 0)
+      ? delayedExpiry(values.delayedDays, source?.expiryTime)
       : values.expiryDate || 0;
-    const originalBytes = (isEdit ? client : cloneOf)?.totalGB ?? null;
+    const originalBytes = source?.totalGB ?? null;
     const totalBytes = resolveTotalBytes(originalBytes, values.totalGB);
     const clientPayload: Record<string, unknown> = {
       email: values.email.trim(),
@@ -949,7 +951,11 @@ export default function ClientFormModal({
                       <ClientRenewalFields
                         active={open}
                         delayedStart={delayedStart}
-                        expiryTime={delayedStart ? -86400000 * (delayedDays || 0) : expiryDate || 0}
+                        expiryTime={
+                          delayedStart
+                            ? delayedExpiry(delayedDays, source?.expiryTime)
+                            : expiryDate || 0
+                        }
                         resetCount={client?.traffic?.resetCount || 0}
                         setExpiry={(expiry) => methods.setValue('expiryDate', expiry)}
                       />

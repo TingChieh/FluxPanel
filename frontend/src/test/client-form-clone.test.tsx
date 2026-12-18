@@ -177,3 +177,28 @@ describe('ClientFormModal clone', () => {
     expect(client.password).not.toBe(source.password);
   });
 });
+
+describe('delayed start on a cloned client', () => {
+  it.each([6, 36])('displays and preserves a %i-hour duration', async (hours) => {
+    const expiryTime = -hours * 3600000;
+    const save = renderClone({ ...SOURCE, expiryTime });
+    const days = await screen.findByRole<HTMLInputElement>('spinbutton', {
+      name: 'Duration (days)',
+    });
+    expect(days.value).toBe(String(hours / 24));
+    expect((await createClone(save)).client.expiryTime).toBe(expiryTime);
+  });
+
+  it('retains millisecond precision for a duration that repeats in decimal days', async () => {
+    const save = renderClone({ ...SOURCE, expiryTime: -3600001 });
+    expect((await createClone(save)).client.expiryTime).toBe(-3600001);
+  });
+
+  it('saves an edited fractional duration as whole milliseconds', async () => {
+    const save = renderClone({ ...SOURCE, expiryTime: -3600001 });
+    fireEvent.change(await screen.findByRole('spinbutton', { name: 'Duration (days)' }), {
+      target: { value: '0.33333333' },
+    });
+    expect((await createClone(save)).client.expiryTime).toBe(-28800000);
+  });
+});

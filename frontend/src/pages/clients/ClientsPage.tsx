@@ -74,6 +74,7 @@ import ClientSpeedTag, { isActiveSpeed } from '@/components/clients/ClientSpeedT
 import ClientCardComment from '@/components/clients/ClientCardComment';
 import AppSidebar from '@/layouts/AppSidebar';
 import { IntlUtil, SizeFormatter } from '@/utils';
+import { delayedDaysFromExpiry } from '@/lib/clients/delayed-start';
 import { setMessageInstance } from '@/utils/messageBus';
 import { LazyMount } from '@/components/utility';
 import {
@@ -659,7 +660,7 @@ export default function ClientsPage() {
   function expiryLabel(row: ClientRecord) {
     if (!row.expiryTime) return '∞';
     if (row.expiryTime < 0) {
-      const days = Math.round(row.expiryTime / -86400000);
+      const days = delayedDaysFromExpiry(row.expiryTime);
       return `${t('pages.clients.delayedStart')}: ${days}d`;
     }
     return IntlUtil.formatDate(row.expiryTime, datepicker);
@@ -668,7 +669,7 @@ export default function ClientsPage() {
   function expiryRelative(row: ClientRecord) {
     if (!row.expiryTime) return '';
     if (row.expiryTime < 0) {
-      const days = Math.round(row.expiryTime / -86400000);
+      const days = delayedDaysFromExpiry(row.expiryTime);
       return `${days}d`;
     }
     return IntlUtil.formatRelativeTime(row.expiryTime);
