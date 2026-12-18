@@ -230,12 +230,14 @@ export default function AuditPage() {
     ignoreNoiseDomains: [],
     trustedTargets: [],
     trustedClients: [],
+    adminTestClients: [],
   });
   const [domainsText, setDomainsText] = useState('');
   const [keywordsText, setKeywordsText] = useState('');
   const [noiseText, setNoiseText] = useState('');
   const [trustedTargetsText, setTrustedTargetsText] = useState('');
   const [trustedClientsText, setTrustedClientsText] = useState('');
+  const [adminTestClientsText, setAdminTestClientsText] = useState('');
   const [savingConfig, setSavingConfig] = useState(false);
   const dailyThresholdInvalid =
     config.maxDailySubnets < 0 || config.maxDailySubnets === 1 || config.maxDailySubnets > 100;
@@ -329,6 +331,7 @@ export default function AuditPage() {
     setNoiseText((next.ignoreNoiseDomains || []).join('\n'));
     setTrustedTargetsText((next.trustedTargets || []).join('\n'));
     setTrustedClientsText((next.trustedClients || []).join('\n'));
+    setAdminTestClientsText((next.adminTestClients || []).join('\n'));
   }, []);
 
   useEffect(() => {
@@ -421,6 +424,7 @@ export default function AuditPage() {
         ignoreNoiseDomains: splitLines(noiseText),
         trustedTargets: splitLines(trustedTargetsText),
         trustedClients: splitLines(trustedClientsText),
+        adminTestClients: splitLines(adminTestClientsText),
       };
       const res = await HttpUtil.post(
         '/panel/api/audit/config',
@@ -1169,6 +1173,19 @@ export default function AuditPage() {
                             value={trustedClientsText}
                             onChange={(e) => setTrustedClientsText(e.target.value)}
                             placeholder={t('pages.audit.rules.trustedClientsPlaceholder')}
+                          />
+                        </Form.Item>
+                        <Form.Item
+                          htmlFor={`${uid}-admin-test-clients`}
+                          label={t('pages.audit.rules.adminTestClients')}
+                          help={t('pages.audit.rules.adminTestClientsHelp')}
+                        >
+                          <Input.TextArea
+                            id={`${uid}-admin-test-clients`}
+                            rows={3}
+                            value={adminTestClientsText}
+                            onChange={(e) => setAdminTestClientsText(e.target.value)}
+                            placeholder="admin"
                           />
                         </Form.Item>
                         <Space wrap>

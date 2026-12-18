@@ -125,27 +125,36 @@ func (s *AccessAuditService) ImportNodeExport(nodeID int, from, to string, exp e
 			exp.TimeLocation, float64(exp.UTCOffset)/3600, loc.String())
 	}
 
-	auditIngestMu.Lock()
-	defer auditIngestMu.Unlock()
 	db := database.GetDB()
 	if db == nil {
 		return errors.New("database is not initialized")
 	}
+	if err := auditHostCache.refresh(db); err != nil {
+		return err
+	}
+	auditIngestMu.Lock()
+	defer auditIngestMu.Unlock()
 	cfg := s.GetConfig()
 	if !cfg.Enabled {
 		return nil
 	}
-	fleet, err := loadAuditFleetIPs(db)
+	fleet, err := reconcileAuditFleetLocked(db, cfg)
 	if err != nil {
 		return err
 	}
 
 	return db.Transaction(func(tx *gorm.DB) error {
 		pairs := make(map[auditPair]struct{})
+		var previousIPs []model.AccessAuditClientIP
 		for _, table := range []any{&model.AccessAuditDaily{}, &model.AccessAuditClientIP{}} {
-			var old []struct{ Date, Email string }
-			if err := tx.Model(table).Distinct("date", "email").
-				Where("node_id = ? AND date >= ? AND date <= ?", nodeID, from, to).Scan(&old).Error; err != nil {
+			var old []model.AccessAuditClientIP
+			query := tx.Model(table).Where("node_id = ? AND date >= ? AND date <= ?", nodeID, from, to)
+			if _, isIP := table.(*model.AccessAuditClientIP); isIP && len(cfg.AdminTestClients) > 0 {
+				if err := query.Select("date", "email", "src_ip").Scan(&previousIPs).Error; err != nil {
+					return err
+				}
+				old = previousIPs
+			} else if err := query.Distinct("date", "email").Scan(&old).Error; err != nil {
 				return err
 			}
 			for _, p := range old {
@@ -229,7 +238,7 @@ func (s *AccessAuditService) ImportNodeExport(nodeID int, from, to string, exp e
 			}
 		}
 
-		_, err := refreshAuditAlerts(tx, pairs, cfg, nil, fleet)
+		_, err := refreshAuditAlerts(tx, pairs, cfg, nil, fleet, previousIPs)
 		return err
 	})
 }
@@ -397,7 +406,7 @@ type canonHintKey struct {
 
 // refreshAuditAlerts derives each logical client/day's alerts from the aggregate tables
 // across every source and drops its unacknowledged alerts that no longer hold.
-func refreshAuditAlerts(tx *gorm.DB, pairs map[auditPair]struct{}, cfg AuditConfig, srcHints map[dailyAggKey]string, fleet auditFleetIPs) (map[auditAlertKey]struct{}, error) {
+func refreshAuditAlerts(tx *gorm.DB, pairs map[auditPair]struct{}, cfg AuditConfig, srcHints map[dailyAggKey]string, fleet auditFleetIPs, previousIPs []model.AccessAuditClientIP) (map[auditAlertKey]struct{}, error) {
 	produced := make(map[auditAlertKey]struct{})
 	if len(pairs) == 0 {
 		return produced, nil
@@ -406,6 +415,7 @@ func refreshAuditAlerts(tx *gorm.DB, pairs map[auditPair]struct{}, cfg AuditConf
 	if err != nil {
 		return nil, err
 	}
+	previous := newAuditOwnSources(nil, previousIPs, cfg, idMap)
 	pairsByDate := make(map[string]map[auditIdentityKey]string)
 	for p := range pairs {
 		key, display := idMap.resolveRawKey(p.email)
@@ -435,7 +445,7 @@ func refreshAuditAlerts(tx *gorm.DB, pairs map[auditPair]struct{}, cfg AuditConf
 			return nil, err
 		}
 		own := newAuditOwnSources(fleet, dateIPRows, cfg, idMap)
-		addClientsSharingTrustedSources(keys, dateIPRows, own, cfg, idMap)
+		addClientsSharingTrustedSources(keys, dateIPRows, own, previous, cfg, idMap)
 
 		var dateRiskRows []model.AccessAuditDaily
 		if err := tx.Where("date = ? AND risk_level > ? AND rule_hit <> ''", dateStr, AuditRiskNone).
@@ -499,7 +509,7 @@ func refreshAuditAlerts(tx *gorm.DB, pairs map[auditPair]struct{}, cfg AuditConf
 				produced[keyOfAlert(alert)] = struct{}{}
 			}
 
-			clientIPs := own.clientRows(ipsByKey[key], idMap.isTrustedKey(cfg, key))
+			clientIPs := own.clientRows(ipsByKey[key], idMap.isAdminTestKey(cfg, key))
 			emitted, err := evaluateAccountSharing(tx, dateStr, key, fallbackRaw, clientIPs, cfg, idMap)
 			if err != nil {
 				return nil, err
@@ -532,12 +542,12 @@ func refreshAuditAlerts(tx *gorm.DB, pairs map[auditPair]struct{}, cfg AuditConf
 	return produced, nil
 }
 
-// addClientsSharingTrustedSources re-checks clients seen from an address a trusted
-// client used that day, since that address may only now have become trusted.
-func addClientsSharingTrustedSources(keys map[auditIdentityKey]string, dayRows []model.AccessAuditClientIP, own auditOwnSources, cfg AuditConfig, idMap *auditIdentityMap) {
+// A replacement can retract an admin address. Recheck users of both old
+// and new addresses, but score them against the remaining sources only.
+func addClientsSharingTrustedSources(keys map[auditIdentityKey]string, dayRows []model.AccessAuditClientIP, own, previous auditOwnSources, cfg AuditConfig, idMap *auditIdentityMap) {
 	touchesTrusted := false
 	for key := range keys {
-		if idMap.isTrustedKey(cfg, key) {
+		if idMap.isAdminTestKey(cfg, key) {
 			touchesTrusted = true
 			break
 		}
@@ -546,7 +556,7 @@ func addClientsSharingTrustedSources(keys map[auditIdentityKey]string, dayRows [
 		return
 	}
 	for _, r := range dayRows {
-		if !own.sharesTrustedSource(r) {
+		if !own.sharesTrustedSource(r) && !previous.sharesTrustedSource(r) {
 			continue
 		}
 		key, display := idMap.resolveRawKey(r.Email)

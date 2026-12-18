@@ -303,6 +303,9 @@ export const EXAMPLES: Record<string, unknown> = {
     "warnRiskHits": 0
   },
   "AuditConfig": {
+    "adminTestClients": [
+      ""
+    ],
     "enabled": true,
     "ignoreNoiseDomains": [
       ""
@@ -327,6 +330,9 @@ export const EXAMPLES: Record<string, unknown> = {
   },
   "AuditConfigUpdateRequest": {
     "config": {
+      "adminTestClients": [
+        ""
+      ],
       "enabled": true,
       "ignoreNoiseDomains": [
         ""

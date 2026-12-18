@@ -266,6 +266,7 @@ export const AuditClientSummarySchema = z.object({
 export type AuditClientSummary = z.infer<typeof AuditClientSummarySchema>;
 
 export const AuditConfigSchema = z.object({
+  adminTestClients: z.array(z.string()),
   enabled: z.boolean(),
   ignoreNoiseDomains: z.array(z.string()),
   maxConcurrentSubnets: z.number().int(),

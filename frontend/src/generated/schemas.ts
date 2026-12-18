@@ -994,6 +994,12 @@ export const SCHEMAS: Record<string, unknown> = {
   "AuditConfig": {
     "description": "AuditConfig stores user-editable audit thresholds and domain rules in settings.",
     "properties": {
+      "adminTestClients": {
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      },
       "enabled": {
         "example": true,
         "type": "boolean"
@@ -1050,6 +1056,7 @@ export const SCHEMAS: Record<string, unknown> = {
       }
     },
     "required": [
+      "adminTestClients",
       "enabled",
       "ignoreNoiseDomains",
       "maxConcurrentSubnets",

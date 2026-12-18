@@ -3,14 +3,17 @@ package service
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net"
 	"net/http"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/TingChieh/FluxPanel/internal/database"
 	"github.com/TingChieh/FluxPanel/internal/database/model"
+	"github.com/TingChieh/FluxPanel/internal/web/entity"
 )
 
 type fakeAuditHostResolver map[string][]string
@@ -142,12 +145,12 @@ func TestAccessAuditSharingIgnoresOwnServerSources(t *testing.T) {
 
 // The admin testing someone's subscription from home lands on that account from
 // the admin's own address; that address only stands for the days it was used.
-func TestAccessAuditSharingIgnoresAddressesATrustedClientUsedThatDay(t *testing.T) {
+func TestAccessAuditSharingIgnoresAdminTestAddressesOnlyOnTheSameDay(t *testing.T) {
 	initAuditTestDB(t)
 	svc := &AccessAuditService{}
 	saveAuditConfig(t, svc, func(c *AuditConfig) {
 		c.MaxConcurrentSubnets = 2
-		c.TrustedClients = []string{"admin"}
+		c.AdminTestClients = []string{"admin"}
 	})
 
 	ingestAuditLines(t, svc, burstsOn("2026/11/19", "bob", "198.51.100.1", "203.0.113.9")+
@@ -219,4 +222,108 @@ func ownSourcesOf(ips []AuditClientIPView) []string {
 	}
 	slices.Sort(out)
 	return out
+}
+
+func seedAuditSharingAlert(t *testing.T) *AccessAuditService {
+	t.Helper()
+	initAuditTestDB(t)
+	svc := &AccessAuditService{}
+	saveAuditConfig(t, svc, func(c *AuditConfig) { c.MaxConcurrentSubnets = 2; c.AdminTestClients = []string{"admin"} })
+	ingestAuditLines(t, svc, burstsOn("2026/11/19", "bob", "198.51.100.1", "203.0.113.9"))
+	if n := len(sharingAlertsFor(t, svc, "2026-11-19", "bob")); n != 1 {
+		t.Fatalf("precondition n=%d", n)
+	}
+	return svc
+}
+
+func TestAccessAuditRestoresSharingAfterNodeRetractsAdminIP(t *testing.T) {
+	const d = "2026-11-19"
+	svc := seedAuditSharingAlert(t)
+	exp := nodeExportFor(t, nil, []entity.AuditExportIP{{Date: d, Email: "admin", SrcIP: "203.0.113.9", HitCount: 6}})
+	if err := svc.ImportNodeExport(7, d, d, exp); err != nil {
+		t.Fatal(err)
+	}
+	if n := len(sharingAlertsFor(t, svc, d, "bob")); n != 0 {
+		t.Fatalf("trusted should clear, n=%d", n)
+	}
+	exp.IPs[0].SrcIP = "192.0.2.20"
+	if err := svc.ImportNodeExport(7, d, d, exp); err != nil {
+		t.Fatal(err)
+	}
+	s := auditSummaryFor(t, svc, d, "bob")
+	before := len(sharingAlertsFor(t, svc, d, "bob"))
+	if err := svc.ReevaluateRules(); err != nil {
+		t.Fatal(err)
+	}
+	after := len(sharingAlertsFor(t, svc, d, "bob"))
+	if !s.SharingAlert || s.MaxConcurrentSubnets != 2 || before != 1 || after != 1 {
+		t.Errorf("after replacement peak=%d sharing=%v alerts=%d, after full re-evaluation alerts=%d", s.MaxConcurrentSubnets, s.SharingAlert, before, after)
+	}
+}
+
+func TestAccessAuditClearsSharingAfterLatePanelIP(t *testing.T) {
+	const d = "2026-11-19"
+	prev := panelPublicIPs.Swap(nil)
+	t.Cleanup(func() { panelPublicIPs.Store(prev) })
+	svc := seedAuditSharingAlert(t)
+	stubPublicIPServices(t, func(r *http.Request) (*http.Response, error) {
+		if strings.HasPrefix(r.URL.Host, "ipv4.") {
+			return publicIPResponse(http.StatusOK, "203.0.113.9")
+		}
+		return publicIPResponse(http.StatusServiceUnavailable, "")
+	})
+	<-(&ServerService{}).resolvePublicIPsInBackground()
+	s := auditSummaryFor(t, svc, d, "bob")
+	before := len(sharingAlertsFor(t, svc, d, "bob"))
+	if err := svc.ReevaluateRules(); err != nil {
+		t.Fatal(err)
+	}
+	after := len(sharingAlertsFor(t, svc, d, "bob"))
+	if s.SharingAlert || s.MaxConcurrentSubnets != 1 || before != 0 || after != 0 {
+		t.Errorf("after late public IP peak=%d sharing=%v alerts=%d, after full re-evaluation alerts=%d", s.MaxConcurrentSubnets, s.SharingAlert, before, after)
+	}
+}
+
+func TestAccessAuditTrustingOneClientDoesNotHideAnotherAlert(t *testing.T) {
+	const d = "2026-11-19"
+	initAuditTestDB(t)
+	svc := &AccessAuditService{}
+	saveAuditConfig(t, svc, func(c *AuditConfig) { c.MaxConcurrentSubnets = 2 })
+	ingestAuditLines(t, svc, burstsOn("2026/11/19", "alice", "192.0.2.1", "203.0.113.9")+burstsOn("2026/11/19", "bob", "198.51.100.1", "203.0.113.9"))
+	a, err := svc.GetAlerts(d, "alice", false, 50)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(a) != 1 || len(sharingAlertsFor(t, svc, d, "bob")) != 1 {
+		t.Fatalf("precondition missing alerts")
+	}
+	if err := svc.TrustAlert(a[0].Id, AuditTrustClient); err != nil {
+		t.Fatal(err)
+	}
+	if n := len(sharingAlertsFor(t, svc, d, "bob")); n != 1 {
+		t.Errorf("trusting alice also changed bob's alerts from 1 to %d", n)
+	}
+}
+
+type timeoutAuditResolver struct{}
+
+func (timeoutAuditResolver) LookupIPAddr(ctx context.Context, host string) ([]net.IPAddr, error) {
+	<-ctx.Done()
+	return nil, ctx.Err()
+}
+
+func TestAccessAuditLimitsTotalDNSTime(t *testing.T) {
+	initAuditTestDB(t)
+	svc := &AccessAuditService{}
+	useAuditHostResolver(t, timeoutAuditResolver{})
+	for i := range 16 {
+		addAuditTestNode(t, fmt.Sprintf("node-%d", i), fmt.Sprintf("node-%d.example.test", i))
+	}
+	start := time.Now()
+	if _, err := svc.GetSummary("2026-11-19", 1, AuditAllSources); err != nil {
+		t.Fatal(err)
+	}
+	if elapsed := time.Since(start); elapsed >= 5*time.Second {
+		t.Errorf("cold summary elapsed %s exceeds the batch budget", elapsed)
+	}
 }

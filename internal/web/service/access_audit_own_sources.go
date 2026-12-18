@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"maps"
 	"net"
 	"strings"
 	"sync"
@@ -40,8 +41,9 @@ type auditHostCacheEntry struct {
 // auditHostCacheMap keeps node host names resolved between audit reads; a failed
 // lookup keeps the last answer and retries sooner.
 type auditHostCacheMap struct {
-	mu      sync.Mutex
-	entries map[string]auditHostCacheEntry
+	mu         sync.Mutex
+	entries    map[string]auditHostCacheEntry
+	refreshing chan struct{}
 }
 
 var auditHostCache = newAuditHostCache()
@@ -50,29 +52,69 @@ func newAuditHostCache() *auditHostCacheMap {
 	return &auditHostCacheMap{entries: make(map[string]auditHostCacheEntry)}
 }
 
-func (c *auditHostCacheMap) resolve(host string) []string {
-	now := time.Now()
-	c.mu.Lock()
-	cached, ok := c.entries[host]
-	c.mu.Unlock()
-	if ok && now.Before(cached.expires) {
-		return cached.ips
+// Concurrent readers share one bounded batch. No network I/O runs under
+// auditIngestMu, even when an ingest or a historical re-evaluation starts it.
+func (c *auditHostCacheMap) refresh(db *gorm.DB) error {
+	var addresses []string
+	if err := db.Model(&model.Node{}).Distinct("address").Pluck("address", &addresses).Error; err != nil {
+		return err
 	}
+	c.mu.Lock()
+	if done := c.refreshing; done != nil {
+		c.mu.Unlock()
+		<-done
+		return nil
+	}
+	pending := make(map[string]struct{})
+	now := time.Now()
+	for _, address := range addresses {
+		host := strings.Trim(strings.TrimSpace(address), "[]")
+		if host != "" && net.ParseIP(host) == nil && !now.Before(c.entries[host].expires) {
+			pending[host] = struct{}{}
+		}
+	}
+	if len(pending) == 0 {
+		c.mu.Unlock()
+		return nil
+	}
+	c.refreshing = make(chan struct{})
+	c.mu.Unlock()
 
 	ctx, cancel := context.WithTimeout(context.Background(), auditHostLookupTimeout)
 	defer cancel()
-	addrs, err := auditHostResolver.LookupIPAddr(ctx, host)
-	entry := auditHostCacheEntry{ips: cached.ips, expires: now.Add(auditHostRetryTTL)}
-	if err == nil {
-		entry = auditHostCacheEntry{expires: now.Add(auditHostCacheTTL)}
-		for _, a := range addrs {
-			entry.ips = append(entry.ips, a.IP.String())
-		}
+	jobs := make(chan string, len(pending))
+	for host := range pending {
+		jobs <- host
 	}
+	close(jobs)
+	var wg sync.WaitGroup
+	for range min(8, len(pending)) {
+		wg.Go(func() {
+			for host := range jobs {
+				if ctx.Err() != nil {
+					return
+				}
+				addrs, err := auditHostResolver.LookupIPAddr(ctx, host)
+				c.mu.Lock()
+				entry := c.entries[host]
+				entry.expires = time.Now().Add(auditHostRetryTTL)
+				if err == nil && len(addrs) > 0 {
+					entry = auditHostCacheEntry{expires: time.Now().Add(auditHostCacheTTL)}
+					for _, a := range addrs {
+						entry.ips = append(entry.ips, a.IP.String())
+					}
+				}
+				c.entries[host] = entry
+				c.mu.Unlock()
+			}
+		})
+	}
+	wg.Wait()
 	c.mu.Lock()
-	c.entries[host] = entry
+	close(c.refreshing)
+	c.refreshing = nil
 	c.mu.Unlock()
-	return entry.ips
+	return nil
 }
 
 // panelPublicIPs is the last public IPv4/IPv6 pair a status lookup found for this
@@ -83,20 +125,19 @@ var panelPublicIPs atomic.Pointer[[2]string]
 // a relay or an admin test, never a place a client uses.
 type auditFleetIPs map[string]struct{}
 
-func loadAuditFleetIPs(db *gorm.DB) (auditFleetIPs, error) {
+func cachedAuditFleetIPs(db *gorm.DB) (auditFleetIPs, error) {
 	fleet := make(auditFleetIPs)
 	if own := panelPublicIPs.Load(); own != nil {
 		for _, ip := range own {
 			fleet.add(ip)
 		}
 	}
-	if db == nil {
-		return fleet, nil
-	}
 	var addresses []string
 	if err := db.Model(&model.Node{}).Pluck("address", &addresses).Error; err != nil {
 		return nil, err
 	}
+	auditHostCache.mu.Lock()
+	defer auditHostCache.mu.Unlock()
 	for _, address := range addresses {
 		host := strings.Trim(strings.TrimSpace(address), "[]")
 		switch {
@@ -104,12 +145,66 @@ func loadAuditFleetIPs(db *gorm.DB) (auditFleetIPs, error) {
 		case net.ParseIP(host) != nil:
 			fleet.add(host)
 		default:
-			for _, ip := range auditHostCache.resolve(host) {
+			for _, ip := range auditHostCache.entries[host].ips {
 				fleet.add(ip)
 			}
 		}
 	}
 	return fleet, nil
+}
+
+const auditFleetSettingKey = "accessAuditFleetIPs"
+
+func (s *AccessAuditService) currentAuditFleet(db *gorm.DB) (auditFleetIPs, error) {
+	if err := auditHostCache.refresh(db); err != nil {
+		return nil, err
+	}
+	auditIngestMu.Lock()
+	defer auditIngestMu.Unlock()
+	return reconcileAuditFleetLocked(db, s.GetConfig())
+}
+
+// Keep the last scored addresses with the alerts so a late lookup, a node edit
+// or a restart rechecks both newly excluded and newly counted addresses.
+func reconcileAuditFleetLocked(db *gorm.DB, cfg AuditConfig) (auditFleetIPs, error) {
+	fleet, err := cachedAuditFleetIPs(db)
+	if err != nil {
+		return nil, err
+	}
+	var last model.Setting
+	if err := db.Where("`key` = ?", auditFleetSettingKey).Limit(1).Find(&last).Error; err != nil {
+		return nil, err
+	}
+	current := strings.Join(sortedStringKeys(fleet), ",")
+	if last.Value == current {
+		return fleet, nil
+	}
+	changed := maps.Clone(fleet)
+	for ip := range strings.SplitSeq(last.Value, ",") {
+		if ip == "" {
+			continue
+		}
+		if _, ok := fleet[ip]; ok {
+			delete(changed, ip)
+		} else {
+			changed[ip] = struct{}{}
+		}
+	}
+	err = db.Transaction(func(tx *gorm.DB) error {
+		var affected []struct{ Date, Email string }
+		if err := tx.Model(&model.AccessAuditClientIP{}).Distinct("date", "email").Where("src_ip IN ?", sortedStringKeys(changed)).Scan(&affected).Error; err != nil {
+			return err
+		}
+		pairs := make(map[auditPair]struct{}, len(affected))
+		for _, row := range affected {
+			pairs[auditPair{date: row.Date, email: row.Email}] = struct{}{}
+		}
+		if _, err := refreshAuditAlerts(tx, pairs, cfg, nil, fleet, nil); err != nil {
+			return err
+		}
+		return upsertSettingKV(tx, auditFleetSettingKey, current)
+	})
+	return fleet, err
 }
 
 func (f auditFleetIPs) add(raw string) {
@@ -141,7 +236,7 @@ func auditTrustedSourceKey(srcIP string) string {
 }
 
 // auditOwnSources tells a client's own source IPs from fleet addresses and from
-// addresses a trusted client (the admin) used on the same day.
+// addresses an admin test client used on the same day.
 type auditOwnSources struct {
 	fleet         auditFleetIPs
 	trustedByDate map[string]map[string]struct{}
@@ -149,7 +244,7 @@ type auditOwnSources struct {
 
 func newAuditOwnSources(fleet auditFleetIPs, dayRows []model.AccessAuditClientIP, cfg AuditConfig, idMap *auditIdentityMap) auditOwnSources {
 	own := auditOwnSources{fleet: fleet, trustedByDate: make(map[string]map[string]struct{})}
-	if len(cfg.TrustedClients) == 0 {
+	if len(cfg.AdminTestClients) == 0 {
 		return own
 	}
 	trusted := make(map[auditIdentityKey]bool)
@@ -157,7 +252,7 @@ func newAuditOwnSources(fleet auditFleetIPs, dayRows []model.AccessAuditClientIP
 		key, _ := idMap.resolveRawKey(r.Email)
 		isTrusted, seen := trusted[key]
 		if !seen {
-			isTrusted = idMap.isTrustedKey(cfg, key)
+			isTrusted = idMap.isAdminTestKey(cfg, key)
 			trusted[key] = isTrusted
 		}
 		sourceKey := auditTrustedSourceKey(r.SrcIP)
@@ -173,11 +268,11 @@ func newAuditOwnSources(fleet auditFleetIPs, dayRows []model.AccessAuditClientIP
 }
 
 // reason is why srcIP on date is not one of the client's places, or "" when it is.
-func (o auditOwnSources) reason(date, srcIP string, clientTrusted bool) string {
+func (o auditOwnSources) reason(date, srcIP string, adminTest bool) string {
 	if o.fleet.has(srcIP) {
 		return AuditOwnSourceFleet
 	}
-	if clientTrusted {
+	if adminTest {
 		return ""
 	}
 	if _, ok := o.trustedByDate[date][auditTrustedSourceKey(srcIP)]; ok {
@@ -186,9 +281,9 @@ func (o auditOwnSources) reason(date, srcIP string, clientTrusted bool) string {
 	return ""
 }
 
-func (o auditOwnSources) clientRows(rows []model.AccessAuditClientIP, clientTrusted bool) []model.AccessAuditClientIP {
+func (o auditOwnSources) clientRows(rows []model.AccessAuditClientIP, adminTest bool) []model.AccessAuditClientIP {
 	return filterAuditRows(rows, func(r model.AccessAuditClientIP) bool {
-		return o.reason(r.Date, r.SrcIP, clientTrusted) == ""
+		return o.reason(r.Date, r.SrcIP, adminTest) == ""
 	})
 }
 
@@ -197,12 +292,26 @@ func (o auditOwnSources) sharesTrustedSource(r model.AccessAuditClientIP) bool {
 	return ok
 }
 
-// loadAuditOwnSourcesForRange reads every client's rows in the range, since a
-// trusted client's addresses decide which of another client's sources count.
+// Admin addresses apply across nodes. Resolve only their indexed email spellings,
+// then check the actual identity again for case collisions between accounts.
 func loadAuditOwnSourcesForRange(db *gorm.DB, fleet auditFleetIPs, startDate, endDate string, cfg AuditConfig, idMap *auditIdentityMap) (auditOwnSources, error) {
+	var folds []string
+	for _, entry := range cfg.AdminTestClients {
+		key := auditIdentityKey{rawLower: auditIdentityFold(entry)}
+		if id, ok := parseAuditAccountID(entry); ok {
+			key = auditIdentityKey{accountID: id}
+		}
+		if idMap.isAdminTestKey(cfg, key) {
+			folds = append(folds, idMap.foldedSpellingsForKey(key)...)
+		}
+	}
+	emails, err := auditEmailSpellings(db, auditClientIPsTable, folds)
+	if err != nil {
+		return auditOwnSources{}, err
+	}
 	var rows []model.AccessAuditClientIP
-	if len(cfg.TrustedClients) > 0 {
-		if err := db.Where("date >= ? AND date <= ?", startDate, endDate).Find(&rows).Error; err != nil {
+	if len(emails) > 0 {
+		if err := db.Select("date", "email", "src_ip").Where("email IN ? AND date >= ? AND date <= ?", emails, startDate, endDate).Find(&rows).Error; err != nil {
 			return auditOwnSources{}, err
 		}
 	}

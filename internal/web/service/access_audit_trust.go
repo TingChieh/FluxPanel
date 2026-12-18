@@ -141,6 +141,9 @@ func (s *AccessAuditService) TrustAlert(id uint, scope string) error {
 	if db == nil {
 		return errors.New("database is not initialized")
 	}
+	if err := auditHostCache.refresh(db); err != nil {
+		return err
+	}
 	auditIngestMu.Lock()
 	defer auditIngestMu.Unlock()
 	if err := db.Transaction(func(tx *gorm.DB) error {
@@ -148,7 +151,7 @@ func (s *AccessAuditService) TrustAlert(id uint, scope string) error {
 	}); err != nil {
 		return err
 	}
-	return s.ReevaluateRules()
+	return s.reevaluateRulesLocked(db)
 }
 
 func saveAuditAlertTrust(tx *gorm.DB, id uint, scope string) error {
@@ -160,7 +163,7 @@ func saveAuditAlertTrust(tx *gorm.DB, id uint, scope string) error {
 	if err != nil {
 		return err
 	}
-	previousEntries := cfg.TrustedClients
+	previous := cfg
 	sharing := alert.AlertType == AuditAlertAccountSharing
 	switch scope {
 	case AuditTrustClient:
@@ -199,6 +202,6 @@ func saveAuditAlertTrust(tx *gorm.DB, id uint, scope string) error {
 	if err := validateAuditConfig(cfg); err != nil {
 		return err
 	}
-	_, err = persistAuditConfig(tx, cfg, previousEntries)
+	_, err = persistAuditConfig(tx, cfg, previous)
 	return err
 }

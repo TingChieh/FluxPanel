@@ -2006,7 +2006,7 @@
         "topDomains": "去噪 Top 主域名",
         "hitsAndDomains": "请求数 / 域名数",
         "sourceSubnets": "IP / 地点 / 同时在用",
-        "sourceSubnetsHint": "地点按来源公网网段（IPv4 /16、IPv6 /48）估算，不是设备数：同一个 Wi-Fi 后面的多台设备只算一个，手机切换网络会多算。自家服务器和信任用户当天用过的地址不计入。",
+        "sourceSubnetsHint": "地点按来源公网网段（IPv4 /16、IPv6 /48）估算，不是设备数：同一个 Wi-Fi 后面的多台设备只算一个，手机切换网络会多算。自家服务器和管理员测试账号当天用过的地址不计入。",
         "lastSeen": "最后活跃",
         "actions": "操作",
         "inspect": "详情",
@@ -2059,7 +2059,7 @@
         "domainsSection": "访问主域名明细",
         "ipsSection": "来源 IP 与同小时并发分布",
         "ownSourceFleet": "自家服务器",
-        "ownSourceTrustedClient": "信任用户的地址",
+        "ownSourceTrustedClient": "管理员测试地址",
         "ownSourceHint": "不是这个用户的使用地点，不计入地点和并发统计。"
       },
       "alerts": {
@@ -2088,8 +2088,10 @@
         "trustedTargetsHelp": "域名后缀、IP 或 CIDR，可带 :端口。命中的访问不再算作风险或敏感内容。",
         "trustedTargetsPlaceholder": "myserver.example.com:22\n198.51.100.0/24\nnas.lan:445",
         "trustedClients": "信任的用户（每行一个）",
-        "trustedClientsHelp": "这些用户不做账号共享检测，例如经常在多个网络之间切换的人。",
+        "trustedClientsHelp": "仅豁免这些用户本人的账号共享检测。他们的地址仍计入其他用户的统计。",
         "trustedClientsPlaceholder": "alice",
+        "adminTestClients": "管理员测试账号（每行一个）",
+        "adminTestClientsHelp": "仅填写用于测试的账号。这些账号免于共享检测，所有节点的其他用户都会排除它们当天使用的 IPv4 地址和 IPv6 /64 网段。更新历史告警请保存并重新评估历史记录。",
         "save": "保存规则",
         "saveAndReevaluate": "保存并重算历史数据"
       },

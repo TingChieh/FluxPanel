@@ -1020,6 +1020,12 @@
       "AuditConfig": {
         "description": "AuditConfig stores user-editable audit thresholds and domain rules in settings.",
         "properties": {
+          "adminTestClients": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
           "enabled": {
             "example": true,
             "type": "boolean"
@@ -1076,6 +1082,7 @@
           }
         },
         "required": [
+          "adminTestClients",
           "enabled",
           "ignoreNoiseDomains",
           "maxConcurrentSubnets",
@@ -18737,6 +18744,9 @@
                 "example": {
                   "success": true,
                   "obj": {
+                    "adminTestClients": [
+                      ""
+                    ],
                     "enabled": true,
                     "ignoreNoiseDomains": [
                       ""

@@ -65,6 +65,8 @@ type AuditConfig struct {
 	IgnoreNoiseDomains      []string        `json:"ignoreNoiseDomains"`
 	TrustedTargets          []string        `json:"trustedTargets"`
 	TrustedClients          []string        `json:"trustedClients"`
+	AdminTestClients        []string        `json:"adminTestClients"`
+	adminTestRawMatches     map[string]bool `json:"-"`
 	trustedClientRawMatches map[string]bool `json:"-"`
 }
 
@@ -232,6 +234,7 @@ func DefaultAuditConfig() AuditConfig {
 		IgnoreNoiseDomains:   []string{},
 		TrustedTargets:       []string{},
 		TrustedClients:       []string{},
+		AdminTestClients:     []string{},
 	}
 }
 
@@ -273,6 +276,7 @@ func normalizeAuditConfig(cfg AuditConfig) AuditConfig {
 	cfg.IgnoreNoiseDomains = cleanRuleList(cfg.IgnoreNoiseDomains)
 	cfg.TrustedTargets = cleanRuleList(cfg.TrustedTargets)
 	cfg.TrustedClients = cleanClientList(cfg.TrustedClients)
+	cfg.AdminTestClients = cleanClientList(cfg.AdminTestClients)
 	return cfg
 }
 
@@ -667,13 +671,15 @@ type ipAggVal struct {
 
 // IngestFromPath reads only bytes appended since the saved cursor and updates audit aggregates.
 func (s *AccessAuditService) IngestFromPath(logPath string) (AuditIngestResult, error) {
-	auditIngestMu.Lock()
-	defer auditIngestMu.Unlock()
-
 	db := database.GetDB()
 	if db == nil {
 		return AuditIngestResult{}, errors.New("database is not initialized")
 	}
+	if err := auditHostCache.refresh(db); err != nil {
+		return AuditIngestResult{}, err
+	}
+	auditIngestMu.Lock()
+	defer auditIngestMu.Unlock()
 
 	cfg := s.GetConfig()
 	if !cfg.Enabled {
@@ -820,7 +826,7 @@ func (s *AccessAuditService) IngestFromPath(logPath string) (AuditIngestResult, 
 	if newOffset == startOffset {
 		return AuditIngestResult{}, nil
 	}
-	fleet, err := loadAuditFleetIPs(db)
+	fleet, err := reconcileAuditFleetLocked(db, cfg)
 	if err != nil {
 		return AuditIngestResult{}, err
 	}
@@ -843,7 +849,7 @@ func (s *AccessAuditService) IngestFromPath(logPath string) (AuditIngestResult, 
 				srcHints[k] = v.lastSrcIP
 			}
 		}
-		if _, err := refreshAuditAlerts(tx, pairs, cfg, srcHints, fleet); err != nil {
+		if _, err := refreshAuditAlerts(tx, pairs, cfg, srcHints, fleet, nil); err != nil {
 			return err
 		}
 		return saveAuditCursor(tx, auditCursor{
@@ -999,7 +1005,7 @@ func newTargetAlert(date, email, domain string, port int, category string, riskL
 // evaluateAccountSharing upserts the day's sharing alerts and returns them; Target stays
 // fixed per rule so a rising network count updates one row instead of adding another.
 func evaluateAccountSharing(tx *gorm.DB, dateStr string, key auditIdentityKey, fallbackRaw string, ipRows []model.AccessAuditClientIP, cfg AuditConfig, idMap *auditIdentityMap) ([]model.AccessAuditAlert, error) {
-	if len(ipRows) == 0 || idMap.isTrustedKey(cfg, key) {
+	if len(ipRows) == 0 || idMap.isTrustedKey(cfg, key) || idMap.isAdminTestKey(cfg, key) {
 		return nil, nil
 	}
 
@@ -1069,12 +1075,20 @@ func (s *AccessAuditService) ReevaluateRules() error {
 	if db == nil {
 		return errors.New("database is not initialized")
 	}
+	if err := auditHostCache.refresh(db); err != nil {
+		return err
+	}
+	auditIngestMu.Lock()
+	defer auditIngestMu.Unlock()
+	return s.reevaluateRulesLocked(db)
+}
+
+func (s *AccessAuditService) reevaluateRulesLocked(db *gorm.DB) error {
 	cfg := s.GetConfig()
-	fleet, err := loadAuditFleetIPs(db)
+	fleet, err := cachedAuditFleetIPs(db)
 	if err != nil {
 		return err
 	}
-
 	var rows []model.AccessAuditDaily
 	if err := db.Find(&rows).Error; err != nil {
 		return err
@@ -1098,11 +1112,14 @@ func (s *AccessAuditService) ReevaluateRules() error {
 		if err != nil {
 			return err
 		}
-		produced, err := refreshAuditAlerts(tx, pairs, cfg, nil, fleet)
+		produced, err := refreshAuditAlerts(tx, pairs, cfg, nil, fleet, nil)
 		if err != nil {
 			return err
 		}
-		return deleteAlertsExcept(tx, produced)
+		if err := deleteAlertsExcept(tx, produced); err != nil {
+			return err
+		}
+		return upsertSettingKV(tx, auditFleetSettingKey, strings.Join(sortedStringKeys(fleet), ","))
 	})
 }
 
@@ -1154,16 +1171,16 @@ func (s *AccessAuditService) GetSummary(dateStr string, days int, nodeID int) (A
 		return resp, err
 	}
 
+	cfg := s.GetConfig()
+	fleet, err := s.currentAuditFleet(db)
+	if err != nil {
+		return resp, err
+	}
 	var alertRows []model.AccessAuditAlert
 	if err := db.Where("date >= ? AND date <= ?", startDate, endDate).Find(&alertRows).Error; err != nil {
 		return resp, err
 	}
 
-	cfg := s.GetConfig()
-	fleet, err := loadAuditFleetIPs(db)
-	if err != nil {
-		return resp, err
-	}
 	own := newAuditOwnSources(fleet, ipRows, cfg, idMap)
 
 	sources, err := summarizeAuditSources(db, dailyRows, idMap)
@@ -1278,7 +1295,7 @@ func (s *AccessAuditService) GetSummary(dateStr string, days int, nodeID int) (A
 		_, acc.summary.ConcurrentSharingAlert = concurrentSharingSet[k]
 		_, acc.summary.DailySharingAlert = dailySharingSet[k]
 
-		ipList := own.clientRows(ipsByClient[k], idMap.isTrustedKey(cfg, k))
+		ipList := own.clientRows(ipsByClient[k], idMap.isAdminTestKey(cfg, k))
 		ipSet := make(map[string]struct{}, len(ipList))
 		byDate := make(map[string][]model.AccessAuditClientIP)
 		for _, ip := range ipList {
@@ -1350,7 +1367,7 @@ func (s *AccessAuditService) GetClientDetail(email, dateStr string, days int, hi
 		return s.readClientDetail(nil, DefaultAuditConfig(), nil, email, dateStr, days, hideNoise, nodeID)
 	}
 	cfg := s.GetConfig()
-	fleet, err := loadAuditFleetIPs(db)
+	fleet, err := s.currentAuditFleet(db)
 	if err != nil {
 		return AuditClientDetailResponse{}, err
 	}
@@ -1569,7 +1586,7 @@ func (s *AccessAuditService) readClientDetail(db *gorm.DB, cfg AuditConfig, flee
 	if err != nil {
 		return resp, err
 	}
-	clientTrusted := idMap.isTrustedKey(cfg, targetKey)
+	adminTest := idMap.isAdminTestKey(cfg, targetKey)
 	type ipSourceKey struct {
 		srcIP  string
 		nodeID int
@@ -1580,7 +1597,7 @@ func (s *AccessAuditService) readClientDetail(db *gorm.DB, cfg AuditConfig, flee
 	byDate := make(map[string][]model.AccessAuditClientIP)
 	for _, r := range ipRows {
 		k := ipSourceKey{srcIP: r.SrcIP, nodeID: r.NodeId}
-		reason := own.reason(r.Date, r.SrcIP, clientTrusted)
+		reason := own.reason(r.Date, r.SrcIP, adminTest)
 		if prev, seen := ownReasons[k]; !seen || prev == reason {
 			ownReasons[k] = reason
 		} else {
@@ -1626,7 +1643,7 @@ func (s *AccessAuditService) readClientDetail(db *gorm.DB, cfg AuditConfig, flee
 		return resp.SourceIPs[i].HitCount > resp.SourceIPs[j].HitCount
 	})
 	loc := auditLocation()
-	resp.UniqueSubnets = effectivePublicNetworkCount(own.clientRows(ipRows, clientTrusted))
+	resp.UniqueSubnets = effectivePublicNetworkCount(own.clientRows(ipRows, adminTest))
 	for _, dayRows := range byDate {
 		if m := evaluateSharingDay(dayRows, cfg, loc); m.peakConcurrent > resp.MaxConcurrentSubnets {
 			resp.MaxConcurrentSubnets = m.peakConcurrent
@@ -1686,6 +1703,9 @@ func (s *AccessAuditService) GetAlerts(dateStr, email string, onlyUnacked bool, 
 	db := database.GetDB()
 	if db == nil {
 		return []model.AccessAuditAlert{}, nil
+	}
+	if _, err := s.currentAuditFleet(db); err != nil {
+		return nil, err
 	}
 	var alerts []model.AccessAuditAlert
 	err := database.ReadSnapshot(db, func(tx *gorm.DB) (err error) {

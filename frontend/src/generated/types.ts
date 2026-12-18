@@ -239,6 +239,7 @@ export interface AuditClientSummary {
 }
 
 export interface AuditConfig {
+  adminTestClients: string[];
   enabled: boolean;
   ignoreNoiseDomains: string[];
   maxConcurrentSubnets: number;

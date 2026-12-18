@@ -80,7 +80,8 @@ function stubAuditBackend(
         sensitiveKeywords: [],
         ignoreNoiseDomains: [],
         trustedTargets: trusted,
-        trustedClients: [],
+        trustedClients: ['roamer'],
+        adminTestClients: ['tester'],
       });
     }
     if (url.startsWith('/panel/api/audit/alerts')) {
@@ -167,6 +168,9 @@ describe('AuditPage', () => {
         target: { value: 'restricted.example\n  news.blocked.test  \n' },
       },
     );
+    const testers = await screen.findByLabelText('Admin test clients (one per line)');
+    expect((testers as HTMLTextAreaElement).value).toBe('tester');
+    fireEvent.change(testers, { target: { value: 'tester\n other ' } });
     fireEvent.click(screen.getByRole('button', { name: /Save & Re-evaluate History/ }));
 
     await waitFor(() => expect(sent).toHaveLength(1));
@@ -184,7 +188,8 @@ describe('AuditPage', () => {
         sensitiveKeywords: [],
         ignoreNoiseDomains: [],
         trustedTargets: [],
-        trustedClients: [],
+        trustedClients: ['roamer'],
+        adminTestClients: ['tester', 'other'],
       },
       reevaluate: true,
     });
@@ -678,11 +683,9 @@ describe('AuditPage', () => {
     fireEvent.click(await screen.findByRole('button', { name: /Inspect/ }));
     const rowOf = async (ip: string) => (await screen.findByText(ip)).closest('tr') as HTMLElement;
     expect(within(await rowOf('203.0.113.50')).queryByText('Own server')).not.toBeNull();
-    expect(
-      within(await rowOf('203.0.113.9')).queryByText("Trusted client's address"),
-    ).not.toBeNull();
+    expect(within(await rowOf('203.0.113.9')).queryByText('Admin test address')).not.toBeNull();
     const counted = await rowOf('198.51.100.1');
     expect(within(counted).queryByText('Own server')).toBeNull();
-    expect(within(counted).queryByText("Trusted client's address")).toBeNull();
+    expect(within(counted).queryByText('Admin test address')).toBeNull();
   });
 });
