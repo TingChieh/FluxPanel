@@ -6,6 +6,7 @@ import (
 	"crypto/tls"
 	"encoding/base64"
 	"encoding/hex"
+	"errors"
 	"io"
 	"net"
 	"net/http"
@@ -746,5 +747,72 @@ func TestTlsConfigForNode_EnforcesMinTLS12(t *testing.T) {
 				t.Fatalf("MinVersion = %#x, want TLS 1.2 (%#x)", cfg.MinVersion, tls.VersionTLS12)
 			}
 		})
+	}
+}
+
+// P3-3: every node client, direct or proxied, stops at an HTTPS hop redirecting to HTTP, and
+// a stored TLS mode outside empty/verify/skip/pin/mtls builds no client at all.
+func TestNodeClientsRejectDowngradeOnEveryHop(t *testing.T) {
+	for _, proxy := range []string{"", "http://127.0.0.1:18080"} {
+		for _, mode := range []string{"", "verify", "skip", "pin", "mtls", "strict", "insecure", "SKIP"} {
+			t.Run(proxy+"/"+mode, func(t *testing.T) {
+				cert := masterCertForTest(t)
+				SetMasterClientCertProvider(func() (tls.Certificate, error) { return cert, nil })
+				t.Cleanup(func() { SetMasterClientCertProvider(nil) })
+				n := &model.Node{Id: 1912, Scheme: "https", TlsVerifyMode: mode, PinnedCertSha256: strings.Repeat("ab", 32)}
+				client, err := HTTPClientForNode(n, proxy)
+				if mode == "strict" || mode == "insecure" || mode == "SKIP" {
+					if client != nil || err == nil || !strings.Contains(err.Error(), "tlsVerifyMode") || !strings.Contains(err.Error(), mode) {
+						t.Fatalf("bad stored mode %q produced client %v, error %v", mode, client, err)
+					}
+					return
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+				plain := httptest.NewRequest(http.MethodGet, "http://node.test:8443/", nil)
+				secure := httptest.NewRequest(http.MethodGet, "https://node.test:8443/", nil)
+				for _, via := range [][]*http.Request{{secure}, {plain, secure}} {
+					if got := client.CheckRedirect(plain, via); !errors.Is(got, http.ErrUseLastResponse) {
+						t.Errorf("downgrade followed after %d hops: %v", len(via), got)
+					}
+					if err := client.CheckRedirect(secure, via); err != nil {
+						t.Errorf("same authority TLS redirect: %v", err)
+					}
+				}
+				if mode == "mtls" {
+					return
+				}
+				cfg := client.Transport.(*http.Transport).TLSClientConfig
+				if (cfg != nil && cfg.InsecureSkipVerify) != (mode == "skip" || mode == "pin") || (cfg != nil && cfg.VerifyConnection != nil) != (mode == "pin") {
+					t.Errorf("incorrect TLS policy for %q", mode)
+				}
+			})
+		}
+	}
+}
+
+// P3-3: a same host:port redirect to http would resend the bearer token in cleartext.
+func TestBearerClientStopsAtSameAuthorityDowngrade(t *testing.T) {
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer test" {
+			t.Error("missing bearer")
+		}
+		http.Redirect(w, r, "http://"+r.Host+"/clear", http.StatusFound)
+	}))
+	defer srv.Close()
+	client, err := HTTPClientForNode(&model.Node{Id: 1913, Scheme: "https", TlsVerifyMode: "skip"}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	req, _ := http.NewRequestWithContext(netsafe.ContextWithAllowPrivate(t.Context(), true), http.MethodGet, srv.URL, nil)
+	req.Header.Set("Authorization", "Bearer test")
+	resp, err := client.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusFound || resp.Request.URL.Scheme != "https" {
+		t.Fatalf("followed redirect to %s (%d)", resp.Request.URL, resp.StatusCode)
 	}
 }
