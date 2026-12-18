@@ -162,7 +162,7 @@ func TestAccessAuditSharingIgnoresAdminTestAddressesOnlyOnTheSameDay(t *testing.
 	ingestAuditLines(t, svc, burstsOn("2026/11/19", "admin", "203.0.113.9", "2001:db8:a:b::1"))
 	for _, email := range []string{"bob", "carol"} {
 		if got := sharingAlertsFor(t, svc, "2026-11-19", email); len(got) != 0 {
-			t.Fatalf("%s alerts = %v, want none once the trusted admin used that address the same day", email, got)
+			t.Fatalf("%s alerts = %v, want none once the admin test client used that address the same day", email, got)
 		}
 	}
 	if sum := auditSummaryFor(t, svc, "2026-11-19", "bob"); sum.UniqueIPs != 1 || sum.MaxConcurrentSubnets != 1 {
@@ -175,8 +175,8 @@ func TestAccessAuditSharingIgnoresAdminTestAddressesOnlyOnTheSameDay(t *testing.
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := ownSourcesOf(detail.SourceIPs); !slices.Equal(got, []string{"198.51.100.1=", "203.0.113.9=trustedClient"}) {
-		t.Fatalf("bob source IPs = %v, want the admin's address marked trustedClient", got)
+	if got := ownSourcesOf(detail.SourceIPs); !slices.Equal(got, []string{"198.51.100.1=", "203.0.113.9=adminTest"}) {
+		t.Fatalf("bob source IPs = %v, want the admin's address marked adminTest", got)
 	}
 
 	ingestAuditLines(t, svc, burstsOn("2026/11/20", "admin", "2001:db8:a:b::1")+
@@ -244,7 +244,7 @@ func TestAccessAuditRestoresSharingAfterNodeRetractsAdminIP(t *testing.T) {
 		t.Fatal(err)
 	}
 	if n := len(sharingAlertsFor(t, svc, d, "bob")); n != 0 {
-		t.Fatalf("trusted should clear, n=%d", n)
+		t.Fatalf("the admin address should clear bob's alert, n=%d", n)
 	}
 	exp.IPs[0].SrcIP = "192.0.2.20"
 	if err := svc.ImportNodeExport(7, d, d, exp); err != nil {

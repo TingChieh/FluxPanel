@@ -17,8 +17,8 @@ import (
 // AuditOwnSource values on AuditClientIPView mark a source that is not a place
 // the client uses, so it stays out of its network and concurrency counts.
 const (
-	AuditOwnSourceFleet         = "fleet"
-	AuditOwnSourceTrustedClient = "trustedClient"
+	AuditOwnSourceFleet     = "fleet"
+	AuditOwnSourceAdminTest = "adminTest"
 )
 
 const (
@@ -222,9 +222,9 @@ func (f auditFleetIPs) has(srcIP string) bool {
 	return ok
 }
 
-// auditTrustedSourceKey widens IPv6 to the /64, inside which one device rotates
+// auditAdminTestSourceKey widens IPv6 to the /64, inside which one device rotates
 // its temporary addresses; IPv4 stays exact because carrier NAT is shared.
-func auditTrustedSourceKey(srcIP string) string {
+func auditAdminTestSourceKey(srcIP string) string {
 	ip := net.ParseIP(strings.TrimSpace(srcIP))
 	if ip == nil {
 		return ""
@@ -238,31 +238,31 @@ func auditTrustedSourceKey(srcIP string) string {
 // auditOwnSources tells a client's own source IPs from fleet addresses and from
 // addresses an admin test client used on the same day.
 type auditOwnSources struct {
-	fleet         auditFleetIPs
-	trustedByDate map[string]map[string]struct{}
+	fleet           auditFleetIPs
+	adminTestByDate map[string]map[string]struct{}
 }
 
 func newAuditOwnSources(fleet auditFleetIPs, dayRows []model.AccessAuditClientIP, cfg AuditConfig, idMap *auditIdentityMap) auditOwnSources {
-	own := auditOwnSources{fleet: fleet, trustedByDate: make(map[string]map[string]struct{})}
+	own := auditOwnSources{fleet: fleet, adminTestByDate: make(map[string]map[string]struct{})}
 	if len(cfg.AdminTestClients) == 0 {
 		return own
 	}
-	trusted := make(map[auditIdentityKey]bool)
+	adminTest := make(map[auditIdentityKey]bool)
 	for _, r := range dayRows {
 		key, _ := idMap.resolveRawKey(r.Email)
-		isTrusted, seen := trusted[key]
+		isAdminTest, seen := adminTest[key]
 		if !seen {
-			isTrusted = idMap.isAdminTestKey(cfg, key)
-			trusted[key] = isTrusted
+			isAdminTest = idMap.isAdminTestKey(cfg, key)
+			adminTest[key] = isAdminTest
 		}
-		sourceKey := auditTrustedSourceKey(r.SrcIP)
-		if !isTrusted || sourceKey == "" {
+		sourceKey := auditAdminTestSourceKey(r.SrcIP)
+		if !isAdminTest || sourceKey == "" {
 			continue
 		}
-		if own.trustedByDate[r.Date] == nil {
-			own.trustedByDate[r.Date] = make(map[string]struct{})
+		if own.adminTestByDate[r.Date] == nil {
+			own.adminTestByDate[r.Date] = make(map[string]struct{})
 		}
-		own.trustedByDate[r.Date][sourceKey] = struct{}{}
+		own.adminTestByDate[r.Date][sourceKey] = struct{}{}
 	}
 	return own
 }
@@ -275,8 +275,8 @@ func (o auditOwnSources) reason(date, srcIP string, adminTest bool) string {
 	if adminTest {
 		return ""
 	}
-	if _, ok := o.trustedByDate[date][auditTrustedSourceKey(srcIP)]; ok {
-		return AuditOwnSourceTrustedClient
+	if _, ok := o.adminTestByDate[date][auditAdminTestSourceKey(srcIP)]; ok {
+		return AuditOwnSourceAdminTest
 	}
 	return ""
 }
@@ -287,8 +287,8 @@ func (o auditOwnSources) clientRows(rows []model.AccessAuditClientIP, adminTest 
 	})
 }
 
-func (o auditOwnSources) sharesTrustedSource(r model.AccessAuditClientIP) bool {
-	_, ok := o.trustedByDate[r.Date][auditTrustedSourceKey(r.SrcIP)]
+func (o auditOwnSources) sharesAdminTestSource(r model.AccessAuditClientIP) bool {
+	_, ok := o.adminTestByDate[r.Date][auditAdminTestSourceKey(r.SrcIP)]
 	return ok
 }
 

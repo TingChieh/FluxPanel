@@ -2059,7 +2059,7 @@
         "domainsSection": "访问主域名明细",
         "ipsSection": "来源 IP 与同小时并发分布",
         "ownSourceFleet": "自家服务器",
-        "ownSourceTrustedClient": "管理员测试地址",
+        "ownSourceAdminTest": "管理员测试地址",
         "ownSourceHint": "不是这个用户的使用地点，不计入地点和并发统计。"
       },
       "alerts": {

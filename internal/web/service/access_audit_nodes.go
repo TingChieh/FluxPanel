@@ -445,7 +445,7 @@ func refreshAuditAlerts(tx *gorm.DB, pairs map[auditPair]struct{}, cfg AuditConf
 			return nil, err
 		}
 		own := newAuditOwnSources(fleet, dateIPRows, cfg, idMap)
-		addClientsSharingTrustedSources(keys, dateIPRows, own, previous, cfg, idMap)
+		addClientsSharingAdminTestSources(keys, dateIPRows, own, previous, cfg, idMap)
 
 		var dateRiskRows []model.AccessAuditDaily
 		if err := tx.Where("date = ? AND risk_level > ? AND rule_hit <> ''", dateStr, AuditRiskNone).
@@ -544,19 +544,19 @@ func refreshAuditAlerts(tx *gorm.DB, pairs map[auditPair]struct{}, cfg AuditConf
 
 // A replacement can retract an admin address. Recheck users of both old
 // and new addresses, but score them against the remaining sources only.
-func addClientsSharingTrustedSources(keys map[auditIdentityKey]string, dayRows []model.AccessAuditClientIP, own, previous auditOwnSources, cfg AuditConfig, idMap *auditIdentityMap) {
-	touchesTrusted := false
+func addClientsSharingAdminTestSources(keys map[auditIdentityKey]string, dayRows []model.AccessAuditClientIP, own, previous auditOwnSources, cfg AuditConfig, idMap *auditIdentityMap) {
+	touchesAdminTest := false
 	for key := range keys {
 		if idMap.isAdminTestKey(cfg, key) {
-			touchesTrusted = true
+			touchesAdminTest = true
 			break
 		}
 	}
-	if !touchesTrusted {
+	if !touchesAdminTest {
 		return
 	}
 	for _, r := range dayRows {
-		if !own.sharesTrustedSource(r) && !previous.sharesTrustedSource(r) {
+		if !own.sharesAdminTestSource(r) && !previous.sharesAdminTestSource(r) {
 			continue
 		}
 		key, display := idMap.resolveRawKey(r.Email)

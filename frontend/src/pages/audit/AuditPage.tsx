@@ -740,7 +740,7 @@ export default function AuditPage() {
 
   const ownSourceLabels: Record<string, string> = {
     fleet: t('pages.audit.detail.ownSourceFleet'),
-    trustedClient: t('pages.audit.detail.ownSourceTrustedClient'),
+    adminTest: t('pages.audit.detail.ownSourceAdminTest'),
   };
 
   const ipColumns: ColumnsType<AuditClientIPView> = [

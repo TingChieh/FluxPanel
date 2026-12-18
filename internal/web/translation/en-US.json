@@ -2059,7 +2059,7 @@
         "domainsSection": "Visited Root Domains",
         "ipsSection": "Source IPs & Hourly Concurrency",
         "ownSourceFleet": "Own server",
-        "ownSourceTrustedClient": "Admin test address",
+        "ownSourceAdminTest": "Admin test address",
         "ownSourceHint": "Not one of this client's locations, so it is left out of its location and concurrency counts."
       },
       "alerts": {

@@ -671,7 +671,7 @@ describe('AuditPage', () => {
             sourceIps: [
               ipRow('198.51.100.1'),
               ipRow('203.0.113.50', 'fleet'),
-              ipRow('203.0.113.9', 'trustedClient'),
+              ipRow('203.0.113.9', 'adminTest'),
             ],
             alerts: [],
           },
