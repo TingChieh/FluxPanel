@@ -140,7 +140,7 @@ func (s *InboundService) ReconcileNode(ctx context.Context, rt *runtime.Remote, 
 	if err := db.Model(model.Inbound{}).Where("node_id = ?", nodeID).Find(&inbounds).Error; err != nil {
 		return err
 	}
-	remoteInbounds, err := rt.ListInboundOptions(ctx)
+	remoteInbounds, err := rt.ListInbounds(ctx)
 	if err != nil {
 		return err
 	}
@@ -176,7 +176,7 @@ func (s *InboundService) ReconcileNode(ctx context.Context, rt *runtime.Remote, 
 			runtimeIb = built
 		}
 		if !existsOnNode && n.Guid != "" && ib.OriginNodeGuid == n.Guid {
-			var compatible []runtime.RemoteInboundOption
+			var compatible []*model.Inbound
 			for _, remoteIb := range remoteInbounds {
 				if remoteIb.Port == runtimeIb.Port &&
 					remoteIb.Protocol == runtimeIb.Protocol &&
@@ -188,7 +188,15 @@ func (s *InboundService) ReconcileNode(ctx context.Context, rt *runtime.Remote, 
 			case 1:
 				alias := compatible[0]
 				desiredTags[alias.Tag] = struct{}{}
-				rt.AdoptInboundAlias(runtimeIb, alias)
+				baseline := runtimeIb
+				// A rebuilt runtime has lost its fingerprints. A pending edit on an
+				// already adopted node must be compared with what the node actually runs.
+				if n.ConfigDirty && n.InboundsAdoptedAt != 0 {
+					deployed := *alias
+					deployed.Tag = runtimeIb.Tag
+					baseline = &deployed
+				}
+				rt.AdoptInboundAlias(baseline, runtime.RemoteInboundOption{Id: alias.Id, Tag: alias.Tag})
 				existsOnNode = true
 				logger.Infof("adopted compatible inbound %q on node %s as %q", alias.Tag, n.Name, ib.Tag)
 			case 0:

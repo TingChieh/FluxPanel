@@ -304,17 +304,23 @@ func TestReconcileNode_AdoptsCompatibleOriginInboundWithoutRemoteMutation(t *tes
 // Adoption accepts what the node holds once. A later master edit must reach the
 // node, or the next clean merge copies the node's old fields back over it.
 func TestReconcileNode_PushesMasterEditToAdoptedAlias(t *testing.T) {
+	t.Run("existing remote", func(t *testing.T) { checkAliasEdit(t, false) })
+	t.Run("rebuilt remote", func(t *testing.T) { checkAliasEdit(t, true) })
+}
+
+func checkAliasEdit(t *testing.T, rebuild bool) {
 	setupConflictDB(t)
 
 	var mu sync.Mutex
 	var pushed []string
+	var deployed *model.Inbound
 	writeOK := func(w http.ResponseWriter, obj any) {
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]any{"success": true, "msg": "", "obj": obj})
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("/panel/api/inbounds/list", func(w http.ResponseWriter, _ *http.Request) {
-		writeOK(w, []map[string]any{{"id": 41, "tag": "already-deployed", "listen": "", "port": 8443, "protocol": "vless"}})
+		writeOK(w, []*model.Inbound{deployed})
 	})
 	mux.HandleFunc("/panel/api/inbounds/", func(w http.ResponseWriter, r *http.Request) {
 		if err := r.ParseForm(); err != nil {
@@ -340,10 +346,28 @@ func TestReconcileNode_PushesMasterEditToAdoptedAlias(t *testing.T) {
 		t.Fatalf("set origin guid: %v", err)
 	}
 
+	deployed = loadInboundByTag(t, "desired-name")
+	deployed.Id, deployed.Tag = 41, "already-deployed"
 	svc := InboundService{}
 	rt := runtime.NewRemote(node, nil)
 	if err := svc.ReconcileNode(context.Background(), rt, node); err != nil {
 		t.Fatalf("adopting ReconcileNode: %v", err)
+	}
+	if rebuild {
+		nodes := &NodeService{}
+		if err := nodes.MarkNodeDirty(node.Id); err != nil {
+			t.Fatal(err)
+		}
+		dirty, err := nodes.GetById(node.Id)
+		if err != nil || !dirty.ConfigDirty {
+			t.Fatalf("reload dirty node: %v", err)
+		}
+		node = dirty
+		rt = runtime.NewRemote(node, nil)
+		if err := svc.ReconcileNode(context.Background(), rt, node); err != nil {
+			t.Fatalf("reconcile unchanged alias: %v", err)
+		}
+		rt = runtime.NewRemote(node, nil)
 	}
 	if err := central.Update("stream_settings", `{"network":"ws"}`).Error; err != nil {
 		t.Fatalf("edit central inbound: %v", err)
