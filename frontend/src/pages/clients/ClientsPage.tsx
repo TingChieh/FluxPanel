@@ -34,6 +34,7 @@ import {
   DeleteOutlined,
   DisconnectOutlined,
   DownloadOutlined,
+  CopyOutlined,
   EditOutlined,
   FilterOutlined,
   InfoCircleOutlined,
@@ -73,6 +74,7 @@ import ClientSpeedTag, { isActiveSpeed } from '@/components/clients/ClientSpeedT
 import ClientCardComment from '@/components/clients/ClientCardComment';
 import AppSidebar from '@/layouts/AppSidebar';
 import { IntlUtil, SizeFormatter } from '@/utils';
+import { delayedDaysFromExpiry } from '@/lib/clients/delayed-start';
 import { setMessageInstance } from '@/utils/messageBus';
 import { LazyMount } from '@/components/utility';
 import {
@@ -393,13 +395,16 @@ export default function ClientsPage() {
 
   const [togglingEmail, setTogglingEmail] = useState<string | null>(null);
   const [formOpen, setFormOpen] = useState(false);
-  const [formMode, setFormMode] = useState<'add' | 'edit'>('add');
-  const [editingClient, setEditingClient] = useState<ClientRecord | null>(null);
-  const [editingAttachedIds, setEditingAttachedIds] = useState<number[]>([]);
-  const [editingExternalLinks, setEditingExternalLinks] = useState<ExternalLink[]>([]);
-  const [editingTunnelAllowedIPs, setEditingTunnelAllowedIPs] = useState<Record<number, string>>(
-    {},
-  );
+  const formIntent = useRef({ latest: 0, active: 0 });
+  const [formSession, setFormSession] = useState<{
+    id: number;
+    mode: 'add' | 'edit';
+    client: ClientRecord | null;
+    cloneOf?: ClientRecord;
+    attachedIds?: number[];
+    externalLinks?: ExternalLink[];
+    tunnelAllowedIPs?: Record<number, string>;
+  }>({ id: 0, mode: 'add', client: null });
   const [infoOpen, setInfoOpen] = useState(false);
   const [infoClient, setInfoClient] = useState<ClientRecord | null>(null);
   const [qrOpen, setQrOpen] = useState(false);
@@ -655,7 +660,7 @@ export default function ClientsPage() {
   function expiryLabel(row: ClientRecord) {
     if (!row.expiryTime) return '∞';
     if (row.expiryTime < 0) {
-      const days = Math.round(row.expiryTime / -86400000);
+      const days = delayedDaysFromExpiry(row.expiryTime);
       return `${t('pages.clients.delayedStart')}: ${days}d`;
     }
     return IntlUtil.formatDate(row.expiryTime, datepicker);
@@ -664,7 +669,7 @@ export default function ClientsPage() {
   function expiryRelative(row: ClientRecord) {
     if (!row.expiryTime) return '';
     if (row.expiryTime < 0) {
-      const days = Math.round(row.expiryTime / -86400000);
+      const days = delayedDaysFromExpiry(row.expiryTime);
       return `${days}d`;
     }
     return IntlUtil.formatRelativeTime(row.expiryTime);
@@ -691,32 +696,59 @@ export default function ClientsPage() {
     }
   }
 
-  function onAdd() {
-    setFormMode('add');
-    setEditingClient(null);
-    setEditingAttachedIds([]);
-    setEditingExternalLinks([]);
-    setEditingTunnelAllowedIPs({});
+  const onAdd = useCallback(() => {
+    const intent = formIntent.current;
+    const id = ++intent.latest;
+    intent.active = id;
+    setFormSession({ id, mode: 'add', client: null });
     setFormOpen(true);
-  }
+  }, []);
 
-  const onEdit = useCallback(
-    async (email: string) => {
+  const hydrateForm = useCallback(
+    async (email: string, mode: 'edit' | 'clone') => {
       const row = rowsByEmail.current.get(email);
       if (!row) return;
-      setFormMode('edit');
-      // Paged list omits per-client secrets to keep the row payload tiny;
-      // edit needs them, so fetch the full record first.
-      const full = await hydrate(row.email);
-      const merged: ClientRecord = full ? { ...row, ...full.client } : { ...row };
-      setEditingClient(merged);
-      const ids = full?.inboundIds ?? (Array.isArray(row.inboundIds) ? row.inboundIds : []);
-      setEditingAttachedIds([...ids]);
-      setEditingExternalLinks(Array.isArray(full?.externalLinks) ? [...full.externalLinks] : []);
-      setEditingTunnelAllowedIPs(full?.tunnelAllowedIPs ?? {});
+      const intent = formIntent.current;
+      const id = ++intent.latest;
+      const full = await hydrate(email, true).catch(() => null);
+      if (id !== intent.latest) return;
+      if (!full) {
+        messageApi.error(t('somethingWentWrong'));
+        return;
+      }
+
+      const attachedIds = [...full.inboundIds];
+      const nextSession: typeof formSession =
+        mode === 'edit'
+          ? {
+              id,
+              mode: 'edit',
+              client: { ...row, ...full.client },
+              attachedIds,
+              externalLinks: full.externalLinks,
+              tunnelAllowedIPs: full.tunnelAllowedIPs,
+            }
+          : { id, mode: 'add', client: null, cloneOf: full.client, attachedIds };
+
+      intent.active = id;
+      setFormSession(nextSession);
       setFormOpen(true);
     },
-    [hydrate],
+    [hydrate, messageApi, t],
+  );
+
+  const onEdit = useCallback((email: string) => hydrateForm(email, 'edit'), [hydrateForm]);
+  const onClone = useCallback((email: string) => hydrateForm(email, 'clone'), [hydrateForm]);
+
+  const onFormOpenChange = useCallback(
+    (open: boolean) => {
+      const intent = formIntent.current;
+      if (open || intent.active !== formSession.id) return;
+      intent.latest++;
+      intent.active = 0;
+      setFormOpen(false);
+    },
+    [formSession.id],
   );
 
   const onDelete = useCallback(
@@ -1076,6 +1108,7 @@ export default function ClientsPage() {
             onShowInfo={onShowInfo}
             onResetTraffic={onResetTraffic}
             onEdit={onEdit}
+            onClone={onClone}
             onDelete={onDelete}
           />
         ),
@@ -1883,6 +1916,16 @@ export default function ClientsPage() {
                                               onClick: () => onEdit(row.email),
                                             },
                                             {
+                                              key: 'clone',
+                                              label: (
+                                                <>
+                                                  <CopyOutlined aria-hidden />{' '}
+                                                  {t('pages.inbounds.clone')}
+                                                </>
+                                              ),
+                                              onClick: () => onClone(row.email),
+                                            },
+                                            {
                                               key: 'delete',
                                               danger: true,
                                               label: (
@@ -1952,17 +1995,19 @@ export default function ClientsPage() {
 
         <LazyMount when={formOpen}>
           <ClientFormModal
+            key={formSession.id}
             open={formOpen}
-            mode={formMode}
-            client={editingClient}
-            attachedIds={editingAttachedIds}
-            attachedExternalLinks={editingExternalLinks}
-            tunnelAllowedIPs={editingTunnelAllowedIPs}
+            mode={formSession.mode}
+            cloneOf={formSession.cloneOf}
+            client={formSession.client}
+            attachedIds={formSession.attachedIds}
+            attachedExternalLinks={formSession.externalLinks}
+            tunnelAllowedIPs={formSession.tunnelAllowedIPs}
             inbounds={inbounds}
             groups={allGroups}
             save={onSave}
             resetTraffic={resetTraffic}
-            onOpenChange={setFormOpen}
+            onOpenChange={onFormOpenChange}
           />
         </LazyMount>
         <LazyMount when={infoOpen}>

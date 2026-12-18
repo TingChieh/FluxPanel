@@ -10,6 +10,7 @@ import {
 } from '@ant-design/icons';
 
 import { ClipboardManager, FileManager, HttpUtil, IntlUtil, SizeFormatter } from '@/utils';
+import { delayedDaysFromExpiry } from '@/lib/clients/delayed-start';
 import { formatInboundLabel, formatTunnelConfigMeta } from '@/lib/inbounds/label';
 import { normalizeClientIps, type ClientIpInfo } from '@/lib/clients/ip-log';
 import { useDatepicker } from '@/hooks/useDatepicker';
@@ -102,7 +103,7 @@ export default function ClientInfoModal({
   const expiryLabel = (ts?: number) => {
     if (!ts) return '∞';
     if (ts < 0) {
-      const days = Math.round(ts / -86400000);
+      const days = delayedDaysFromExpiry(ts);
       return `${t('pages.clients.delayedStart')}: ${days}d`;
     }
     return IntlUtil.formatDate(ts, datepicker);
