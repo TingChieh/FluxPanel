@@ -313,7 +313,7 @@ func handDisabledEmails(tx *gorm.DB, emails []string) ([]string, error) {
 // gate, except for keepOff: a master pushes that flag to its nodes as the client's state.
 func zeroClientTraffics(tx *gorm.DB, emails, keepOff []string) (int64, error) {
 	var affected int64
-	reset := map[string]any{"enable": true, "up": 0, "down": 0}
+	reset := map[string]any{"enable": true, "up": 0, "down": 0, "quota_revision": gorm.Expr("quota_revision + 1")}
 	if emails == nil {
 		res := tx.Model(&xray.ClientTraffic{}).Where("1 = 1").Updates(reset)
 		if res.Error != nil {

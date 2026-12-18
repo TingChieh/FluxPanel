@@ -929,7 +929,7 @@ func accountIsDepleted(db *gorm.DB, acc *model.ClientAccount, now int64) bool {
 
 // activateAccountDelayedExpiries converts negative ExpiryTime durations to absolute
 // deadlines on the first traffic tick of any child email in that account.
-func activateAccountDelayedExpiries(tx *gorm.DB, committed []*xray.ClientTraffic) error {
+func activateAccountDelayedExpiries(tx *gorm.DB, committed []*xray.ClientTraffic, collectedAt int64) error {
 	if len(committed) == 0 {
 		return nil
 	}
@@ -939,10 +939,14 @@ func activateAccountDelayedExpiries(tx *gorm.DB, committed []*xray.ClientTraffic
 			emails = append(emails, ct.Email)
 		}
 	}
-	return activateAccountDelayedExpiriesForEmails(tx, emails)
+	return activateAccountDelayedExpiriesAt(tx, emails, collectedAt)
 }
 
 func activateAccountDelayedExpiriesForEmails(tx *gorm.DB, emails []string) error {
+	return activateAccountDelayedExpiriesAt(tx, emails, time.Now().UnixMilli())
+}
+
+func activateAccountDelayedExpiriesAt(tx *gorm.DB, emails []string, collectedAt int64) error {
 	emails = uniqueNonEmptyStrings(emails)
 	if len(emails) == 0 {
 		return nil
@@ -978,7 +982,7 @@ func activateAccountDelayedExpiriesForEmails(tx *gorm.DB, emails []string) error
 
 	now := time.Now().UnixMilli()
 	for _, acc := range delayed {
-		deadline := now - acc.ExpiryTime
+		deadline := collectedAt - acc.ExpiryTime
 		if err := tx.Model(&model.ClientAccount{}).
 			Where("id = ? AND expiry_time < 0", acc.Id).
 			Updates(map[string]any{"expiry_time": deadline, "updated_at": now}).Error; err != nil {

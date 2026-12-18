@@ -1328,7 +1328,7 @@ func (s *InboundService) setRemoteTrafficLocked(nodeID int, snap *runtime.Traffi
 				if err := tx.Exec(
 					fmt.Sprintf(
 						`UPDATE client_traffics
-						 SET up = ?, down = ?, enable = ?, total = ?,
+						 SET up = ?, down = ?, enable = ?, total = ?, quota_revision = quota_revision + 1,
 						     expiry_time = ?, reset = ?, reset_day = ?, reset_weekday = ?, reset_count = ?, last_online = %s
 						 WHERE email = ?`,
 						database.GreatestExpr("last_online", "?"),
@@ -1345,6 +1345,7 @@ func (s *InboundService) setRemoteTrafficLocked(nodeID int, snap *runtime.Traffi
 				if err := tx.Where("email = ?", cs.Email).Delete(&model.NodeClientTraffic{}).Error; err != nil {
 					return false, err
 				}
+				existing.QuotaRevision++
 				existing.Up = canon.Up
 				existing.Down = canon.Down
 				existing.Enable = cs.Enable

@@ -42,7 +42,11 @@ func TestXrayTrafficRunMeasuresSpeedOverTheCollectionInterval(t *testing.T) {
 	t.Cleanup(service.SetXrayProcessForTest(core))
 
 	job := NewXrayTrafficJob()
-	sample := service.NewXrayTrafficSample(nil, []*xray.ClientTraffic{{Email: email, Up: 5000}}, nil, xray.NewLandingResolver(nil))
+	sample, err := service.BeginXrayTrafficSample(xray.NewLandingResolver(nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	sample.Clients = []*xray.ClientTraffic{{Email: email, Up: 5000}}
 	sample.CollectedAt = time.Now().Add(-30 * time.Second)
 	job.lastPollAt = sample.CollectedAt.Add(-5 * time.Second)
 	job.pending = sample

@@ -996,7 +996,12 @@ func (s *XrayService) GetXrayTraffic() (*XrayTrafficSample, error) {
 	defer s.trafficAPI.Close()
 
 	s.trafficAPI.UsePerInboundNames(process.PerInboundNames())
-	traffic, clientTraffic, clientInboundTraffic, err := s.trafficAPI.GetTraffic()
+	sample, err := BeginXrayTrafficSample(xray.NewLandingResolver(process.GetConfig()))
+	if err != nil {
+		logger.Warning("Failed to snapshot traffic quotas:", err)
+		return nil, err
+	}
+	sample.Traffics, sample.Clients, sample.ClientInbounds, err = s.trafficAPI.GetTraffic()
 	if err != nil {
 		logger.Debug("Failed to fetch Xray traffic:", err)
 		return nil, err
@@ -1005,7 +1010,8 @@ func (s *XrayService) GetXrayTraffic() (*XrayTrafficSample, error) {
 	if currentXrayProcess() != process {
 		return nil, errors.New("xray process changed during traffic collection")
 	}
-	return NewXrayTrafficSample(traffic, clientTraffic, clientInboundTraffic, xray.NewLandingResolver(process.GetConfig())), nil
+	sample.CollectedAt = time.Now()
+	return sample, nil
 }
 
 // GetOnlineUsers returns connection-based online users (email + source IPs)
