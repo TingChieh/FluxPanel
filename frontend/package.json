@@ -103,11 +103,6 @@
     "@typeschema/valibot": {
       "valibot": "^1.1.0"
     },
-    "@storybook/addon-vitest": {
-      "vitest": "5.1.1",
-      "@vitest/browser-playwright": "5.1.1",
-      "@vitest/browser": "5.1.1"
-    },
     "remarkable": {
       "argparse": "^2.0.1"
     }
