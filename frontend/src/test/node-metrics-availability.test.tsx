@@ -86,6 +86,7 @@ describe('node network speed', () => {
     onToggleEnable: noop,
     onUpdateNode: noop,
     onUpdateSelected: noop,
+    onRestart: noop,
   };
   it.each([false, true])(
     'renders current directions and preserves measured zero (mobile=%s)',
