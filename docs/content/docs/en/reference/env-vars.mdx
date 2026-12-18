@@ -7,7 +7,7 @@ icon: Variable
 3x-ui reads its runtime configuration from `XUI_*` environment variables. On a
 script install the installer writes them to the service environment file
 (`/etc/default/x-ui`, or `/etc/conf.d/x-ui` / `/etc/sysconfig/x-ui` depending on
-the distro); for Docker you set them in `docker-compose.yml` or `docker run -e`.
+the distro).
 Defaults are sensible — set only what you need to change, then restart:
 `systemctl restart x-ui`.
 
@@ -15,14 +15,9 @@ Defaults are sensible — set only what you need to change, then restart:
 
 | Variable                 | Default     | Description                                                          |
 | ------------------------ | ----------- | -------------------------------------------------------------------- |
-| `XUI_DB_TYPE`            | `sqlite`    | Backend: `sqlite`, or `postgres` (also accepts `postgresql` / `pg`). |
 | `XUI_DB_FOLDER`          | `/etc/x-ui` | Folder for the SQLite database file (`x-ui.db`).                     |
-| `XUI_DB_DSN`             | —           | PostgreSQL connection string (used when `XUI_DB_TYPE=postgres`).     |
-| `XUI_DB_MAX_OPEN_CONNS`  | —           | Max open connections in the PostgreSQL pool.                         |
-| `XUI_DB_MAX_IDLE_CONNS`  | —           | Max idle connections in the PostgreSQL pool.                         |
 
-The default SQLite database path is `/etc/x-ui/x-ui.db`. See
-[Database](/docs/reference/database) for the SQLite ↔ PostgreSQL details.
+See [Database](/docs/reference/database) for the file location and backup commands.
 
 ## Panel
 

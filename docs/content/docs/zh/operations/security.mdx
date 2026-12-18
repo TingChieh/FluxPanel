@@ -19,8 +19,7 @@ icon: ShieldCheck
 ## Fail2ban 与 IP 限制
 
 为每个客户端设置一个 **IP 限制**（参见[客户端](/docs/config/clients)），以限制同时使用的源
-IP 数量。限制的执行由 **Fail2ban** 负责，3x-ui 会为你安装并配置好它（脚本安装时默认启用，
-Docker 安装时通过 `XUI_ENABLE_FAIL2BAN=true` 启用）。
+IP 数量。限制的执行由 **Fail2ban** 负责，3x-ui 会为你安装并配置好它（脚本安装时默认启用）。
 
 可从 `x-ui` 菜单（**22 — IP Limit Management**）进行管理：安装/配置、修改封锁时长
 （默认 **30 分钟**）、封锁/解封某个 IP、查看封锁日志，以及检查状态。其底层机制如下：
@@ -29,13 +28,6 @@ Docker 安装时通过 `XUI_ENABLE_FAIL2BAN=true` 启用）。
   `/var/log/x-ui/3xipl-banned.log`（也可通过 `x-ui banlog` 查看）。
 - 封锁覆盖所有 TCP/UDP，**但不包括**你的 SSH 端口和面板端口，因此封锁不会把你
   锁在服务器或面板之外。
-
-<Callout type="warn">
-  在 Docker 上，Fail2ban 使用 `iptables` 进行封锁，这需要 `NET_ADMIN`（以及
-  `NET_RAW`）权能——`docker-compose.yml` 已授予这些权能。若使用裸的
-  `docker run`，请添加 `--cap-add=NET_ADMIN --cap-add=NET_RAW`，否则封锁只会被
-  记录但永远不会真正生效。
-</Callout>
 
 ## 防火墙
 

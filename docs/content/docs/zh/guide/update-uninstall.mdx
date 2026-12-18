@@ -38,7 +38,7 @@ x-ui
 | 22    | IP Limit Management                    | 基于 Fail2ban 的按客户端 IP 限制                            |
 | 23    | Firewall Management                    | `ufw` 安装与端口规则                                        |
 | 24    | SSH Port Forwarding Management         | 将面板绑定到 localhost 并通过 SSH 隧道访问                  |
-| 25    | PostgreSQL Management                  | 安装/迁移/管理 PostgreSQL                                   |
+| 25    | PostgreSQL Management                  | 旧版菜单。当前面板仅支持 SQLite。 |
 | 26    | Enable BBR                             | 开关 BBR 拥塞控制 sysctl                                    |
 | 27    | Update Geo Files                       | 更新 geoip/geosite 数据（Loyalsoldier、IR、RU）            |
 | 28    | Speedtest by Ookla                     | 运行 Ookla 测速                                            |
@@ -47,7 +47,7 @@ x-ui
 其中部分功能有各自的页面：[SSL 证书](/docs/config/ssl-certificates)
 （项 20–21）、[安全](/docs/operations/security)（IP 限制、防火墙）、
 [反向代理](/docs/operations/reverse-proxy) 和 [面板设置](/docs/config/panel)
-（TLS），以及 [数据库](/docs/reference/database)（PostgreSQL）。
+（TLS），以及 [数据库](/docs/reference/database)。
 
 ## 命令行子命令
 
@@ -66,7 +66,6 @@ x-ui
 | `x-ui update-dev`          | 更新到滚动的 `dev-latest` 构建                     |
 | `x-ui legacy`              | 安装指定的旧版本（带提示）                         |
 | `x-ui update-all-geofiles` | 更新所有 geo 文件，如有变化则重启                  |
-| `x-ui migrate-db --dsn …`  | 将 SQLite → PostgreSQL 迁移（见 [数据库](/docs/reference/database)） |
 | `x-ui install` / `uninstall` | 安装 / 卸载                                       |
 
 ## 更新
@@ -80,19 +79,14 @@ x-ui
 更新会保留你的数据库和设置。在跨大版本升级前请先做一次
 [备份](/docs/operations/backup-restore)。
 
-<Callout type="info">
-  Docker 用户的更新方式不同——拉取新镜像并重新创建容器
-  （`docker compose pull && docker compose up -d`），而不是使用
-  `x-ui` 更新命令。
-</Callout>
-
 ## 卸载
 
 菜单选项 **6** 或 `x-ui uninstall`。它会停止并禁用服务、移除服务单元，
-并删除 `/etc/x-ui/` 和安装目录。如果面板使用的是本地安装的 PostgreSQL，
-它还会询问是否一并清除（这是一次单独的、不可逆的确认）。
+并删除 `/etc/x-ui/` 和安装目录。
 
 <Callout type="warn">
   卸载会删除数据库（`/etc/x-ui/x-ui.db`）和你的配置。
   如果以后可能还需要，请先[备份](/docs/operations/backup-restore)。
+
+  如果旧的服务环境文件中仍有 `XUI_DB_TYPE=postgres`，卸载脚本可能询问是否清除本机 PostgreSQL。请选择否，以免删除其他应用的数据库。
 </Callout>

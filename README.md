@@ -25,8 +25,6 @@
 bash <(curl -Ls https://raw.githubusercontent.com/TingChieh/FluxPanel/main/install.sh)
 ```
 
-Or run via Docker Compose using [`docker-compose.yml`](docker-compose.yml) / [`Dockerfile`](Dockerfile).
-
 ## Development
 
 ### Prerequisites
