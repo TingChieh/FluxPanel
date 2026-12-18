@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
@@ -159,7 +160,10 @@ func TestAccessAuditSharingIgnoresAdminTestAddressesOnlyOnTheSameDay(t *testing.
 		t.Fatalf("precondition: bob's two concurrent networks must alert before the admin shows up, got %v", got)
 	}
 
-	ingestAuditLines(t, svc, burstsOn("2026/11/19", "admin", "203.0.113.9", "2001:db8:a:b::1"))
+	ingestAuditLines(t, svc, burstsOn("2026/11/19", "admin", "203.0.113.9", "192.0.2.7", "2001:db8:a:b::1"))
+	if got := sharingAlertsFor(t, svc, "2026-11-19", "admin"); len(got) != 0 {
+		t.Fatalf("admin alerts = %v, want none: admin test accounts skip their own sharing check", got)
+	}
 	for _, email := range []string{"bob", "carol"} {
 		if got := sharingAlertsFor(t, svc, "2026-11-19", email); len(got) != 0 {
 			t.Fatalf("%s alerts = %v, want none once the admin test client used that address the same day", email, got)
@@ -168,8 +172,8 @@ func TestAccessAuditSharingIgnoresAdminTestAddressesOnlyOnTheSameDay(t *testing.
 	if sum := auditSummaryFor(t, svc, "2026-11-19", "bob"); sum.UniqueIPs != 1 || sum.MaxConcurrentSubnets != 1 {
 		t.Fatalf("bob IPs/peak = %d/%d, want 1/1", sum.UniqueIPs, sum.MaxConcurrentSubnets)
 	}
-	if sum := auditSummaryFor(t, svc, "2026-11-19", "admin"); sum.UniqueIPs != 2 {
-		t.Fatalf("admin IPs = %d, want its own 2 addresses still counted", sum.UniqueIPs)
+	if sum := auditSummaryFor(t, svc, "2026-11-19", "admin"); sum.UniqueIPs != 3 {
+		t.Fatalf("admin IPs = %d, want its own 3 addresses still counted", sum.UniqueIPs)
 	}
 	detail, err := svc.GetClientDetail("bob", "2026-11-19", 1, false, AuditAllSources)
 	if err != nil {
@@ -325,5 +329,32 @@ func TestAccessAuditLimitsTotalDNSTime(t *testing.T) {
 	}
 	if elapsed := time.Since(start); elapsed >= 5*time.Second {
 		t.Errorf("cold summary elapsed %s exceeds the batch budget", elapsed)
+	}
+}
+
+// A client built before the admin test list existed posts its config without
+// that key; saving from it must not wipe the list.
+func TestAccessAuditConfigSaveKeepsAdminTestClientsAnOlderClientOmits(t *testing.T) {
+	initAuditTestDB(t)
+	svc := &AccessAuditService{}
+	saveAuditConfig(t, svc, func(c *AuditConfig) { c.AdminTestClients = []string{"admin"} })
+
+	for _, step := range []struct {
+		name, body string
+		want       []string
+	}{
+		{"key omitted", `{"enabled":true,"maxDailySubnets":4,"trustedClients":["roamer"]}`, []string{"admin"}},
+		{"explicit empty list", `{"enabled":true,"maxDailySubnets":4,"adminTestClients":[]}`, []string{}},
+	} {
+		var req AuditConfigUpdateRequest
+		if err := json.Unmarshal([]byte(`{"config":`+step.body+`}`), &req); err != nil {
+			t.Fatal(err)
+		}
+		if err := svc.SaveConfig(req.Config, false); err != nil {
+			t.Fatalf("%s: SaveConfig: %v", step.name, err)
+		}
+		if got := svc.GetConfig().AdminTestClients; !slices.Equal(got, step.want) {
+			t.Errorf("%s: adminTestClients = %q, want %q", step.name, got, step.want)
+		}
 	}
 }
