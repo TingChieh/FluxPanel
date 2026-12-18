@@ -6,53 +6,45 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/TingChieh/FluxPanel/internal/database/model"
 	"github.com/TingChieh/FluxPanel/internal/web/runtime"
 
 	"gorm.io/gorm"
 )
 
-func (s *NodeService) restartTarget(id int) (*model.Node, *runtime.Manager, error) {
+func (s *NodeService) restartTarget(id int) (*runtime.Remote, error) {
 	if id <= 0 {
-		return nil, nil, fmt.Errorf("invalid node ID")
+		return nil, fmt.Errorf("invalid node ID")
 	}
 	node, err := s.GetById(id)
 	if errors.Is(err, gorm.ErrRecordNotFound) {
-		return nil, nil, fmt.Errorf("node not found")
+		return nil, fmt.Errorf("node not found")
 	}
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	if !node.Enable {
-		return nil, nil, fmt.Errorf("node is disabled")
+		return nil, fmt.Errorf("node is disabled")
 	}
 	mgr := runtime.GetManager()
 	if mgr == nil {
-		return nil, nil, fmt.Errorf("runtime manager unavailable")
+		return nil, fmt.Errorf("runtime manager unavailable")
 	}
-	return node, mgr, nil
+	// An older heartbeat can repopulate the cache after a node edit.
+	return mgr.RemoteFor(node)
 }
 
 func (s *NodeService) RestartXray(ctx context.Context, id int) error {
-	node, mgr, err := s.restartTarget(id)
-	if err != nil {
-		return err
-	}
-	rt, err := mgr.RuntimeFor(&node.Id)
+	remote, err := s.restartTarget(id)
 	if err != nil {
 		return err
 	}
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	return rt.RestartXray(ctx)
+	return remote.RestartXray(ctx)
 }
 
 func (s *NodeService) RestartPanel(ctx context.Context, id int) error {
-	node, mgr, err := s.restartTarget(id)
-	if err != nil {
-		return err
-	}
-	remote, err := mgr.RemoteFor(node)
+	remote, err := s.restartTarget(id)
 	if err != nil {
 		return err
 	}
