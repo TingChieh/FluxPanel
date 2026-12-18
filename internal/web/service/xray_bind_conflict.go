@@ -48,11 +48,16 @@ func unbindableSockets(newCfg, runningCfg *xray.Config) []bindConflict {
 		ib := &newCfg.InboundConfigs[i]
 		bind := bindAddr{listen: configListen(ib.Listen), v6only: streamV6Only(string(ib.StreamSettings))}
 		wanted := configTransports(ib)
+		transparent := xray.InboundUsesTproxy(ib)
 		if runningCfg != nil {
 			for j := range runningCfg.InboundConfigs {
 				running := &runningCfg.InboundConfigs[j]
+				if running.Port != ib.Port {
+					continue
+				}
 				runningBind := bindAddr{listen: configListen(running.Listen), v6only: streamV6Only(string(running.StreamSettings))}
-				if running.Port == ib.Port && listenOverlaps(bind, runningBind) {
+				// A wider listen can collide with a second process on the same port.
+				if bind == runningBind && transparent == xray.InboundUsesTproxy(running) {
 					wanted &^= configTransports(running)
 				}
 			}
@@ -62,7 +67,7 @@ func unbindableSockets(newCfg, runningCfg *xray.Config) []bindConflict {
 			if wanted&transport == 0 {
 				continue
 			}
-			if refusal := bindRefusal(bind, ib.Port, transport, xray.InboundUsesTproxy(ib)); refusal != "" {
+			if refusal := bindRefusal(bind, ib.Port, transport, transparent); refusal != "" {
 				conflict.shared |= transport
 				conflict.refusal = refusal
 			}

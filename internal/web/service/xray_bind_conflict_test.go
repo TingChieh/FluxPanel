@@ -394,3 +394,29 @@ func TestUnbindableSocketsRefusesAPortThePanelMayNotBind(t *testing.T) {
 		t.Fatalf("conflicts = %q, want %q", got, want)
 	}
 }
+
+func TestUnbindableSocketsChecksWiderListenOnSamePort(t *testing.T) {
+	if goruntime.GOOS != "linux" {
+		t.Skip("uses Linux loopback aliases and SO_REUSEPORT")
+	}
+	release, port, err := openSocket(t, net.ListenConfig{Control: coreListenControl}, "tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+	p := strconv.Itoa(port)
+	running := configFromInbounds(t, `{"listen":"127.0.0.1","port":`+p+`,"protocol":"vless","tag":"edge"}`)
+	next := configFromInbounds(t, `{"listen":"0.0.0.0","port":`+p+`,"protocol":"vless","tag":"edge"}`)
+	if got := unbindableSockets(next, running); len(got) != 0 {
+		t.Fatalf("running listener alone blocked expansion: %v", got)
+	}
+	closeOther, _, err := openSocket(t, net.ListenConfig{}, "tcp4", "127.0.0.2:"+p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer closeOther()
+	got := unbindableSockets(next, running)
+	if len(got) != 1 || got[0].refusal != "another process holds it" || got[0].port != port {
+		t.Fatalf("wider listen missed occupied address: %v", got)
+	}
+}
