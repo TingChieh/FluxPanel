@@ -39,7 +39,7 @@ x-ui
 | 22    | IP Limit Management                    | Ограничения по IP на клиента на базе Fail2ban             |
 | 23    | Firewall Management                    | Установка `ufw` и правила для портов                      |
 | 24    | SSH Port Forwarding Management         | Привязать панель к localhost и туннелировать через SSH    |
-| 25    | PostgreSQL Management                  | Установка/миграция/управление PostgreSQL                  |
+| 25    | PostgreSQL Management                  | Устаревшее меню. Панель поддерживает только SQLite. |
 | 26    | Enable BBR                             | Переключить sysctl-управление перегрузкой BBR             |
 | 27    | Update Geo Files                       | Обновить данные geoip/geosite (Loyalsoldier, IR, RU)      |
 | 28    | Speedtest by Ookla                     | Запустить тест скорости Ookla                             |
@@ -48,7 +48,7 @@ x-ui
 Некоторым из этих пунктов посвящены отдельные страницы: [SSL-сертификаты](/docs/config/ssl-certificates)
 (пункты 20–21), [Безопасность](/docs/operations/security) (ограничения по IP, фаервол),
 [Обратный прокси](/docs/operations/reverse-proxy) и [Настройки панели](/docs/config/panel)
-(TLS), а также [База данных](/docs/reference/database) (PostgreSQL).
+(TLS), а также [База данных](/docs/reference/database).
 
 ## Подкоманды CLI
 
@@ -67,7 +67,6 @@ x-ui
 | `x-ui update-dev`          | Обновить до скользящей сборки `dev-latest`          |
 | `x-ui legacy`              | Установить конкретную старую версию (с запросом)    |
 | `x-ui update-all-geofiles` | Обновить все geo-файлы, перезапустить при изменениях |
-| `x-ui migrate-db --dsn …`  | Миграция SQLite → PostgreSQL (см. [База данных](/docs/reference/database)) |
 | `x-ui install` / `uninstall` | Установка / удаление                              |
 
 ## Обновление
@@ -84,12 +83,12 @@ x-ui
 ## Удаление
 
 Пункт меню **6** или `x-ui uninstall`. Команда останавливает и отключает службу,
-удаляет юнит службы, а также каталоги `/etc/x-ui/` и папку установки. Если панель
-использовала локально установленный PostgreSQL, она предложит удалить и его
-(отдельное необратимое подтверждение).
+удаляет юнит службы, а также каталоги `/etc/x-ui/` и папку установки.
 
 <Callout type="warn">
   Удаление стирает базу данных (`/etc/x-ui/x-ui.db`) и вашу конфигурацию.
   Сначала сделайте [резервную копию](/docs/operations/backup-restore), если она
   может вам понадобиться.
+
+  Если в старом файле окружения службы осталось `XUI_DB_TYPE=postgres`, скрипт удаления может предложить удалить PostgreSQL. Откажитесь, чтобы сохранить базы данных других приложений.
 </Callout>

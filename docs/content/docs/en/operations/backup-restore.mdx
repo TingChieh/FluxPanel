@@ -9,8 +9,7 @@ database. Back it up regularly so you can recover or migrate.
 
 ## What to back up
 
-- **The database** — SQLite at `/etc/x-ui/x-ui.db` by default (or your
-  PostgreSQL database if you use that backend).
+- **Database** — `/etc/x-ui/x-ui.db` (SQLite)
 - **Certificates** — anything under `/root/cert/` (or wherever you store TLS
   certs).
 
@@ -37,15 +36,12 @@ If you've configured the [Telegram bot](/docs/operations/telegram-bot) or [Disco
 
 ## SQLite dump / restore
 
-The `x-ui migrate-db` command converts the SQLite database to and from a plain
-SQL text dump (handy for inspection or transferring between machines):
+Run the panel binary directly. Choose a new destination file for the restore.
 
 ```bash
-x-ui migrate-db --dump /root/x-ui.sql       # SQLite -> SQL text
-x-ui migrate-db --restore /root/x-ui.sql     # SQL text -> SQLite
+/usr/local/x-ui/x-ui migrate-db --dump /root/x-ui.sql
+/usr/local/x-ui/x-ui migrate-db --restore /root/x-ui.sql --out /root/x-ui-restored.db
 ```
-
-To move to PostgreSQL instead, see [Database](/docs/reference/database).
 
 <Callout type="info">
   Whatever method you use, store backups **off the server** and test a restore

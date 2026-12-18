@@ -14,15 +14,9 @@ icon: Variable
 
 | Variable                 | Default     | Description                                                          |
 | ------------------------ | ----------- | -------------------------------------------------------------------- |
-| `XUI_DB_TYPE`            | `sqlite`    | Бэкенд: `sqlite` или `postgres` (также принимаются `postgresql` / `pg`). |
 | `XUI_DB_FOLDER`          | `/etc/x-ui` | Папка для файла базы данных SQLite (`x-ui.db`).                     |
-| `XUI_DB_DSN`             | —           | Строка подключения к PostgreSQL (используется при `XUI_DB_TYPE=postgres`). |
-| `XUI_DB_MAX_OPEN_CONNS`  | —           | Максимум открытых соединений в пуле PostgreSQL.                         |
-| `XUI_DB_MAX_IDLE_CONNS`  | —           | Максимум простаивающих соединений в пуле PostgreSQL.                         |
 
-Путь к базе данных SQLite по умолчанию — `/etc/x-ui/x-ui.db`. Подробности о
-переходе SQLite ↔ PostgreSQL см. в разделе
-[База данных](/docs/reference/database).
+Путь к файлу и команды резервного копирования приведены в разделе [База данных](/docs/reference/database).
 
 ## Панель
 

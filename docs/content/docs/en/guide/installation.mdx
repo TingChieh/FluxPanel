@@ -1,6 +1,6 @@
 ---
 title: Installation
-description: Install 3x-ui via the official script (stable, pinned, or dev-latest), or unattended/cloud-init — and choose SQLite or PostgreSQL.
+description: Install FluxPanel with the official script, manually or via cloud-init.
 icon: Download
 ---
 
@@ -62,16 +62,11 @@ Tailor the command to your setup:
 
 <InstallCommandBuilder />
 
-## Choose a database
+## Database
 
-You pick the storage backend at install time:
+FluxPanel supports only SQLite. Select **SQLite** if the installer asks you to choose a database.
 
-- **SQLite** (default) — a single file at `/etc/x-ui/x-ui.db`. Zero setup.
-- **PostgreSQL** — for high client counts or multi-node setups. The installer
-  can install it locally or use a DSN you provide.
-
-See [Database](/docs/reference/database) for details and SQLite→PostgreSQL
-migration.
+See [Database](/docs/reference/database) for the file location and backup commands.
 
 ## Unattended / cloud-init
 

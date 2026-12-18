@@ -1,54 +1,20 @@
 ---
 title: Database
-description: 3x-ui storage backends — SQLite (default) and PostgreSQL — the database path, connection pool, and SQLite-to-PostgreSQL migration.
+description: SQLite database location, backup and restore in FluxPanel.
 icon: Database
 ---
 
-3x-ui stores everything — inbounds, clients, settings — in a database. You choose
-the backend at install time; both are first-class.
+FluxPanel supports only SQLite. Select **SQLite** if the installer asks you to choose a database.
 
-## SQLite (default)
+On Linux the default database is `/etc/x-ui/x-ui.db`. Set [`XUI_DB_FOLDER`](/docs/reference/env-vars) to change the directory.
 
-A single file at `/etc/x-ui/x-ui.db`. Zero setup, ideal for small and medium
-deployments. The folder is configurable with
-[`XUI_DB_FOLDER`](/docs/reference/env-vars#database) (on Windows it defaults next
-to the binary).
+## Backup and restore
 
-## PostgreSQL
-
-Recommended for high client counts or multi-node setups. The installer can
-install PostgreSQL locally for you, or accept a DSN to an existing server. At
-runtime the backend is selected via environment variables, which the installer
-writes to `/etc/default/x-ui`:
-
-```bash title="/etc/default/x-ui"
-XUI_DB_TYPE=postgres
-XUI_DB_DSN=postgres://xui:password@127.0.0.1:5432/xui?sslmode=disable
-```
-
-Tune the connection pool with `XUI_DB_MAX_OPEN_CONNS` and
-`XUI_DB_MAX_IDLE_CONNS`.
-
-## Migrate SQLite → PostgreSQL
-
-Move an existing SQLite install to PostgreSQL with the built-in command:
+Run the panel binary directly. Choose a new destination file for the restore.
 
 ```bash
-x-ui migrate-db --dsn "postgres://xui:password@127.0.0.1:5432/xui?sslmode=disable"
+/usr/local/x-ui/x-ui migrate-db --dump /root/x-ui.sql
+/usr/local/x-ui/x-ui migrate-db --restore /root/x-ui.sql --out /root/x-ui-restored.db
 ```
 
-Then set `XUI_DB_TYPE` and `XUI_DB_DSN` in `/etc/default/x-ui` and restart:
-
-```bash
-systemctl restart x-ui
-```
-
-<Callout type="info">
-  The source SQLite file is left untouched — remove it manually only after you've
-  verified the new backend works.
-</Callout>
-
-## Backups
-
-Whichever backend you use, back it up regularly — see
-[Backup & restore](/docs/operations/backup-restore).
+[Backup and restore](/docs/operations/backup-restore)

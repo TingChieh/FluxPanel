@@ -1,55 +1,20 @@
 ---
-title: پایگاه داده
-description: بک‌اندهای ذخیره‌سازی 3x-ui — SQLite (پیش‌فرض) و PostgreSQL — مسیر پایگاه داده، استخر اتصال و مهاجرت از SQLite به PostgreSQL.
+title: پایگاه‌داده
+description: مسیر پایگاه‌دادهٔ SQLite در FluxPanel و روش پشتیبان‌گیری و بازیابی آن.
 icon: Database
 ---
 
-3x-ui همه چیز را — inboundها، کلاینت‌ها و تنظیمات — در یک پایگاه داده ذخیره می‌کند.
-بک‌اند را هنگام نصب انتخاب می‌کنید؛ هر دو کاملاً پشتیبانی می‌شوند.
+FluxPanel فقط از SQLite پشتیبانی می‌کند. اگر نصاب از شما خواست پایگاه‌داده را انتخاب کنید، **SQLite** را انتخاب کنید.
 
-## SQLite (پیش‌فرض)
+مسیر پیش‌فرض فایل پایگاه‌داده در لینوکس `/etc/x-ui/x-ui.db` است. برای تغییر پوشه از [`XUI_DB_FOLDER`](/docs/reference/env-vars) استفاده کنید.
 
-یک فایل واحد در مسیر `/etc/x-ui/x-ui.db`. بدون نیاز به هیچ راه‌اندازی، ایده‌آل برای
-استقرارهای کوچک و متوسط. این پوشه با
-[`XUI_DB_FOLDER`](/docs/reference/env-vars#database) قابل تنظیم است (در ویندوز به‌طور
-پیش‌فرض کنار فایل اجرایی قرار می‌گیرد).
+## پشتیبان‌گیری و بازیابی
 
-## PostgreSQL
-
-برای تعداد بالای کلاینت‌ها یا راه‌اندازی‌های چندنودی توصیه می‌شود. نصب‌کننده می‌تواند
-PostgreSQL را به‌صورت محلی برای شما نصب کند، یا یک DSN به سروری موجود را بپذیرد. در زمان
-اجرا بک‌اند از طریق متغیرهای محیطی انتخاب می‌شود که نصب‌کننده آن‌ها را در
-`/etc/default/x-ui` می‌نویسد:
-
-```bash title="/etc/default/x-ui"
-XUI_DB_TYPE=postgres
-XUI_DB_DSN=postgres://xui:password@127.0.0.1:5432/xui?sslmode=disable
-```
-
-استخر اتصال را با `XUI_DB_MAX_OPEN_CONNS` و
-`XUI_DB_MAX_IDLE_CONNS` تنظیم کنید.
-
-## مهاجرت از SQLite به PostgreSQL
-
-یک نصب موجود SQLite را با دستور داخلی به PostgreSQL منتقل کنید:
+فایل اجرایی پنل را مستقیماً اجرا کنید. برای بازیابی، مسیر فایل جدیدی را وارد کنید که هنوز وجود ندارد.
 
 ```bash
-x-ui migrate-db --dsn "postgres://xui:password@127.0.0.1:5432/xui?sslmode=disable"
+/usr/local/x-ui/x-ui migrate-db --dump /root/x-ui.sql
+/usr/local/x-ui/x-ui migrate-db --restore /root/x-ui.sql --out /root/x-ui-restored.db
 ```
 
-سپس `XUI_DB_TYPE` و `XUI_DB_DSN` را در `/etc/default/x-ui` تنظیم کرده و سرویس را مجدداً
-راه‌اندازی کنید:
-
-```bash
-systemctl restart x-ui
-```
-
-<Callout type="info">
-  فایل مبدأ SQLite دست‌نخورده باقی می‌ماند — آن را تنها پس از اینکه از کارکرد صحیح
-  بک‌اند جدید مطمئن شدید، به‌صورت دستی حذف کنید.
-</Callout>
-
-## پشتیبان‌گیری
-
-از هر بک‌اندی که استفاده می‌کنید، به‌طور منظم از آن پشتیبان بگیرید — به
-[پشتیبان‌گیری و بازیابی](/docs/operations/backup-restore) مراجعه کنید.
+[پشتیبان‌گیری و بازیابی](/docs/operations/backup-restore)

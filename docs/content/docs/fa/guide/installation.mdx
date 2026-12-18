@@ -1,6 +1,6 @@
 ---
 title: نصب
-description: نصب 3x-ui با اسکریپت رسمی (نسخهٔ پایدار، نسخهٔ مشخص یا dev-latest) یا نصب خودکار/cloud-init — و انتخاب میان SQLite و PostgreSQL.
+description: نصب FluxPanel با اسکریپت رسمی، به‌صورت دستی یا با cloud-init.
 icon: Download
 ---
 
@@ -64,16 +64,11 @@ bash <(curl -Ls https://raw.githubusercontent.com/TingChieh/FluxPanel/main/insta
 
 <InstallCommandBuilder />
 
-## انتخاب یک پایگاه‌داده
+## پایگاه‌داده
 
-شما بک‌اند ذخیره‌سازی را در زمان نصب انتخاب می‌کنید:
+FluxPanel فقط از SQLite پشتیبانی می‌کند. اگر نصاب از شما خواست پایگاه‌داده را انتخاب کنید، **SQLite** را انتخاب کنید.
 
-- **SQLite** (پیش‌فرض) — یک فایل واحد در مسیر `/etc/x-ui/x-ui.db`. بدون نیاز به هیچ تنظیماتی.
-- **PostgreSQL** — برای تعداد کلاینت بالا یا پیکربندی‌های چندنودی. نصب‌کننده
-  می‌تواند آن را به‌صورت محلی نصب کند یا از یک DSN که شما ارائه می‌دهید استفاده کند.
-
-برای جزئیات و مهاجرت SQLite→PostgreSQL به [پایگاه‌داده](/docs/reference/database)
-مراجعه کنید.
+مسیر فایل و دستورهای پشتیبان‌گیری را در بخش [پایگاه‌داده](/docs/reference/database) ببینید.
 
 ## نصب خودکار / cloud-init
 

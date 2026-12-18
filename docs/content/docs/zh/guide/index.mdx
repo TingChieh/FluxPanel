@@ -15,7 +15,7 @@ icon: Info
 flowchart LR
   Admin["Admin browser"] -->|HTTPS panel| Panel["3x-ui panel"]
   Panel -->|writes config, reloads| Xray["Xray-core"]
-  Panel --- DB[("SQLite or PostgreSQL")]
+  Panel --- DB[("SQLite")]
   Clients["Client apps"] -->|VLESS / VMess / Trojan / ...| Xray
   Xray -->|proxied traffic| Internet["Internet"]
 `}
@@ -39,7 +39,7 @@ flowchart LR
 | ------------ | -------------------------------------------- |
 | 后端         | Go，搭配 Gin Web 框架                        |
 | 前端         | TypeScript / React                           |
-| 数据库       | SQLite（默认）或 PostgreSQL                  |
+| 数据库       | SQLite                  |
 | 代理引擎     | Xray-core（由面板内置并管理）                |
 
 默认的 SQLite 数据库位于 `/etc/x-ui/x-ui.db`，面板默认监听 **2053** 端口。两者均可配置——参见

@@ -9,8 +9,7 @@ icon: DatabaseBackup
 
 ## از چه چیزی پشتیبان بگیریم
 
-- **پایگاه‌داده** — به‌صورت پیش‌فرض یک SQLite در `/etc/x-ui/x-ui.db` (یا پایگاه‌داده‌ی
-  PostgreSQL شما اگر از آن backend استفاده می‌کنید).
+- **پایگاه‌داده** — `/etc/x-ui/x-ui.db` (SQLite)
 - **گواهی‌ها** — هر چیزی که زیر `/root/cert/` (یا هر جایی که گواهی‌های TLS را نگه می‌دارید)
   قرار دارد.
 
@@ -37,15 +36,12 @@ cp /etc/x-ui/x-ui.db /root/x-ui-backup-$(date +%F).db
 
 ## دامپ / بازیابی SQLite
 
-دستور `x-ui migrate-db` پایگاه‌داده‌ی SQLite را به یک دامپ متنی SQL ساده و بالعکس تبدیل
-می‌کند (برای بررسی یا انتقال میان دستگاه‌ها کاربردی است):
+فایل اجرایی پنل را مستقیماً اجرا کنید. برای بازیابی، مسیر فایل جدیدی را وارد کنید که هنوز وجود ندارد.
 
 ```bash
-x-ui migrate-db --dump /root/x-ui.sql       # SQLite -> SQL text
-x-ui migrate-db --restore /root/x-ui.sql     # SQL text -> SQLite
+/usr/local/x-ui/x-ui migrate-db --dump /root/x-ui.sql
+/usr/local/x-ui/x-ui migrate-db --restore /root/x-ui.sql --out /root/x-ui-restored.db
 ```
-
-برای مهاجرت به PostgreSQL، به [پایگاه‌داده](/docs/reference/database) مراجعه کنید.
 
 <Callout type="info">
   از هر روشی که استفاده می‌کنید، نسخه‌های پشتیبان را **خارج از سرور** نگه دارید و هرازگاهی

@@ -1,6 +1,6 @@
 ---
 title: 安装
-description: 通过官方脚本（稳定版、指定版本或开发最新版）或无人值守 / cloud-init 安装 3x-ui，并选择 SQLite 或 PostgreSQL。
+description: 通过官方脚本、手动操作或 cloud-init 安装 FluxPanel。
 icon: Download
 ---
 
@@ -61,15 +61,11 @@ bash <(curl -Ls https://raw.githubusercontent.com/TingChieh/FluxPanel/main/insta
 
 <InstallCommandBuilder />
 
-## 选择数据库
+## 数据库
 
-你在安装时选择存储后端：
+FluxPanel 仅支持 SQLite。安装脚本如提示选择数据库，请选 **SQLite**。
 
-- **SQLite**（默认）——位于 `/etc/x-ui/x-ui.db` 的单个文件。无需任何配置。
-- **PostgreSQL**——适用于客户端数量庞大或多节点的部署。安装程序
-  可以在本地安装它，也可以使用你提供的 DSN。
-
-详情及 SQLite→PostgreSQL 迁移请参见[数据库](/docs/reference/database)。
+文件路径和备份命令请参阅[数据库](/docs/reference/database)。
 
 ## 无人值守 / cloud-init
 

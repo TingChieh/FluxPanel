@@ -13,14 +13,9 @@ icon: Variable
 
 | Variable                 | Default     | Description                                                          |
 | ------------------------ | ----------- | -------------------------------------------------------------------- |
-| `XUI_DB_TYPE`            | `sqlite`    | 后端：`sqlite`，或 `postgres`（也接受 `postgresql` / `pg`）。       |
 | `XUI_DB_FOLDER`          | `/etc/x-ui` | SQLite 数据库文件（`x-ui.db`）所在的文件夹。                         |
-| `XUI_DB_DSN`             | —           | PostgreSQL 连接字符串（当 `XUI_DB_TYPE=postgres` 时使用）。          |
-| `XUI_DB_MAX_OPEN_CONNS`  | —           | PostgreSQL 连接池中的最大打开连接数。                               |
-| `XUI_DB_MAX_IDLE_CONNS`  | —           | PostgreSQL 连接池中的最大空闲连接数。                               |
 
-默认的 SQLite 数据库路径为 `/etc/x-ui/x-ui.db`。有关 SQLite ↔ PostgreSQL 的
-细节，参见 [数据库](/docs/reference/database)。
+文件路径和备份命令请参阅[数据库](/docs/reference/database)。
 
 ## 面板
 

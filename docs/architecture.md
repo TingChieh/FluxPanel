@@ -60,7 +60,7 @@ Two key ideas that explain most of the complexity:
 **Backend (Go 1.27):**
 
 - Web framework: **Gin** (`gin-gonic/gin`) + sessions (cookie store), gzip.
-- ORM: **GORM** with **SQLite** (default) or **PostgreSQL** (`XUI_DB_TYPE=postgres`).
+- ORM: **GORM** with **SQLite**.
 - Scheduler: **robfig/cron/v3** (seconds-precision) for all background jobs.
 - Xray: **xtls/xray-core** vendored as a library; the panel talks to the running core over
   its **gRPC API** and also shells out to manage the process.
@@ -132,12 +132,12 @@ node heartbeat every 5s, periodic traffic resets (hourly/daily/weekly/monthly). 
 ├── go.mod / go.sum             # Go deps (module path ends in /v3)
 │
 ├── internal/                   # ALL backend Go code (private packages)
-│   ├── config/                 # Env-var config: paths, DB kind/DSN, log level, version
+│   ├── config/                 # Env-var config: paths, log level, version
 │   │                           #   Every XUI_* env var is read here (config.go)
 │   ├── database/
 │   │   ├── db.go               # InitDB: connect, AutoMigrate, seeders (~1.4k lines). DB hotspot.
 │   │   ├── migrate_data.go     # Data migrations (seeders/normalizers beyond AutoMigrate)
-│   │   ├── dialect.go          # SQLite vs Postgres SQL differences
+│   │   ├── dialect.go          # SQLite expressions and counter limits
 │   │   ├── dump_sqlite.go      # DB export/backup
 │   │   └── model/              # **ALL GORM models** (model.go ~1.1k lines + siblings:
 │   │                           #   node_client_traffic.go, node_client_ip.go,
@@ -633,9 +633,8 @@ in the repository's Actions settings, so a release tag publishes no image.
 ## 10. Gotchas & conventions
 
 - **Module path is `github.com/TingChieh/FluxPanel`.** Internal imports use `github.com/TingChieh/FluxPanel/internal/...`.
-- **SQLite vs Postgres.** Default is SQLite at `{XUI_DB_FOLDER}/x-ui.db`. Postgres via
-  `XUI_DB_TYPE=postgres` + `XUI_DB_DSN`. Some SQL paths are dialect-aware (`database/dialect.go`);
-  test both when touching raw queries (there are `*_scale_postgres_test.go` suites).
+- **SQLite.** The panel reads `x-ui.db` from `XUI_DB_FOLDER` (default `/etc/x-ui` on Linux).
+  The binary supports `migrate-db --dump` and `--restore` for portable SQL dumps.
 - **`Inbound.Settings` / `StreamSettings` / `Sniffing` are raw JSON strings**, not structured
   columns. Parsing/validation happens in services and the `xray` package, not in GORM.
 - **Hot-reload is the default; full restart is the fallback.** Changes that look config-only

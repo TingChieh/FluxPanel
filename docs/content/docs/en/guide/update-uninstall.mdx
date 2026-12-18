@@ -38,7 +38,7 @@ The menu (items `0`–`28`) shows the panel/Xray status at the top, then:
 | 22    | IP Limit Management                    | Fail2ban-based per-client IP limits                       |
 | 23    | Firewall Management                    | `ufw` install and port rules                              |
 | 24    | SSH Port Forwarding Management         | Bind the panel to localhost and tunnel over SSH           |
-| 25    | PostgreSQL Management                  | Install/migrate/manage PostgreSQL                         |
+| 25    | PostgreSQL Management                  | Legacy menu. This panel only supports SQLite. |
 | 26    | Enable BBR                             | Toggle the BBR congestion-control sysctl                  |
 | 27    | Update Geo Files                       | Update geoip/geosite data (Loyalsoldier, IR, RU)          |
 | 28    | Speedtest by Ookla                     | Run an Ookla speed test                                   |
@@ -47,7 +47,7 @@ The menu (items `0`–`28`) shows the panel/Xray status at the top, then:
 Some of these have their own pages: [SSL certificates](/docs/config/ssl-certificates)
 (items 20–21), [Security](/docs/operations/security) (IP limits, firewall),
 [Reverse proxy](/docs/operations/reverse-proxy) and [Panel settings](/docs/config/panel)
-(TLS), and [Database](/docs/reference/database) (PostgreSQL).
+(TLS), and [Database](/docs/reference/database).
 
 ## CLI subcommands
 
@@ -66,7 +66,6 @@ For scripts and quick actions, `x-ui` also takes a subcommand directly:
 | `x-ui update-dev`          | Update to the rolling `dev-latest` build            |
 | `x-ui legacy`              | Install a specific older version (prompts)          |
 | `x-ui update-all-geofiles` | Update all geo files, restart if changed            |
-| `x-ui migrate-db --dsn …`  | Migrate SQLite → PostgreSQL (see [Database](/docs/reference/database)) |
 | `x-ui install` / `uninstall` | Install / uninstall                               |
 
 ## Updating
@@ -83,11 +82,11 @@ Updating preserves your database and settings. Take a
 ## Uninstalling
 
 Menu option **6** or `x-ui uninstall`. It stops and disables the service, removes
-the service unit, and deletes `/etc/x-ui/` and the install folder. If the panel
-used a locally-installed PostgreSQL, it offers to purge that too (a separate,
-irreversible confirmation).
+the service unit, and deletes `/etc/x-ui/` and the install folder.
 
 <Callout type="warn">
   Uninstalling removes the database (`/etc/x-ui/x-ui.db`) and your configuration.
   [Back up](/docs/operations/backup-restore) first if you might need it.
+
+  If an old service environment still sets `XUI_DB_TYPE=postgres`, the uninstall script may offer to purge local PostgreSQL. Decline to keep databases used by other applications.
 </Callout>
