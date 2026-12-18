@@ -28,6 +28,7 @@ interface WebSocketEventDoc {
 }
 
 interface OpenApiOperation {
+  requestBody?: { content: Record<string, { schema: OpenApiSchema }> };
   parameters?: OpenApiParameter[];
   responses: Record<
     string,
@@ -60,6 +61,22 @@ function responseObjectSchema(path: string, method = 'get'): OpenApiSchema {
 }
 
 describe('generated OpenAPI runtime contracts', () => {
+  it('allows an omitted admin test list only on audit config writes', () => {
+    const path = '/panel/api/audit/config';
+    const body = operation(path, 'post').requestBody?.content['application/json'].schema;
+    expect(body?.$ref).toBe('#/components/schemas/AuditConfigUpdateRequest');
+    const input = spec.components.schemas.AuditConfigUpdateRequest.properties?.config;
+    expect(input?.$ref).toBe('#/components/schemas/AuditConfigUpdate');
+    expect(responseObjectSchema(path).$ref).toBe('#/components/schemas/AuditConfig');
+    const { AuditConfig: read, AuditConfigUpdate: write } = spec.components.schemas;
+    expect(read.required).toContain('adminTestClients');
+    expect(write.required).toEqual(read.required?.filter((field) => field !== 'adminTestClients'));
+    expect(write.properties?.adminTestClients).toMatchObject({
+      type: 'array',
+      items: { type: 'string' },
+    });
+  });
+
   it('exports only valid OpenAPI paths and HTTP methods', () => {
     const validMethods = new Set([
       'get',

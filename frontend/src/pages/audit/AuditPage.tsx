@@ -22,6 +22,7 @@ import {
   Table,
   Tabs,
   Tag,
+  Tooltip,
   Typography,
   message,
 } from 'antd';
@@ -29,6 +30,7 @@ import type { ColumnsType } from 'antd/es/table';
 import {
   CheckOutlined,
   EyeOutlined,
+  InfoCircleOutlined,
   ReloadOutlined,
   SafetyOutlined,
   SaveOutlined,
@@ -228,12 +230,14 @@ export default function AuditPage() {
     ignoreNoiseDomains: [],
     trustedTargets: [],
     trustedClients: [],
+    adminTestClients: [],
   });
   const [domainsText, setDomainsText] = useState('');
   const [keywordsText, setKeywordsText] = useState('');
   const [noiseText, setNoiseText] = useState('');
   const [trustedTargetsText, setTrustedTargetsText] = useState('');
   const [trustedClientsText, setTrustedClientsText] = useState('');
+  const [adminTestClientsText, setAdminTestClientsText] = useState('');
   const [savingConfig, setSavingConfig] = useState(false);
   const dailyThresholdInvalid =
     config.maxDailySubnets < 0 || config.maxDailySubnets === 1 || config.maxDailySubnets > 100;
@@ -327,6 +331,7 @@ export default function AuditPage() {
     setNoiseText((next.ignoreNoiseDomains || []).join('\n'));
     setTrustedTargetsText((next.trustedTargets || []).join('\n'));
     setTrustedClientsText((next.trustedClients || []).join('\n'));
+    setAdminTestClientsText((next.adminTestClients || []).join('\n'));
   }, []);
 
   useEffect(() => {
@@ -419,6 +424,7 @@ export default function AuditPage() {
         ignoreNoiseDomains: splitLines(noiseText),
         trustedTargets: splitLines(trustedTargetsText),
         trustedClients: splitLines(trustedClientsText),
+        adminTestClients: splitLines(adminTestClientsText),
       };
       const res = await HttpUtil.post(
         '/panel/api/audit/config',
@@ -511,7 +517,14 @@ export default function AuditPage() {
       render: (_, row) => `${row.totalHits} / ${row.uniqueRootDomains}`,
     },
     {
-      title: t('pages.audit.columns.sourceSubnets'),
+      title: (
+        <Tooltip title={t('pages.audit.columns.sourceSubnetsHint')}>
+          <span>
+            {t('pages.audit.columns.sourceSubnets')}{' '}
+            <InfoCircleOutlined aria-label={t('pages.audit.columns.sourceSubnetsHint')} />
+          </span>
+        </Tooltip>
+      ),
       key: 'subnets',
       render: (_, row) => {
         const hasConcurrent =
@@ -725,12 +738,29 @@ export default function AuditPage() {
     },
   ];
 
+  const ownSourceLabels: Record<string, string> = {
+    fleet: t('pages.audit.detail.ownSourceFleet'),
+    adminTest: t('pages.audit.detail.ownSourceAdminTest'),
+  };
+
   const ipColumns: ColumnsType<AuditClientIPView> = [
     {
       title: t('pages.audit.columns.srcIp'),
       dataIndex: 'srcIp',
       key: 'srcIp',
-      width: 150,
+      width: 190,
+      render: (ip: string, row) => {
+        const label = row.ownSource ? ownSourceLabels[row.ownSource] : undefined;
+        if (!label) return ip;
+        return (
+          <Space size={4} wrap>
+            <span>{ip}</span>
+            <Tooltip title={t('pages.audit.detail.ownSourceHint')}>
+              <Tag style={{ marginInlineEnd: 0 }}>{label}</Tag>
+            </Tooltip>
+          </Space>
+        );
+      },
     },
     {
       title: t('pages.audit.columns.source'),
@@ -1143,6 +1173,19 @@ export default function AuditPage() {
                             value={trustedClientsText}
                             onChange={(e) => setTrustedClientsText(e.target.value)}
                             placeholder={t('pages.audit.rules.trustedClientsPlaceholder')}
+                          />
+                        </Form.Item>
+                        <Form.Item
+                          htmlFor={`${uid}-admin-test-clients`}
+                          label={t('pages.audit.rules.adminTestClients')}
+                          help={t('pages.audit.rules.adminTestClientsHelp')}
+                        >
+                          <Input.TextArea
+                            id={`${uid}-admin-test-clients`}
+                            rows={3}
+                            value={adminTestClientsText}
+                            onChange={(e) => setAdminTestClientsText(e.target.value)}
+                            placeholder="admin"
                           />
                         </Form.Item>
                         <Space wrap>

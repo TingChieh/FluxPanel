@@ -15,6 +15,9 @@ export type Protocol = z.infer<typeof ProtocolSchema>;
 export const addrFamilySchema = z.number().int();
 export type addrFamily = z.infer<typeof addrFamilySchema>;
 
+export const auditFleetIPsSchema = z.record(z.string(), z.unknown());
+export type auditFleetIPs = z.infer<typeof auditFleetIPsSchema>;
+
 export const staticEgressResolverSchema = z.string();
 export type staticEgressResolver = z.infer<typeof staticEgressResolverSchema>;
 
@@ -236,6 +239,7 @@ export const AuditClientIPViewSchema = z.object({
   hitCount: z.number().int(),
   lastSeen: z.number().int(),
   nodeId: z.number().int(),
+  ownSource: z.string().optional(),
   srcIp: z.string(),
   subnet: z.string(),
 });
@@ -262,6 +266,7 @@ export const AuditClientSummarySchema = z.object({
 export type AuditClientSummary = z.infer<typeof AuditClientSummarySchema>;
 
 export const AuditConfigSchema = z.object({
+  adminTestClients: z.array(z.string()),
   enabled: z.boolean(),
   ignoreNoiseDomains: z.array(z.string()),
   maxConcurrentSubnets: z.number().int(),
@@ -276,8 +281,39 @@ export const AuditConfigSchema = z.object({
 });
 export type AuditConfig = z.infer<typeof AuditConfigSchema>;
 
+export const AuditConfigFieldsSchema = z.object({
+  enabled: z.boolean(),
+  ignoreNoiseDomains: z.array(z.string()),
+  maxConcurrentSubnets: z.number().int(),
+  maxDailySubnets: z.number().int(),
+  minConcurrentWindows: z.number().int(),
+  minSharingHits: z.number().int(),
+  retentionDays: z.number().int(),
+  sensitiveDomains: z.array(z.string()),
+  sensitiveKeywords: z.array(z.string()),
+  trustedClients: z.array(z.string()),
+  trustedTargets: z.array(z.string()),
+});
+export type AuditConfigFields = z.infer<typeof AuditConfigFieldsSchema>;
+
+export const AuditConfigUpdateSchema = z.object({
+  adminTestClients: z.array(z.string()).optional(),
+  enabled: z.boolean(),
+  ignoreNoiseDomains: z.array(z.string()),
+  maxConcurrentSubnets: z.number().int(),
+  maxDailySubnets: z.number().int(),
+  minConcurrentWindows: z.number().int(),
+  minSharingHits: z.number().int(),
+  retentionDays: z.number().int(),
+  sensitiveDomains: z.array(z.string()),
+  sensitiveKeywords: z.array(z.string()),
+  trustedClients: z.array(z.string()),
+  trustedTargets: z.array(z.string()),
+});
+export type AuditConfigUpdate = z.infer<typeof AuditConfigUpdateSchema>;
+
 export const AuditConfigUpdateRequestSchema = z.object({
-  config: z.lazy(() => AuditConfigSchema),
+  config: z.lazy(() => AuditConfigUpdateSchema),
   reevaluate: z.boolean(),
 });
 export type AuditConfigUpdateRequest = z.infer<typeof AuditConfigUpdateRequestSchema>;

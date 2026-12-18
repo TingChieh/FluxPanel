@@ -437,6 +437,12 @@ func TestAccessAuditIdentityReadsBoundSQLiteRowsVisited(t *testing.T) {
 	probe := openAuditProbeDB(t, path)
 	svc := &AccessAuditService{}
 	const maxVisits = 150
+	cfg := svc.GetConfig()
+	cfg.AdminTestClients = []string{"noise-0007"}
+	if err := svc.SaveConfig(cfg, false); err != nil {
+		t.Fatal(err)
+	}
+	cfg = svc.GetConfig()
 
 	for _, query := range []string{"zoë", "noise-0003", "用户-0000"} {
 		t.Run("GetAlerts "+query, func(t *testing.T) {
@@ -466,7 +472,7 @@ func TestAccessAuditIdentityReadsBoundSQLiteRowsVisited(t *testing.T) {
 			auditProbeVisits.Store(0)
 			var detail AuditClientDetailResponse
 			err := database.ReadSnapshot(probe, func(tx *gorm.DB) (err error) {
-				detail, err = svc.readClientDetail(tx, DefaultAuditConfig(), query, date, 1, false, AuditAllSources)
+				detail, err = svc.readClientDetail(tx, cfg, nil, query, date, 1, false, AuditAllSources)
 				return err
 			})
 			if err != nil {

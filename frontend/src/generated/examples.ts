@@ -257,6 +257,7 @@ export const EXAMPLES: Record<string, unknown> = {
         "hitCount": 300,
         "lastSeen": 1763540000,
         "nodeId": 0,
+        "ownSource": "fleet",
         "srcIp": "198.51.100.10",
         "subnet": "198.51.100.0/24"
       }
@@ -275,6 +276,7 @@ export const EXAMPLES: Record<string, unknown> = {
     "hitCount": 300,
     "lastSeen": 1763540000,
     "nodeId": 0,
+    "ownSource": "fleet",
     "srcIp": "198.51.100.10",
     "subnet": "198.51.100.0/24"
   },
@@ -301,6 +303,58 @@ export const EXAMPLES: Record<string, unknown> = {
     "warnRiskHits": 0
   },
   "AuditConfig": {
+    "adminTestClients": [
+      ""
+    ],
+    "enabled": true,
+    "ignoreNoiseDomains": [
+      ""
+    ],
+    "maxConcurrentSubnets": 3,
+    "maxDailySubnets": 8,
+    "minConcurrentWindows": 2,
+    "minSharingHits": 5,
+    "retentionDays": 30,
+    "sensitiveDomains": [
+      ""
+    ],
+    "sensitiveKeywords": [
+      ""
+    ],
+    "trustedClients": [
+      ""
+    ],
+    "trustedTargets": [
+      ""
+    ]
+  },
+  "AuditConfigFields": {
+    "enabled": true,
+    "ignoreNoiseDomains": [
+      ""
+    ],
+    "maxConcurrentSubnets": 3,
+    "maxDailySubnets": 8,
+    "minConcurrentWindows": 2,
+    "minSharingHits": 5,
+    "retentionDays": 30,
+    "sensitiveDomains": [
+      ""
+    ],
+    "sensitiveKeywords": [
+      ""
+    ],
+    "trustedClients": [
+      ""
+    ],
+    "trustedTargets": [
+      ""
+    ]
+  },
+  "AuditConfigUpdate": {
+    "adminTestClients": [
+      ""
+    ],
     "enabled": true,
     "ignoreNoiseDomains": [
       ""
@@ -325,6 +379,9 @@ export const EXAMPLES: Record<string, unknown> = {
   },
   "AuditConfigUpdateRequest": {
     "config": {
+      "adminTestClients": [
+        ""
+      ],
       "enabled": true,
       "ignoreNoiseDomains": [
         ""

@@ -128,7 +128,7 @@ func (a *AuditController) saveConfig(c *gin.Context) {
 		jsonMsg(c, I18nWeb(c, "somethingWentWrong"), err)
 		return
 	}
-	err := a.auditService.SaveConfig(req.Config, req.Reevaluate)
+	err := a.auditService.SaveConfig(req.Config.ToConfig(), req.Reevaluate)
 	jsonMsg(c, I18nWeb(c, "pages.audit.toasts.saveConfig"), err)
 }
 

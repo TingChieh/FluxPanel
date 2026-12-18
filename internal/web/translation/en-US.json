@@ -2005,7 +2005,8 @@
         "riskStatus": "Risk Status",
         "topDomains": "Top Domains (Denoised)",
         "hitsAndDomains": "Hits / Domains",
-        "sourceSubnets": "IPs / Networks / Peak",
+        "sourceSubnets": "IPs / Locations / Concurrent",
+        "sourceSubnetsHint": "Locations are estimated from public source networks (IPv4 /16, IPv6 /48); they are not devices. Several devices behind one Wi-Fi count once, and a phone switching networks counts more than once. Your own servers and addresses used by admin test clients that day are left out.",
         "lastSeen": "Last Seen",
         "actions": "Actions",
         "inspect": "Inspect",
@@ -2056,7 +2057,10 @@
         "hideNoise": "Hide system noise",
         "noiseFiltered": "{count} noise hits",
         "domainsSection": "Visited Root Domains",
-        "ipsSection": "Source IPs & Hourly Concurrency"
+        "ipsSection": "Source IPs & Hourly Concurrency",
+        "ownSourceFleet": "Own server",
+        "ownSourceAdminTest": "Admin test address",
+        "ownSourceHint": "Not one of this client's locations, so it is left out of its location and concurrency counts."
       },
       "alerts": {
         "onlyUnacked": "Unacknowledged only",
@@ -2084,8 +2088,10 @@
         "trustedTargetsHelp": "Domain suffix, IP or CIDR, optionally with :port. Matching traffic never counts as risky or sensitive.",
         "trustedTargetsPlaceholder": "myserver.example.com:22\n198.51.100.0/24\nnas.lan:445",
         "trustedClients": "Trusted clients (one per line)",
-        "trustedClientsHelp": "These clients are never checked for account sharing, e.g. someone who roams between networks.",
+        "trustedClientsHelp": "Skip sharing checks for these clients only. Their addresses still count for other clients.",
         "trustedClientsPlaceholder": "alice",
+        "adminTestClients": "Admin test clients (one per line)",
+        "adminTestClientsHelp": "Only add accounts used for testing. They are exempt from sharing checks. Their daily IPv4 addresses and IPv6 /64 networks are excluded for other clients across all nodes. Re-evaluate history to update past alerts.",
         "save": "Save Rules",
         "saveAndReevaluate": "Save & Re-evaluate History"
       },
@@ -2141,7 +2147,7 @@
         "concurrentSubnets": "{count} concurrent networks",
         "dailySubnets": "{count} networks in the day",
         "clientsHeader": "👤 Clients",
-        "clientLine": "{email} — {hits} requests · {subnets} subnets · {domains}",
+        "clientLine": "{email} — {hits} requests · {subnets} locations · {domains}",
         "more": "…and {count} more"
       },
       "toasts": {

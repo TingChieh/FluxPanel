@@ -4,6 +4,7 @@ export type OnlineAPISupport = number;
 export type ProcessState = string;
 export type Protocol = string;
 export type addrFamily = number;
+export type auditFleetIPs = Record<string, unknown>;
 export type staticEgressResolver = string;
 export type trafficLocalApplyAction = number;
 export type transportBits = number;
@@ -213,6 +214,7 @@ export interface AuditClientIPView {
   hitCount: number;
   lastSeen: number;
   nodeId: number;
+  ownSource?: string;
   srcIp: string;
   subnet: string;
 }
@@ -237,6 +239,36 @@ export interface AuditClientSummary {
 }
 
 export interface AuditConfig {
+  adminTestClients: string[];
+  enabled: boolean;
+  ignoreNoiseDomains: string[];
+  maxConcurrentSubnets: number;
+  maxDailySubnets: number;
+  minConcurrentWindows: number;
+  minSharingHits: number;
+  retentionDays: number;
+  sensitiveDomains: string[];
+  sensitiveKeywords: string[];
+  trustedClients: string[];
+  trustedTargets: string[];
+}
+
+export interface AuditConfigFields {
+  enabled: boolean;
+  ignoreNoiseDomains: string[];
+  maxConcurrentSubnets: number;
+  maxDailySubnets: number;
+  minConcurrentWindows: number;
+  minSharingHits: number;
+  retentionDays: number;
+  sensitiveDomains: string[];
+  sensitiveKeywords: string[];
+  trustedClients: string[];
+  trustedTargets: string[];
+}
+
+export interface AuditConfigUpdate {
+  adminTestClients?: string[];
   enabled: boolean;
   ignoreNoiseDomains: string[];
   maxConcurrentSubnets: number;
@@ -251,7 +283,7 @@ export interface AuditConfig {
 }
 
 export interface AuditConfigUpdateRequest {
-  config: AuditConfig;
+  config: AuditConfigUpdate;
   reevaluate: boolean;
 }
 

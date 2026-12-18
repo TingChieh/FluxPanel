@@ -341,10 +341,18 @@ func (m *auditIdentityMap) trustEntryAccount(folded string) (id int, ambiguous b
 }
 
 func (m *auditIdentityMap) isTrustedKey(cfg AuditConfig, key auditIdentityKey) bool {
+	return m.matchesAuditClient(cfg.TrustedClients, cfg.trustedClientRawMatches, key)
+}
+
+func (m *auditIdentityMap) isAdminTestKey(cfg AuditConfig, key auditIdentityKey) bool {
+	return m.matchesAuditClient(cfg.AdminTestClients, cfg.adminTestRawMatches, key)
+}
+
+func (m *auditIdentityMap) matchesAuditClient(entries []string, rawMatches map[string]bool, key auditIdentityKey) bool {
 	if !key.isAccount() && key.rawLower == "" {
 		return false
 	}
-	for _, entry := range cfg.TrustedClients {
+	for _, entry := range entries {
 		if id, stable := parseAuditAccountID(entry); stable {
 			if key.accountID == id {
 				if m == nil {
@@ -355,7 +363,7 @@ func (m *auditIdentityMap) isTrustedKey(cfg AuditConfig, key auditIdentityKey) b
 			}
 		} else if !key.isAccount() {
 			folded := auditIdentityFold(entry)
-			if folded == key.rawLower && cfg.trustedClientRawMatches[folded] {
+			if folded == key.rawLower && rawMatches[folded] {
 				return true
 			}
 		}

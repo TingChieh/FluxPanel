@@ -1,4 +1,4 @@
-import { fireEvent, screen, waitFor } from '@testing-library/react';
+import { fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 
@@ -80,7 +80,8 @@ function stubAuditBackend(
         sensitiveKeywords: [],
         ignoreNoiseDomains: [],
         trustedTargets: trusted,
-        trustedClients: [],
+        trustedClients: ['roamer'],
+        adminTestClients: ['tester'],
       });
     }
     if (url.startsWith('/panel/api/audit/alerts')) {
@@ -167,6 +168,9 @@ describe('AuditPage', () => {
         target: { value: 'restricted.example\n  news.blocked.test  \n' },
       },
     );
+    const testers = await screen.findByLabelText('Admin test clients (one per line)');
+    expect((testers as HTMLTextAreaElement).value).toBe('tester');
+    fireEvent.change(testers, { target: { value: 'tester\n other ' } });
     fireEvent.click(screen.getByRole('button', { name: /Save & Re-evaluate History/ }));
 
     await waitFor(() => expect(sent).toHaveLength(1));
@@ -184,7 +188,8 @@ describe('AuditPage', () => {
         sensitiveKeywords: [],
         ignoreNoiseDomains: [],
         trustedTargets: [],
-        trustedClients: [],
+        trustedClients: ['roamer'],
+        adminTestClients: ['tester', 'other'],
       },
       reevaluate: true,
     });
@@ -612,5 +617,75 @@ describe('AuditPage', () => {
     expect(
       new URL(detailUrls[detailUrls.length - 1], 'http://panel').searchParams.get('identity'),
     ).toBe('legacy-user');
+  });
+
+  it('labels source IPs the counts leave out and why', async () => {
+    const ipRow = (srcIp: string, ownSource?: string) => ({
+      srcIp,
+      subnet: `${srcIp.split('.').slice(0, 3).join('.')}.0/24`,
+      hitCount: 6,
+      firstSeen: 1763540000,
+      lastSeen: 1763540000,
+      activeHours: 1 << 15,
+      activeCount: 1,
+      nodeId: 0,
+      ...(ownSource ? { ownSource } : {}),
+    });
+    stubAuditBackend(
+      [],
+      [],
+      [
+        {
+          email: 'alice',
+          identity: 'raw/alice',
+          totalHits: 18,
+          uniqueRootDomains: 1,
+          uniqueIps: 1,
+          uniqueSubnets: 1,
+          maxConcurrentSubnets: 1,
+          sharingAlert: false,
+          concurrentSharingAlert: false,
+          dailySharingAlert: false,
+          highRiskHits: 0,
+          warnRiskHits: 0,
+          unackedAlerts: 0,
+          topDomains: ['github.com'],
+          lastSeen: 1763540000,
+          nodeIds: [0],
+        },
+      ],
+      {
+        clientDetails: {
+          'raw/alice': {
+            email: 'alice',
+            identity: 'raw/alice',
+            date: '2026-11-19',
+            days: 1,
+            hideNoise: true,
+            totalHits: 18,
+            noiseHits: 0,
+            uniqueSubnets: 1,
+            maxConcurrentSubnets: 1,
+            categories: [],
+            domains: [],
+            sourceIps: [
+              ipRow('198.51.100.1'),
+              ipRow('203.0.113.50', 'fleet'),
+              ipRow('203.0.113.9', 'adminTest'),
+            ],
+            alerts: [],
+          },
+        },
+      },
+    );
+
+    renderAuditPage();
+    fireEvent.click(await screen.findByRole('button', { name: /Inspect/ }));
+    const rowOf = async (ip: string) => (await screen.findByText(ip)).closest('tr') as HTMLElement;
+    expect(within(await rowOf('203.0.113.50')).queryByText('Own server')).not.toBeNull();
+    expect(within(await rowOf('203.0.113.9')).queryByText('Admin test address')).not.toBeNull();
+    const counted = await rowOf('198.51.100.1');
+    expect(within(counted).queryByText('Own server')).toBeNull();
+    expect(within(counted).queryByText('Admin test address')).toBeNull();
   });
 });
