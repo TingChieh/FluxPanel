@@ -543,6 +543,7 @@ func (s *ServerService) resolvePublicIPsInBackground() <-chan struct{} {
 				s.nextIPv6Lookup = now.Add(s.ipv6RetryInterval)
 			}
 		}
+		panelPublicIPs.Store(&[2]string{s.cachedIPv4, s.cachedIPv6})
 		s.publicIPLookupDone = nil
 		close(done)
 	}()

@@ -257,6 +257,7 @@ export const EXAMPLES: Record<string, unknown> = {
         "hitCount": 300,
         "lastSeen": 1763540000,
         "nodeId": 0,
+        "ownSource": "fleet",
         "srcIp": "198.51.100.10",
         "subnet": "198.51.100.0/24"
       }
@@ -275,6 +276,7 @@ export const EXAMPLES: Record<string, unknown> = {
     "hitCount": 300,
     "lastSeen": 1763540000,
     "nodeId": 0,
+    "ownSource": "fleet",
     "srcIp": "198.51.100.10",
     "subnet": "198.51.100.0/24"
   },

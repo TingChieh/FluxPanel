@@ -2005,7 +2005,8 @@
         "riskStatus": "风险状态",
         "topDomains": "去噪 Top 主域名",
         "hitsAndDomains": "请求数 / 域名数",
-        "sourceSubnets": "IP / 网段 / 并发峰值",
+        "sourceSubnets": "IP / 地点 / 同时在用",
+        "sourceSubnetsHint": "地点按来源公网网段（IPv4 /16、IPv6 /48）估算，不是设备数：同一个 Wi-Fi 后面的多台设备只算一个，手机切换网络会多算。自家服务器和信任用户当天用过的地址不计入。",
         "lastSeen": "最后活跃",
         "actions": "操作",
         "inspect": "详情",
@@ -2056,7 +2057,10 @@
         "hideNoise": "折叠系统噪声",
         "noiseFiltered": "已折叠 {count} 次噪声请求",
         "domainsSection": "访问主域名明细",
-        "ipsSection": "来源 IP 与同小时并发分布"
+        "ipsSection": "来源 IP 与同小时并发分布",
+        "ownSourceFleet": "自家服务器",
+        "ownSourceTrustedClient": "信任用户的地址",
+        "ownSourceHint": "不是这个用户的使用地点，不计入地点和并发统计。"
       },
       "alerts": {
         "onlyUnacked": "仅看未确认",
@@ -2141,7 +2145,7 @@
         "concurrentSubnets": "并发 {count} 个独立网段",
         "dailySubnets": "全天 {count} 个独立网段",
         "clientsHeader": "👤 用户",
-        "clientLine": "{email} — {hits} 次请求 · {subnets} 个网段 · {domains}",
+        "clientLine": "{email} — {hits} 次请求 · {subnets} 个地点 · {domains}",
         "more": "…另有 {count} 项"
       },
       "toasts": {

@@ -870,6 +870,10 @@ export const SCHEMAS: Record<string, unknown> = {
         "example": 0,
         "type": "integer"
       },
+      "ownSource": {
+        "example": "fleet",
+        "type": "string"
+      },
       "srcIp": {
         "example": "198.51.100.10",
         "type": "string"

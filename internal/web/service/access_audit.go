@@ -174,6 +174,7 @@ type AuditClientIPView struct {
 	ActiveCount int      `json:"activeCount" example:"2"`
 	NodeId      int      `json:"nodeId" example:"0"`
 	Emails      []string `json:"emails,omitempty" example:"[\"alice__exit-a\",\"alice__exit-b\"]"`
+	OwnSource   string   `json:"ownSource,omitempty" example:"fleet"`
 }
 
 // AuditClientDetailResponse provides a single client's domains, categories, IPs, and alerts.
@@ -819,6 +820,10 @@ func (s *AccessAuditService) IngestFromPath(logPath string) (AuditIngestResult, 
 	if newOffset == startOffset {
 		return AuditIngestResult{}, nil
 	}
+	fleet, err := loadAuditFleetIPs(db)
+	if err != nil {
+		return AuditIngestResult{}, err
+	}
 	if err := db.Transaction(func(tx *gorm.DB) error {
 		if err := upsertDailyRows(tx, dailyMap); err != nil {
 			return err
@@ -838,7 +843,7 @@ func (s *AccessAuditService) IngestFromPath(logPath string) (AuditIngestResult, 
 				srcHints[k] = v.lastSrcIP
 			}
 		}
-		if _, err := refreshAuditAlerts(tx, pairs, cfg, srcHints); err != nil {
+		if _, err := refreshAuditAlerts(tx, pairs, cfg, srcHints, fleet); err != nil {
 			return err
 		}
 		return saveAuditCursor(tx, auditCursor{
@@ -1065,6 +1070,10 @@ func (s *AccessAuditService) ReevaluateRules() error {
 		return errors.New("database is not initialized")
 	}
 	cfg := s.GetConfig()
+	fleet, err := loadAuditFleetIPs(db)
+	if err != nil {
+		return err
+	}
 
 	var rows []model.AccessAuditDaily
 	if err := db.Find(&rows).Error; err != nil {
@@ -1089,7 +1098,7 @@ func (s *AccessAuditService) ReevaluateRules() error {
 		if err != nil {
 			return err
 		}
-		produced, err := refreshAuditAlerts(tx, pairs, cfg, nil)
+		produced, err := refreshAuditAlerts(tx, pairs, cfg, nil, fleet)
 		if err != nil {
 			return err
 		}
@@ -1149,6 +1158,13 @@ func (s *AccessAuditService) GetSummary(dateStr string, days int, nodeID int) (A
 	if err := db.Where("date >= ? AND date <= ?", startDate, endDate).Find(&alertRows).Error; err != nil {
 		return resp, err
 	}
+
+	cfg := s.GetConfig()
+	fleet, err := loadAuditFleetIPs(db)
+	if err != nil {
+		return resp, err
+	}
+	own := newAuditOwnSources(fleet, ipRows, cfg, idMap)
 
 	sources, err := summarizeAuditSources(db, dailyRows, idMap)
 	if err != nil {
@@ -1250,7 +1266,6 @@ func (s *AccessAuditService) GetSummary(dateStr string, days int, nodeID int) (A
 	}
 	resp.SharingClients = len(sharingSet)
 
-	cfg := s.GetConfig()
 	loc := auditLocation()
 	for k, acc := range byClient {
 		acc.summary.UniqueRootDomains = len(acc.rootHits)
@@ -1263,7 +1278,7 @@ func (s *AccessAuditService) GetSummary(dateStr string, days int, nodeID int) (A
 		_, acc.summary.ConcurrentSharingAlert = concurrentSharingSet[k]
 		_, acc.summary.DailySharingAlert = dailySharingSet[k]
 
-		ipList := ipsByClient[k]
+		ipList := own.clientRows(ipsByClient[k], idMap.isTrustedKey(cfg, k))
 		ipSet := make(map[string]struct{}, len(ipList))
 		byDate := make(map[string][]model.AccessAuditClientIP)
 		for _, ip := range ipList {
@@ -1332,18 +1347,22 @@ func topKeysByCount(m map[string]int64, limit int) []string {
 func (s *AccessAuditService) GetClientDetail(email, dateStr string, days int, hideNoise bool, nodeID int) (AuditClientDetailResponse, error) {
 	db := database.GetDB()
 	if db == nil || email == "" {
-		return s.readClientDetail(nil, DefaultAuditConfig(), email, dateStr, days, hideNoise, nodeID)
+		return s.readClientDetail(nil, DefaultAuditConfig(), nil, email, dateStr, days, hideNoise, nodeID)
 	}
 	cfg := s.GetConfig()
+	fleet, err := loadAuditFleetIPs(db)
+	if err != nil {
+		return AuditClientDetailResponse{}, err
+	}
 	var resp AuditClientDetailResponse
-	err := database.ReadSnapshot(db, func(tx *gorm.DB) (err error) {
-		resp, err = s.readClientDetail(tx, cfg, email, dateStr, days, hideNoise, nodeID)
+	err = database.ReadSnapshot(db, func(tx *gorm.DB) (err error) {
+		resp, err = s.readClientDetail(tx, cfg, fleet, email, dateStr, days, hideNoise, nodeID)
 		return err
 	})
 	return resp, err
 }
 
-func (s *AccessAuditService) readClientDetail(db *gorm.DB, cfg AuditConfig, email, dateStr string, days int, hideNoise bool, nodeID int) (AuditClientDetailResponse, error) {
+func (s *AccessAuditService) readClientDetail(db *gorm.DB, cfg AuditConfig, fleet auditFleetIPs, email, dateStr string, days int, hideNoise bool, nodeID int) (AuditClientDetailResponse, error) {
 	endDate, startDate, clampedDays := resolveDateRange(dateStr, days)
 	resp := AuditClientDetailResponse{
 		Email:      email,
@@ -1546,16 +1565,30 @@ func (s *AccessAuditService) readClientDetail(db *gorm.DB, cfg AuditConfig, emai
 		k, _ := idMap.resolveRawKey(r.Email)
 		return k == targetKey
 	})
+	own, err := loadAuditOwnSourcesForRange(db, fleet, startDate, endDate, cfg, idMap)
+	if err != nil {
+		return resp, err
+	}
+	clientTrusted := idMap.isTrustedKey(cfg, targetKey)
 	type ipSourceKey struct {
 		srcIP  string
 		nodeID int
 	}
 	mergedIPs := make(map[ipSourceKey]*AuditClientIPView)
 	ipEmails := make(map[ipSourceKey]map[string]struct{})
+	ownReasons := make(map[ipSourceKey]string)
 	byDate := make(map[string][]model.AccessAuditClientIP)
 	for _, r := range ipRows {
-		byDate[r.Date] = append(byDate[r.Date], r)
 		k := ipSourceKey{srcIP: r.SrcIP, nodeID: r.NodeId}
+		reason := own.reason(r.Date, r.SrcIP, clientTrusted)
+		if prev, seen := ownReasons[k]; !seen || prev == reason {
+			ownReasons[k] = reason
+		} else {
+			ownReasons[k] = ""
+		}
+		if reason == "" {
+			byDate[r.Date] = append(byDate[r.Date], r)
+		}
 		if r.Email != "" {
 			if ipEmails[k] == nil {
 				ipEmails[k] = make(map[string]struct{})
@@ -1586,13 +1619,14 @@ func (s *AccessAuditService) readClientDetail(db *gorm.DB, cfg AuditConfig, emai
 	for k, v := range mergedIPs {
 		v.ActiveCount = bits.OnesCount32(v.ActiveHours)
 		v.Emails = sortedStringKeys(ipEmails[k])
+		v.OwnSource = ownReasons[k]
 		resp.SourceIPs = append(resp.SourceIPs, *v)
 	}
 	sort.Slice(resp.SourceIPs, func(i, j int) bool {
 		return resp.SourceIPs[i].HitCount > resp.SourceIPs[j].HitCount
 	})
 	loc := auditLocation()
-	resp.UniqueSubnets = effectivePublicNetworkCount(ipRows)
+	resp.UniqueSubnets = effectivePublicNetworkCount(own.clientRows(ipRows, clientTrusted))
 	for _, dayRows := range byDate {
 		if m := evaluateSharingDay(dayRows, cfg, loc); m.peakConcurrent > resp.MaxConcurrentSubnets {
 			resp.MaxConcurrentSubnets = m.peakConcurrent

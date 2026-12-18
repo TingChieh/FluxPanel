@@ -466,7 +466,7 @@ func TestAccessAuditIdentityReadsBoundSQLiteRowsVisited(t *testing.T) {
 			auditProbeVisits.Store(0)
 			var detail AuditClientDetailResponse
 			err := database.ReadSnapshot(probe, func(tx *gorm.DB) (err error) {
-				detail, err = svc.readClientDetail(tx, DefaultAuditConfig(), query, date, 1, false, AuditAllSources)
+				detail, err = svc.readClientDetail(tx, DefaultAuditConfig(), nil, query, date, 1, false, AuditAllSources)
 				return err
 			})
 			if err != nil {

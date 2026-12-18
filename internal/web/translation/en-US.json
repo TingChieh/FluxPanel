@@ -2005,7 +2005,8 @@
         "riskStatus": "Risk Status",
         "topDomains": "Top Domains (Denoised)",
         "hitsAndDomains": "Hits / Domains",
-        "sourceSubnets": "IPs / Networks / Peak",
+        "sourceSubnets": "IPs / Locations / Concurrent",
+        "sourceSubnetsHint": "Locations are estimated from public source networks (IPv4 /16, IPv6 /48); they are not devices. Several devices behind one Wi-Fi count once, and a phone switching networks counts more than once. Your own servers and addresses a trusted client used that day are left out.",
         "lastSeen": "Last Seen",
         "actions": "Actions",
         "inspect": "Inspect",
@@ -2056,7 +2057,10 @@
         "hideNoise": "Hide system noise",
         "noiseFiltered": "{count} noise hits",
         "domainsSection": "Visited Root Domains",
-        "ipsSection": "Source IPs & Hourly Concurrency"
+        "ipsSection": "Source IPs & Hourly Concurrency",
+        "ownSourceFleet": "Own server",
+        "ownSourceTrustedClient": "Trusted client's address",
+        "ownSourceHint": "Not one of this client's locations, so it is left out of its location and concurrency counts."
       },
       "alerts": {
         "onlyUnacked": "Unacknowledged only",
@@ -2141,7 +2145,7 @@
         "concurrentSubnets": "{count} concurrent networks",
         "dailySubnets": "{count} networks in the day",
         "clientsHeader": "👤 Clients",
-        "clientLine": "{email} — {hits} requests · {subnets} subnets · {domains}",
+        "clientLine": "{email} — {hits} requests · {subnets} locations · {domains}",
         "more": "…and {count} more"
       },
       "toasts": {

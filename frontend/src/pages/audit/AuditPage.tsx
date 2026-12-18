@@ -22,6 +22,7 @@ import {
   Table,
   Tabs,
   Tag,
+  Tooltip,
   Typography,
   message,
 } from 'antd';
@@ -29,6 +30,7 @@ import type { ColumnsType } from 'antd/es/table';
 import {
   CheckOutlined,
   EyeOutlined,
+  InfoCircleOutlined,
   ReloadOutlined,
   SafetyOutlined,
   SaveOutlined,
@@ -511,7 +513,14 @@ export default function AuditPage() {
       render: (_, row) => `${row.totalHits} / ${row.uniqueRootDomains}`,
     },
     {
-      title: t('pages.audit.columns.sourceSubnets'),
+      title: (
+        <Tooltip title={t('pages.audit.columns.sourceSubnetsHint')}>
+          <span>
+            {t('pages.audit.columns.sourceSubnets')}{' '}
+            <InfoCircleOutlined aria-label={t('pages.audit.columns.sourceSubnetsHint')} />
+          </span>
+        </Tooltip>
+      ),
       key: 'subnets',
       render: (_, row) => {
         const hasConcurrent =
@@ -725,12 +734,29 @@ export default function AuditPage() {
     },
   ];
 
+  const ownSourceLabels: Record<string, string> = {
+    fleet: t('pages.audit.detail.ownSourceFleet'),
+    trustedClient: t('pages.audit.detail.ownSourceTrustedClient'),
+  };
+
   const ipColumns: ColumnsType<AuditClientIPView> = [
     {
       title: t('pages.audit.columns.srcIp'),
       dataIndex: 'srcIp',
       key: 'srcIp',
-      width: 150,
+      width: 190,
+      render: (ip: string, row) => {
+        const label = row.ownSource ? ownSourceLabels[row.ownSource] : undefined;
+        if (!label) return ip;
+        return (
+          <Space size={4} wrap>
+            <span>{ip}</span>
+            <Tooltip title={t('pages.audit.detail.ownSourceHint')}>
+              <Tag style={{ marginInlineEnd: 0 }}>{label}</Tag>
+            </Tooltip>
+          </Space>
+        );
+      },
     },
     {
       title: t('pages.audit.columns.source'),

@@ -15,6 +15,9 @@ export type Protocol = z.infer<typeof ProtocolSchema>;
 export const addrFamilySchema = z.number().int();
 export type addrFamily = z.infer<typeof addrFamilySchema>;
 
+export const auditFleetIPsSchema = z.record(z.string(), z.unknown());
+export type auditFleetIPs = z.infer<typeof auditFleetIPsSchema>;
+
 export const staticEgressResolverSchema = z.string();
 export type staticEgressResolver = z.infer<typeof staticEgressResolverSchema>;
 
@@ -236,6 +239,7 @@ export const AuditClientIPViewSchema = z.object({
   hitCount: z.number().int(),
   lastSeen: z.number().int(),
   nodeId: z.number().int(),
+  ownSource: z.string().optional(),
   srcIp: z.string(),
   subnet: z.string(),
 });
