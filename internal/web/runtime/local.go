@@ -23,6 +23,13 @@ type LocalDeps struct {
 	// core, so the config snapshot a reconcile diffs against stays true.
 	InboundApplied func(*xray.InboundConfig)
 	InboundRemoved func(tag string)
+	// RunningInbounds is what the running core serves now, nil while it is down.
+	RunningInbounds func() []xray.InboundConfig
+}
+
+// CoreInbounds is a runtime whose core this panel runs, so it can show what that core serves.
+type CoreInbounds interface {
+	RunningInbounds() []xray.InboundConfig
 }
 
 type Local struct {
@@ -35,6 +42,13 @@ func NewLocal(deps LocalDeps) *Local {
 }
 
 func (l *Local) Name() string { return "local" }
+
+func (l *Local) RunningInbounds() []xray.InboundConfig {
+	if l.deps.RunningInbounds == nil {
+		return nil
+	}
+	return l.deps.RunningInbounds()
+}
 
 func (l *Local) withAPI(fn func(api *xray.XrayAPI) error) error {
 	l.mu.Lock()

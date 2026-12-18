@@ -1277,6 +1277,9 @@ func (s *InboundService) AddInbound(inbound *model.Inbound) (*model.Inbound, boo
 		if err := tx.Omit("ClientStats").Save(inbound).Error; err != nil {
 			return err
 		}
+		if err := s.recordLocalReaches(tx, inbound, false); err != nil {
+			return err
+		}
 		// Emails seeded here (import's ClientStats, e.g. the controller's forced
 		// Enable=true on every imported stat row) are authoritative for this call
 		// and must not be clobbered by the AddClientStat loop below, which derives
@@ -1418,6 +1421,11 @@ func (s *InboundService) delInbound(id int) (bool, func(), error) {
 	}
 
 	if err := runSerializedTx(func(tx *gorm.DB) error {
+		dependents, err := hasRelayDependents(tx, id)
+		if err != nil {
+			return err
+		}
+		needRestart = needRestart || dependents
 		if err := s.deleteInboundRow(tx, id); err != nil {
 			return err
 		}
@@ -1457,6 +1465,9 @@ func (s *InboundService) deleteInboundRow(tx *gorm.DB, id int) error {
 		return err
 	}
 	if err := tx.Delete(model.Inbound{}, id).Error; err != nil {
+		return err
+	}
+	if err := tx.Where("inbound_id = ?", id).Delete(&model.InboundReachGrant{}).Error; err != nil {
 		return err
 	}
 	if _, err := database.DeleteHosts(tx, "inbound_id = ?", id); err != nil {
@@ -1648,7 +1659,10 @@ func (s *InboundService) SetInboundEnable(id int, enable bool) (bool, error) {
 	}
 	inbound.Enable = enable
 
-	needRestart := false
+	needRestart, err := hasRelayDependents(db, inbound.Id)
+	if err != nil {
+		return false, err
+	}
 	rt, push, _, perr := s.nodePushPlan(inbound)
 	if perr != nil {
 		return false, perr
@@ -1963,6 +1977,9 @@ func (s *InboundService) UpdateInbound(inbound *model.Inbound) (*model.Inbound, 
 		}
 		oldInbound.Tag = resolvedTag
 		inbound.Tag = oldInbound.Tag
+		if err := s.recordLocalReaches(tx, oldInbound, true); err != nil {
+			return err
+		}
 
 		if oldInbound.NodeID == nil {
 			rt, push, _, perr := s.nodePushPlan(oldInbound)
@@ -2026,6 +2043,13 @@ func (s *InboundService) UpdateInbound(inbound *model.Inbound) (*model.Inbound, 
 			if linked {
 				needRestart = true
 			}
+		}
+		if relayHolderChanged(&running, oldInbound) {
+			dependents, err := hasRelayDependents(tx, oldInbound.Id)
+			if err != nil {
+				return err
+			}
+			needRestart = needRestart || dependents
 		}
 		newClients, gcErr := s.GetClients(oldInbound)
 		if gcErr != nil {
@@ -2148,6 +2172,9 @@ func (s *InboundService) buildRunningInbound(tx *gorm.DB, stored *model.Inbound)
 func (s *InboundService) stripDisabledClients(tx *gorm.DB, inbound *model.Inbound, byStatsRow bool) (*model.Inbound, error) {
 	built, err := s.buildInboundForNodePush(tx, inbound)
 	if err != nil {
+		return nil, err
+	}
+	if built.Settings, err = s.withoutStaleRunningRelays(tx, built); err != nil {
 		return nil, err
 	}
 

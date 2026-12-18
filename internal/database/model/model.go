@@ -1041,6 +1041,15 @@ const (
 	ExternalLinkKindSubscription = "subscription"
 )
 
+// InboundReachGrant is a node's own evidence for a listen or fallback that reaches the host.
+// ChildID 0 is a local writer's approval; above 0, the inbound that proved a pushed fallback.
+type InboundReachGrant struct {
+	InboundID int    `gorm:"primaryKey;autoIncrement:false"`
+	Field     string `gorm:"primaryKey"`
+	Value     string `gorm:"primaryKey"`
+	ChildID   int    `gorm:"index;not null;default:0"`
+}
+
 type InboundFallback struct {
 	Id        int    `json:"id" gorm:"primaryKey;autoIncrement"`
 	MasterId  int    `json:"masterId" gorm:"index;not null;column:master_id"`

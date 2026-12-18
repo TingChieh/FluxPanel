@@ -220,8 +220,7 @@ func TestAddInboundRefusesACertificatePathThatIsNoRegularFile(t *testing.T) {
 // which runs as root: a push must not reach this host's files, sockets or own services.
 func TestAddInboundRefusesPushedFieldsThatReachThisHost(t *testing.T) {
 	setupConflictDB(t)
-	mgr := useTestRuntimeManager(t)
-	mgr.SetLocalRuntimeOverride(&fakeNodeRuntime{})
+	useCoreRuntime(t)
 	push := &InboundService{FromNodeSync: true}
 	if _, _, err := push.AddInbound(&model.Inbound{Tag: "web", Enable: true, Port: 44400, Protocol: model.VLESS, Settings: `{"clients":[]}`}); err != nil {
 		t.Fatalf("seed a local inbound: %v", err)
@@ -237,6 +236,7 @@ func TestAddInboundRefusesPushedFieldsThatReachThisHost(t *testing.T) {
 		"masterKeyLog":               vless(`{"clients":[]}`, `{"network":"tcp","security":"tls","tlsSettings":{"masterKeyLog":"/root/.ssh/authorized_keys"}}`),
 		"tun inbound":                {Enable: true, Port: 44401, Protocol: model.Protocol("tun"), Settings: `{}`},
 		"fallback to the core API":   vless(`{"clients":[],"fallbacks":[{"dest":62789}]}`, `{"network":"tcp"}`),
+		"fallback by port alone":     vless(`{"clients":[],"fallbacks":[{"dest":44400}]}`, `{"network":"tcp"}`),
 		"REALITY target on loopback": vless(`{"clients":[]}`, `{"network":"tcp","security":"reality","realitySettings":{"target":"127.0.0.1:2053"}}`),
 		"local xdrive storage":       vless(`{"clients":[]}`, `{"network":"xdrive","xdriveSettings":{"service":"local","remoteFolder":"/etc/x-ui"}}`),
 	} {
@@ -245,7 +245,7 @@ func TestAddInboundRefusesPushedFieldsThatReachThisHost(t *testing.T) {
 		}
 	}
 	for name, ib := range map[string]*model.Inbound{
-		"fallback to another inbound here": vless(`{"clients":[],"fallbacks":[{"dest":44400}]}`, `{"network":"tcp"}`),
+		"fallback to another inbound here": vless(`{"clients":[],"fallbacks":[{"dest":"127.0.0.1:44400"}]}`, `{"network":"tcp"}`),
 		"public REALITY target":            {Enable: true, Port: 44402, Protocol: model.VLESS, Settings: `{"clients":[]}`, StreamSettings: `{"network":"tcp","security":"reality","realitySettings":{"target":"www.example.com:443"}}`},
 	} {
 		if _, _, err := push.AddInbound(ib); err != nil && strings.Contains(err.Error(), "pushed") {
