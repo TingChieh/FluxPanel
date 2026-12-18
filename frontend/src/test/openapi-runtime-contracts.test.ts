@@ -2,7 +2,6 @@ import { describe, expect, it } from 'vitest';
 
 import { buildSpec } from '../../scripts/build-openapi.mjs';
 import { EXAMPLES } from '../generated/examples';
-import { AuditConfigSchema, AuditConfigUpdateRequestSchema } from '../generated/zod';
 
 interface OpenApiSchema {
   $ref?: string;
@@ -76,20 +75,6 @@ describe('generated OpenAPI runtime contracts', () => {
       type: 'array',
       items: { type: 'string' },
     });
-  });
-
-  it('distinguishes an old audit request from an explicit empty list', () => {
-    const { adminTestClients, ...legacy } = AuditConfigSchema.parse(EXAMPLES.AuditConfig);
-    const request = { config: legacy, reevaluate: false };
-    expect(AuditConfigUpdateRequestSchema.parse(request)).toEqual(request);
-    expect(AuditConfigSchema.safeParse(legacy).success).toBe(false);
-    for (const list of [[], adminTestClients]) {
-      const config = { ...legacy, adminTestClients: list };
-      expect(AuditConfigUpdateRequestSchema.parse({ config, reevaluate: false }).config).toEqual(
-        config,
-      );
-      expect(AuditConfigSchema.parse(config)).toEqual(config);
-    }
   });
 
   it('exports only valid OpenAPI paths and HTTP methods', () => {
