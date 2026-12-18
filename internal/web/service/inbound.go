@@ -641,9 +641,8 @@ func canonicalizeLegacyXdnsMasks(streamSettings string) string {
 	return string(out)
 }
 
-// canonicalizeStreamNetworkKey rewrites a streamSettings JSON that names its
-// transport under "method" to the panel-canonical "network" key. When both
-// keys are present, "method" wins — matching xray-core's own precedence.
+// canonicalizeStreamNetworkKey stores the transport xray-core will run under the one key
+// "network": it folds the case of "network" and "method", and "method" wins.
 func canonicalizeStreamNetworkKey(streamSettings string) string {
 	if streamSettings == "" {
 		return streamSettings
@@ -652,12 +651,26 @@ func canonicalizeStreamNetworkKey(streamSettings string) string {
 	if err := json.Unmarshal([]byte(streamSettings), &stream); err != nil {
 		return streamSettings
 	}
-	method, ok := stream["method"].(string)
-	if !ok || method == "" {
+	keys := append(caseVariantKeys(stream, "method"), caseVariantKeys(stream, "network")...)
+	if len(keys) == 0 || slices.Equal(keys, []string{"network"}) {
 		return streamSettings
 	}
-	stream["network"] = method
-	delete(stream, "method")
+	var effective struct {
+		Network *string `json:"network"`
+		Method  *string `json:"method"`
+	}
+	if err := json.Unmarshal([]byte(streamSettings), &effective); err != nil {
+		return streamSettings
+	}
+	if effective.Method != nil && *effective.Method != "" {
+		effective.Network = effective.Method
+	}
+	for _, key := range keys {
+		delete(stream, key)
+	}
+	if effective.Network != nil {
+		stream["network"] = *effective.Network
+	}
 	out, err := json.MarshalIndent(stream, "", "  ")
 	if err != nil {
 		return streamSettings
@@ -1336,7 +1349,7 @@ func (s *InboundService) AddInbound(inbound *model.Inbound) (*model.Inbound, boo
 						needRestart = true
 					} else {
 						postCommitApply = func() {
-							if err1 := rt.AddInbound(context.Background(), payload); err1 == nil {
+							if _, err1 := s.addRelayAwareInbound(rt, payload, false); err1 == nil {
 								logger.Debug("New inbound added on", rt.Name(), ":", inbound.Tag)
 							} else {
 								logger.Debug("Unable to add inbound on", rt.Name(), ":", err1)
@@ -1376,7 +1389,7 @@ func (s *InboundService) DelInbound(id int) (bool, error) {
 func (s *InboundService) delInbound(id int) (bool, func(), error) {
 	db := database.GetDB()
 
-	needRestart := false
+	needRestart, relayDependents := false, false
 	var postCommitApply, nodePush func()
 	var ib model.Inbound
 	loadErr := db.Model(model.Inbound{}).Where("id = ?", id).First(&ib).Error
@@ -1402,7 +1415,9 @@ func (s *InboundService) delInbound(id int) (bool, func(), error) {
 					logger.Warning("DelInbound: runtime lookup failed, deleting central row anyway:", perr)
 				} else if push {
 					postCommitApply = func() {
-						if err1 := rt.DelInbound(context.Background(), &ib); err1 == nil {
+						restart, err1 := s.releaseRelayChild(rt, &ib, relayDependents)
+						needRestart = needRestart || restart
+						if err1 == nil {
 							logger.Debug("Inbound deleted on", rt.Name(), ":", ib.Tag)
 						} else {
 							logger.Warning("DelInbound on", rt.Name(), "failed after commit:", err1)
@@ -1421,11 +1436,10 @@ func (s *InboundService) delInbound(id int) (bool, func(), error) {
 	}
 
 	if err := runSerializedTx(func(tx *gorm.DB) error {
-		dependents, err := hasRelayDependents(tx, id)
-		if err != nil {
+		var err error
+		if relayDependents, err = hasRelayDependents(tx, id); err != nil {
 			return err
 		}
-		needRestart = needRestart || dependents
 		if err := s.deleteInboundRow(tx, id); err != nil {
 			return err
 		}
@@ -1634,18 +1648,21 @@ func (s *InboundService) SetInboundEnable(id int, enable bool) (bool, error) {
 	}
 
 	db := database.GetDB()
-	// Enabling puts this row's ports into the running config, and the guards ran
-	// only if it was saved: a restored or hand-edited row reaches it unchecked.
-	if enable && inbound.NodeID == nil {
-		conflict, err := checkPortConflictTx(db, inbound, inbound.Id)
-		if err != nil {
-			return false, err
+	relayDependents := false
+	// The flag and the masters a child proves are read in one writer turn, so a push
+	// proving a fallback against this child lands either before it or not at all.
+	if err := runSerializedTx(func(tx *gorm.DB) error {
+		// Enabling puts this row's ports into the running config, and the guards ran
+		// only if it was saved: a restored or hand-edited row reaches it unchecked.
+		if enable && inbound.NodeID == nil {
+			conflict, err := checkPortConflictTx(tx, inbound, inbound.Id)
+			if err != nil {
+				return err
+			}
+			if conflict != nil {
+				return common.NewError(conflict.String())
+			}
 		}
-		if conflict != nil {
-			return false, common.NewError(conflict.String())
-		}
-	}
-	if err := db.Transaction(func(tx *gorm.DB) error {
 		if err := tx.Model(model.Inbound{}).Where("id = ?", id).
 			Update("enable", enable).Error; err != nil {
 			return err
@@ -1653,16 +1670,14 @@ func (s *InboundService) SetInboundEnable(id int, enable bool) (bool, error) {
 		if inbound.NodeID != nil {
 			return (&NodeService{}).MarkNodeDirtyTx(tx, *inbound.NodeID)
 		}
-		return nil
+		var err error
+		relayDependents, err = hasRelayDependents(tx, inbound.Id)
+		return err
 	}); err != nil {
 		return false, err
 	}
 	inbound.Enable = enable
 
-	needRestart, err := hasRelayDependents(db, inbound.Id)
-	if err != nil {
-		return false, err
-	}
 	rt, push, _, perr := s.nodePushPlan(inbound)
 	if perr != nil {
 		return false, perr
@@ -1686,8 +1701,8 @@ func (s *InboundService) SetInboundEnable(id int, enable bool) (bool, error) {
 		return true, nil
 	}
 
-	if err := rt.DelInbound(context.Background(), inbound); err != nil &&
-		!strings.Contains(err.Error(), "not found") {
+	needRestart, err := s.releaseRelayChild(rt, inbound, relayDependents && !enable)
+	if err != nil && !strings.Contains(err.Error(), "not found") {
 		logger.Debug("SetInboundEnable: DelInbound on", rt.Name(), "failed:", err)
 		needRestart = true
 	}
@@ -1700,11 +1715,12 @@ func (s *InboundService) SetInboundEnable(id int, enable bool) (bool, error) {
 		logger.Debug("SetInboundEnable: build runtime config failed:", err)
 		return true, nil
 	}
-	if err := rt.AddInbound(context.Background(), runtimeInbound); err != nil {
+	restart, err := s.addRelayAwareInbound(rt, runtimeInbound, relayDependents)
+	if err != nil {
 		logger.Debug("SetInboundEnable: AddInbound on", rt.Name(), "failed:", err)
 		needRestart = true
 	}
-	return needRestart, nil
+	return needRestart || restart, nil
 }
 
 func (s *InboundService) validateUpdatedInboundClients(inbound, existing *model.Inbound) error {
@@ -1818,7 +1834,7 @@ func (s *InboundService) UpdateInbound(inbound *model.Inbound) (*model.Inbound, 
 	oldBits := inboundTransports(oldInbound.Protocol, oldInbound.StreamSettings, oldInbound.Settings)
 	oldTagWasAuto := isAutoGeneratedTag(tag, oldInbound.Port, oldInbound.NodeID, oldBits)
 
-	needRestart := false
+	needRestart, relayDependents := false, false
 	var postCommitApply func()
 
 	txErr := runSerializedTx(func(tx *gorm.DB) error {
@@ -2009,13 +2025,17 @@ func (s *InboundService) UpdateInbound(inbound *model.Inbound) (*model.Inbound, 
 						logger.Debug("Inbound clients updated in place on", rt.Name(), ":", oldInbound.Tag)
 						return
 					}
-					if err2 := rt.DelInbound(context.Background(), &oldSnapshot); err2 == nil {
+					restart, err2 := s.releaseRelayChild(rt, &oldSnapshot, relayDependents)
+					needRestart = needRestart || restart
+					if err2 == nil {
 						logger.Debug("Old inbound deleted on", rt.Name(), ":", tag)
 					}
 					if runtimeInbound == nil {
 						return
 					}
-					if err2 := rt.AddInbound(context.Background(), runtimeInbound); err2 == nil {
+					restart, err2 = s.addRelayAwareInbound(rt, runtimeInbound, relayDependents)
+					needRestart = needRestart || restart
+					if err2 == nil {
 						logger.Debug("Updated inbound added on", rt.Name(), ":", oldInbound.Tag)
 					} else {
 						logger.Debug("Unable to update inbound on", rt.Name(), ":", err2)
@@ -2045,11 +2065,10 @@ func (s *InboundService) UpdateInbound(inbound *model.Inbound) (*model.Inbound, 
 			}
 		}
 		if relayHolderChanged(&running, oldInbound) {
-			dependents, err := hasRelayDependents(tx, oldInbound.Id)
-			if err != nil {
+			var err error
+			if relayDependents, err = hasRelayDependents(tx, oldInbound.Id); err != nil {
 				return err
 			}
-			needRestart = needRestart || dependents
 		}
 		newClients, gcErr := s.GetClients(oldInbound)
 		if gcErr != nil {

@@ -32,55 +32,32 @@ func inboundTransports(protocol model.Protocol, streamSettings, settings string)
 
 	var bits transportBits
 
-	// peek at streamSettings.network to spot udp-based transports.
-	// parse errors are non-fatal: missing or weird streamSettings just
-	// keeps the default tcp bit below.
-	network := ""
-	if streamSettings != "" {
-		var ss map[string]any
-		if json.Unmarshal([]byte(streamSettings), &ss) == nil {
-			if n, _ := ss["network"].(string); n != "" {
-				network = n
-			}
-		}
-	}
+	// Missing or unreadable streamSettings keep the default tcp bit below.
+	network, _ := streamNetwork(streamSettings)
 	switch network {
-	case "kcp", "quic":
+	case "kcp", "mkcp", "quic":
 		bits |= transportUDP
 	default:
 		bits |= transportTCP
 	}
 
-	// a few protocols carry their L4 choice in settings instead of (or in
-	// addition to) streamSettings: SS / Tunnel via a CSV field that wins
-	// outright, Mixed via an additive udp boolean.
-	if settings != "" {
-		var st map[string]any
-		if json.Unmarshal([]byte(settings), &st) == nil {
-			switch protocol {
-			case model.Shadowsocks, model.Tunnel:
-				key := "network"
-				if protocol == model.Tunnel {
-					key = "allowedNetwork"
-				}
-				if n, ok := st[key].(string); ok && n != "" {
-					bits = 0
-					for part := range strings.SplitSeq(n, ",") {
-						switch strings.TrimSpace(part) {
-						case "tcp":
-							bits |= transportTCP
-						case "udp":
-							bits |= transportUDP
-						}
-					}
-				}
-			case model.Mixed:
-				// socks/http "mixed" inbound: settings.udp=true means it
-				// also relays udp on the same port (socks5 udp associate).
-				if udpOn, _ := st["udp"].(bool); udpOn {
-					bits |= transportUDP
-				}
-			}
+	// SS / Tunnel carry their L4 choice in a network list that wins outright;
+	// Mixed adds udp on the same port (socks5 udp associate) via settings.udp.
+	if list, err := settingsNetworks(protocol, settings); err == nil && list != nil && len(*list) > 0 {
+		bits = 0
+		if networkListHas(list, "tcp") {
+			bits |= transportTCP
+		}
+		if networkListHas(list, "udp") {
+			bits |= transportUDP
+		}
+	}
+	if protocol == model.Mixed && settings != "" {
+		var st struct {
+			UDP bool `json:"udp"`
+		}
+		if json.Unmarshal([]byte(settings), &st) == nil && st.UDP {
+			bits |= transportUDP
 		}
 	}
 

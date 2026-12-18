@@ -2,6 +2,7 @@ package service
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
 )
 
@@ -28,6 +29,16 @@ func TestCanonicalizeStreamNetworkKey(t *testing.T) {
 			wantNetwork: "grpc",
 		},
 		{
+			name:        "case-folded Method overrides network as the core reads it",
+			in:          `{"network": "tcp", "Method": "kcp"}`,
+			wantNetwork: "kcp",
+		},
+		{
+			name:        "last case variant of each key wins",
+			in:          `{"Network": "ws", "NETWORK": "grpc"}`,
+			wantNetwork: "grpc",
+		},
+		{
 			name:        "plain network untouched",
 			in:          `{"network": "tcp"}`,
 			wantNetwork: "tcp",
@@ -43,8 +54,10 @@ func TestCanonicalizeStreamNetworkKey(t *testing.T) {
 			if stream["network"] != tc.wantNetwork {
 				t.Fatalf("network = %v, want %q", stream["network"], tc.wantNetwork)
 			}
-			if _, hasMethod := stream["method"]; hasMethod {
-				t.Fatalf("method key must be removed, got %s", got)
+			for key := range stream {
+				if key != "network" && (strings.EqualFold(key, "method") || strings.EqualFold(key, "network")) {
+					t.Fatalf("%s key must be folded into network, got %s", key, got)
+				}
 			}
 		})
 	}

@@ -111,7 +111,7 @@ func validatePushedInbound(inbound, stored *model.Inbound) error {
 			return common.NewErrorf("a pushed inbound may not set %s to %q on this node", r.field, r.value)
 		}
 	}
-	return nil
+	return checkPushedRelayNames(inbound.Settings)
 }
 
 func hostReaches(inbound *model.Inbound) []pushReach {
@@ -146,7 +146,7 @@ func hostReaches(inbound *model.Inbound) []pushReach {
 		case slices.Contains(leaf.path, "finalmask") && leaf.endsWith("type") && lower == "realm":
 			add("finalmask", leaf)
 		case leaf.endsWith("realitysettings", "target") || leaf.endsWith("realitysettings", "dest"):
-			if !isPublicRelayTarget(leaf.value) {
+			if !isPublicRelayTarget(leaf.value) || namesReservedPort(leaf.value) {
 				add("REALITY target", leaf)
 			}
 		}

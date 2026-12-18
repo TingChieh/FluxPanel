@@ -1,6 +1,8 @@
 package service
 
 import (
+	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"net"
@@ -8,7 +10,10 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
+	"time"
 
+	"github.com/xtls/xray-core/infra/conf"
 	"gorm.io/gorm"
 
 	"github.com/TingChieh/FluxPanel/internal/config"
@@ -22,9 +27,10 @@ import (
 )
 
 const (
-	reachListen       = "listen"
-	reachFallbackType = "fallback type"
-	reachFallbackDest = "fallback dest"
+	reachListen        = "listen"
+	reachFallbackType  = "fallback type"
+	reachFallbackDest  = "fallback dest"
+	reachCustomSockopt = "customSockopt"
 )
 
 // localReaches lists what an inbound's listen and fallbacks reach on this host, and the dests
@@ -34,6 +40,10 @@ func localReaches(ib *model.Inbound) (reaches []pushReach, provable []string, er
 		if _, err := netip.ParseAddr(ib.Listen); err != nil {
 			reaches = append(reaches, pushReach{field: reachListen, value: ib.Listen})
 		}
+	}
+	// Each entry is a root setsockopt on the listener, before bind.
+	if raw := customSockopt(ib.StreamSettings); raw != "" {
+		reaches = append(reaches, pushReach{field: reachCustomSockopt, value: raw})
 	}
 	var reserved func(uint16) bool
 	for _, leaf := range jsonLeaves(ib.Settings) {
@@ -57,6 +67,53 @@ func localReaches(ib *model.Inbound) (reaches []pushReach, provable []string, er
 		}
 	}
 	return reaches, provable, nil
+}
+
+// namesReservedPort reports whether a host:port target uses a control port; unreadable
+// ports and an unreadable reservation both count.
+func namesReservedPort(target string) bool {
+	_, portText, err := net.SplitHostPort(strings.TrimSpace(target))
+	if err != nil {
+		return false
+	}
+	port, err := strconv.ParseUint(portText, 10, 16)
+	if err != nil {
+		return true
+	}
+	reserved, err := reservedLocalPorts()
+	return err != nil || reserved(uint16(port))
+}
+
+// lookupRelayHost resolves a fallback's public name; tests swap it for a fixed answer.
+var lookupRelayHost = net.DefaultResolver.LookupNetIP
+
+// checkPushedRelayNames refuses a pushed fallback whose public name resolves to this host or
+// its network now. A name that fails to resolve, or rebinds later, still passes: the core redials.
+func checkPushedRelayNames(settings string) error {
+	checked := map[string]bool{}
+	for _, leaf := range jsonLeaves(settings) {
+		if !leaf.endsWith("fallbacks", "[]", "dest") {
+			continue
+		}
+		host, _, err := net.SplitHostPort(leaf.value)
+		if err != nil || checked[host] || namesInternalHost(host) {
+			continue
+		}
+		checked[host] = true
+		if _, err := netip.ParseAddr(host); err == nil {
+			continue
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		addrs, _ := lookupRelayHost(ctx, "ip", host)
+		cancel()
+		for _, addr := range addrs {
+			if isBlockedIP(net.IP(addr.Unmap().AsSlice())) {
+				return pushedReachError(pushReach{field: reachFallbackDest, value: leaf.value},
+					fmt.Sprintf("its name resolves to %s on this host or its network", addr))
+			}
+		}
+	}
+	return nil
 }
 
 func fallbackReachesHost(dest string, reserved func(uint16) bool) bool {
@@ -92,6 +149,12 @@ func reservedLocalPorts() (func(uint16) bool, error) {
 	for _, text := range xrayOwnPorts() {
 		if port, err := strconv.Atoi(text); err == nil {
 			ranges = append(ranges, [2]int{port, port})
+		}
+	}
+	// The egress bridges are loopback SOCKS inbounds the config generator adds, never rows.
+	for _, ib := range (&InboundService{}).runningLocalInbounds() {
+		if ib.Tag == PanelEgressInboundTag || strings.HasPrefix(ib.Tag, "node-egress-") {
+			ranges = append(ranges, [2]int{ib.Port, ib.Port})
 		}
 	}
 	template, err := settings.GetXrayConfigTemplate()
@@ -150,34 +213,123 @@ func templatePortRanges(raw json.RawMessage) ([][2]int, error) {
 	return ranges, nil
 }
 
-// relayNetworks are the transports whose listener a TCP fallback can hand a connection to.
+// relayNetworks are the transports, as xray-core lowercases them, whose listener a TCP
+// fallback can hand a connection to.
 var relayNetworks = map[string]bool{
-	"": true, "tcp": true, "raw": true, "ws": true, "websocket": true, "httpupgrade": true,
-	"grpc": true, "gun": true, "xhttp": true, "splithttp": true,
+	"tcp": true, "raw": true, "ws": true, "websocket": true, "httpupgrade": true,
+	"grpc": true, "xhttp": true, "splithttp": true,
+}
+
+// relayStream is the part of streamSettings that decides where a listener binds, decoded
+// with xray-core's own case-folding: "Method" overrides "network" whatever its case.
+type relayStream struct {
+	Network     *conf.TransportProtocol `json:"network"`
+	Method      *conf.TransportProtocol `json:"method"`
+	TLSSettings struct {
+		ALPN *conf.StringList `json:"alpn"`
+	} `json:"tlsSettings"`
+	Sockopt struct {
+		V6Only        bool            `json:"v6only"`
+		Tproxy        string          `json:"tproxy"`
+		Interface     string          `json:"interface"`
+		CustomSockopt json.RawMessage `json:"customSockopt"`
+	} `json:"sockopt"`
+}
+
+// customSockopt is the setsockopt list a stream hands the core, compacted; "" when none.
+func customSockopt(stream string) string {
+	var s relayStream
+	if stream == "" || json.Unmarshal([]byte(stream), &s) != nil {
+		return ""
+	}
+	raw := bytes.TrimSpace(s.Sockopt.CustomSockopt)
+	if len(raw) == 0 || bytes.Equal(raw, []byte("null")) || bytes.Equal(raw, []byte("[]")) {
+		return ""
+	}
+	var compact bytes.Buffer
+	if json.Compact(&compact, raw) != nil {
+		return string(raw)
+	}
+	return compact.String()
+}
+
+// settingsNetworks is the network list a Shadowsocks or Tunnel inbound gives the core, read
+// as xray-core reads it; nil when the protocol has none or the inbound leaves it unset.
+func settingsNetworks(protocol model.Protocol, settings string) (*conf.NetworkList, error) {
+	if protocol != model.Shadowsocks && protocol != model.Tunnel {
+		return nil, nil
+	}
+	var s struct {
+		AllowedNetwork *conf.NetworkList `json:"allowedNetwork"`
+		Network        *conf.NetworkList `json:"network"`
+	}
+	if settings != "" {
+		if err := json.Unmarshal([]byte(settings), &s); err != nil {
+			return nil, err
+		}
+	}
+	if protocol == model.Tunnel && s.Network == nil {
+		return s.AllowedNetwork, nil
+	}
+	return s.Network, nil
+}
+
+func networkListHas(list *conf.NetworkList, want string) bool {
+	return slices.ContainsFunc(*list, func(n conf.Network) bool { return strings.ToLower(string(n)) == want })
+}
+
+// streamNetwork is the transport xray-core runs a stream on, lowercased: a non-empty "method"
+// in any case overrides "network", and neither means tcp.
+func streamNetwork(stream string) (string, error) {
+	var s relayStream
+	if stream != "" {
+		if err := json.Unmarshal([]byte(stream), &s); err != nil {
+			return "", err
+		}
+	}
+	switch {
+	case s.Method != nil && *s.Method != "":
+		return strings.ToLower(string(*s.Method)), nil
+	case s.Network != nil:
+		return strings.ToLower(string(*s.Network)), nil
+	}
+	return "tcp", nil
+}
+
+// relayCarriesTCP reports whether the core gives the inbound a TCP listener; a network list
+// it cannot parse, or one without tcp, gives none.
+func relayCarriesTCP(protocol model.Protocol, settings, stream string) bool {
+	switch protocol {
+	case model.VLESS, model.VMESS, model.Trojan, model.HTTP, model.Mixed:
+		return true
+	case model.MASQUE:
+		return masqueTransports(stream)&transportTCP != 0
+	case model.Shadowsocks, model.Tunnel:
+		list, err := settingsNetworks(protocol, settings)
+		return err == nil && (list == nil || networkListHas(list, "tcp"))
+	}
+	return false
 }
 
 // relayAddrs lists the addresses through which a fallback reaches the inbound's own TCP
 // listener: while the core serves it, nothing else on this host can hold them.
-func relayAddrs(listen string, port int, transports transportBits, stream string) []netip.AddrPort {
-	if port <= 0 || port > 65535 || transports&transportTCP == 0 {
+func relayAddrs(protocol model.Protocol, listen string, port int, settings, stream string) []netip.AddrPort {
+	if port <= 0 || port > 65535 || !relayCarriesTCP(protocol, settings, stream) {
 		return nil
 	}
-	var s struct {
-		Network     string `json:"network"`
-		TLSSettings struct {
-			ALPN []string `json:"alpn"`
-		} `json:"tlsSettings"`
-		Sockopt struct {
-			V6Only bool   `json:"v6only"`
-			Tproxy string `json:"tproxy"`
-		} `json:"sockopt"`
-	}
-	if stream != "" && json.Unmarshal([]byte(stream), &s) != nil {
+	var s relayStream
+	network, err := streamNetwork(stream)
+	if err != nil || (stream != "" && json.Unmarshal([]byte(stream), &s) != nil) {
 		return nil
 	}
-	network := strings.ToLower(s.Network)
+	var alpn []string
+	if s.TLSSettings.ALPN != nil {
+		alpn = *s.TLSSettings.ALPN
+	}
+	// A device binding or a raw setsockopt can let another listener share the address.
 	if !relayNetworks[network] || (s.Sockopt.Tproxy != "" && s.Sockopt.Tproxy != "off") ||
-		((network == "xhttp" || network == "splithttp") && slices.Contains(s.TLSSettings.ALPN, "h3")) {
+		s.Sockopt.Interface != "" || customSockopt(stream) != "" ||
+		((network == "xhttp" || network == "splithttp") && slices.Contains(alpn, "h3")) {
 		return nil
 	}
 	p := uint16(port)
@@ -198,11 +350,11 @@ func relayAddrs(listen string, port int, transports transportBits, stream string
 }
 
 func inboundRelayAddrs(ib *model.Inbound) []netip.AddrPort {
-	return relayAddrs(ib.Listen, ib.Port, inboundTransports(ib.Protocol, ib.StreamSettings, ib.Settings), ib.StreamSettings)
+	return relayAddrs(ib.Protocol, ib.Listen, ib.Port, ib.Settings, ib.StreamSettings)
 }
 
 func configRelayAddrs(ib *xray.InboundConfig) []netip.AddrPort {
-	return relayAddrs(configListen(ib.Listen), ib.Port, configTransports(ib), string(ib.StreamSettings))
+	return relayAddrs(model.Protocol(ib.Protocol), configListen(ib.Listen), ib.Port, string(ib.Settings), string(ib.StreamSettings))
 }
 
 // derivedFallbackDest is the dest a fallback rule takes from its child: the first address
@@ -350,12 +502,13 @@ func staleRelayDests(tx *gorm.DB, id int, core func() []xray.InboundConfig) (map
 	stale := map[string]bool{}
 	for _, grant := range grants {
 		var child model.Inbound
-		if err := tx.Select("id", "tag").Where("id = ? AND node_id IS NULL AND enable = ?", grant.ChildID, true).
+		if err := tx.Where("id = ? AND node_id IS NULL AND enable = ?", grant.ChildID, true).
 			Limit(1).Find(&child).Error; err != nil {
 			return nil, err
 		}
 		dest, err := netip.ParseAddrPort(grant.Value)
-		if child.Id == 0 || err != nil || !coreHoldsRelay(serving, child.Tag, dest) {
+		if child.Id == 0 || err != nil || !slices.Contains(inboundRelayAddrs(&child), dest) ||
+			!coreHoldsRelay(serving, child.Tag, dest) {
 			stale[grant.Value] = true
 		}
 	}
@@ -450,4 +603,77 @@ func dropStaleRelays(tx *gorm.DB, inbounds []*model.Inbound, configs []xray.Inbo
 		configs[i].Settings = json_util.RawMessage(settings)
 	}
 	return nil
+}
+
+// relayApplyMu orders a child giving up its socket against a master joining the core, so
+// a master built while its child served can never land after the child is gone.
+var relayApplyMu sync.Mutex
+
+// rebuildRelayDependents rebuilds, in the running core, the local masters whose pushed fallback
+// the child proved; false if one could not be rebuilt. Hold relayApplyMu.
+func (s *InboundService) rebuildRelayDependents(childID int) bool {
+	db := database.GetDB()
+	var ids []int
+	if err := db.Model(&model.InboundReachGrant{}).Where("child_id = ?", childID).
+		Distinct().Pluck("inbound_id", &ids).Error; err != nil {
+		logger.Warning("relay dependents of inbound", childID, ":", err)
+		return false
+	}
+	ok := true
+	for _, id := range ids {
+		var master model.Inbound
+		if err := db.Where("id = ? AND node_id IS NULL AND enable = ?", id, true).Limit(1).Find(&master).Error; err != nil {
+			ok = false
+			continue
+		}
+		if master.Id == 0 {
+			continue
+		}
+		rt, err := s.runtimeFor(&master)
+		if err != nil {
+			ok = false
+			continue
+		}
+		built, err := s.buildInboundForLocalRuntime(db, &master)
+		// A master the core cannot rebuild stays out of it rather than keep a stale fallback.
+		if err := rt.DelInbound(context.Background(), &master); err != nil && !xray.IsMissingHandlerErr(err) {
+			logger.Warning("rebuild fallback master", master.Tag, ":", err)
+			ok = false
+			continue
+		}
+		if err == nil {
+			err = rt.AddInbound(context.Background(), built)
+		}
+		if err != nil {
+			logger.Warning("rebuild fallback master", master.Tag, ":", err)
+			ok = false
+		}
+	}
+	return ok
+}
+
+// releaseRelayChild takes a child out of the core after its masters stopped falling back to it.
+// It reports whether a restart must still finish the job.
+func (s *InboundService) releaseRelayChild(rt runtime.Runtime, child *model.Inbound, dependents bool) (bool, error) {
+	relayApplyMu.Lock()
+	defer relayApplyMu.Unlock()
+	rebuilt := !dependents || s.rebuildRelayDependents(child.Id)
+	return !rebuilt, rt.DelInbound(context.Background(), child)
+}
+
+// addRelayAwareInbound adds an inbound to the core with any fallback its child no longer
+// holds dropped at the last moment, then lets the masters this child proves use it again.
+func (s *InboundService) addRelayAwareInbound(rt runtime.Runtime, ib *model.Inbound, dependents bool) (bool, error) {
+	relayApplyMu.Lock()
+	defer relayApplyMu.Unlock()
+	settings, err := s.withoutStaleRunningRelays(nil, ib)
+	if err != nil {
+		return false, err
+	}
+	payload := *ib
+	payload.Settings = settings
+	if err := rt.AddInbound(context.Background(), &payload); err != nil {
+		return false, err
+	}
+	return dependents && !s.rebuildRelayDependents(ib.Id), nil
 }
