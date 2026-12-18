@@ -27,7 +27,10 @@ const depletedClientsClause = "reset = 0 and reset_day = 0 and reset_weekday = 0
 // AddTraffic books traffic that is not a poller sample, or none, and runs the lifecycle
 // maintenance. It leaves the sample receipt alone: the poller may still owe a retry.
 func (s *InboundService) AddTraffic(inboundTraffics []*xray.Traffic, clientTraffics []*xray.ClientTraffic, clientInboundTraffics []*xray.ClientInboundTraffic) (needRestart bool, clientsDisabled bool, err error) {
-	sample := NewXrayTrafficSample(inboundTraffics, clientTraffics, clientInboundTraffics, localLandingResolver())
+	sample := &XrayTrafficSample{
+		CollectedAt: time.Now(), landings: localLandingResolver(),
+		Traffics: inboundTraffics, Clients: clientTraffics, ClientInbounds: clientInboundTraffics,
+	}
 	return s.addTraffic(sample, func(tx *gorm.DB) error {
 		return s.accountLocalTraffic(tx, sample)
 	})
@@ -72,12 +75,12 @@ func (s *InboundService) accountLocalTraffic(tx *gorm.DB, sample *XrayTrafficSam
 	if err := s.addInboundTraffic(tx, sample.Traffics); err != nil {
 		return err
 	}
-	stored, err := s.addClientTrafficCommitted(tx, sample.Clients)
+	stored, err := s.addClientTrafficCommitted(tx, sample)
 	if err != nil {
 		return err
 	}
 	sample.storedClients = stored
-	return activateAccountDelayedExpiries(tx, stored)
+	return activateAccountDelayedExpiries(tx, stored, sample.CollectedAt.UnixMilli())
 }
 
 func (s *InboundService) maintainTrafficLocked() (bool, bool, []int, []trafficInboundUpdatePlan, []string, error) {
@@ -212,59 +215,30 @@ func localLandingResolver() *xray.LandingResolver {
 }
 
 func (s *InboundService) addClientTraffic(tx *gorm.DB, traffics []*xray.ClientTraffic) error {
-	_, err := s.addClientTrafficCommitted(tx, traffics)
+	_, err := s.addClientTrafficCommitted(tx, &XrayTrafficSample{Clients: traffics, CollectedAt: time.Now()})
 	return err
 }
 
-func (s *InboundService) addClientTrafficCommitted(tx *gorm.DB, traffics []*xray.ClientTraffic) (canonical []*xray.ClientTraffic, err error) {
+func (s *InboundService) addClientTrafficCommitted(tx *gorm.DB, sample *XrayTrafficSample) (canonical []*xray.ClientTraffic, err error) {
+	traffics := sample.Clients
 	if len(traffics) == 0 {
 		return nil, nil
 	}
-	traffics, err = canonicalizeClientTraffic(tx, traffics)
-	if err != nil {
-		return nil, fmt.Errorf("resolve client traffic identities: %w", err)
-	}
-
-	emails := make([]string, 0, len(traffics))
-	for _, traffic := range traffics {
-		emails = append(emails, traffic.Email)
-	}
-	dbClientTraffics := make([]*xray.ClientTraffic, 0, len(traffics))
-	// Match purely by email. client_traffics is email-keyed (one shared row per
-	// email regardless of how many inbounds the client is attached to), and these
-	// emails come from the local xray's report, so they always belong to a client
-	// attached to a local inbound. The old `inbound_id NOT IN (node inbounds)`
-	// filter dropped the local traffic of a client attached to both a node and the
-	// mother inbound whenever the node inbound happened to be attached first — its
-	// shared row then carried the node inbound's id (AddClientStat used to use
-	// OnConflict DoNothing and never refreshed it; it now refreshes inbound_id on
-	// conflict, but this filter was removed rather than relying on that ordering).
-	err = tx.Model(xray.ClientTraffic{}).
-		Where("email IN (?)", emails).
-		Order("id").
-		Find(&dbClientTraffics).Error
+	trafficByEmail := canonicalizeClientTraffic(traffics)
+	dbClientTraffics, err := sample.currentClients(tx, trafficByEmail)
 	if err != nil {
 		return nil, err
 	}
-
-	// Avoid empty slice error
 	if len(dbClientTraffics) == 0 {
 		return nil, nil
 	}
 
-	dbClientTraffics, convertedExpiryByEmail, err := s.adjustTraffics(tx, dbClientTraffics)
+	dbClientTraffics, convertedExpiryByEmail, err := s.adjustTraffics(tx, dbClientTraffics, sample.CollectedAt.UnixMilli())
 	if err != nil {
 		return nil, err
 	}
 
-	// Index by email for O(N) merge.
-	trafficByEmail := make(map[string]*xray.ClientTraffic, len(traffics))
-	for i := range traffics {
-		if traffics[i] != nil {
-			trafficByEmail[traffics[i].Email] = traffics[i]
-		}
-	}
-	now := time.Now().UnixMilli()
+	now := sample.CollectedAt.UnixMilli()
 	committed := make([]*xray.ClientTraffic, 0, len(dbClientTraffics))
 	// Use atomic per-row UPDATE instead of read-modify-write Save. tx.Save
 	// issues UPDATEs in slice order, which varies between concurrent callers;
@@ -307,7 +281,7 @@ func (s *InboundService) addClientTrafficCommitted(tx *gorm.DB, traffics []*xray
 	return committed, nil
 }
 
-func canonicalizeClientTraffic(tx *gorm.DB, traffics []*xray.ClientTraffic) ([]*xray.ClientTraffic, error) {
+func canonicalizeClientTraffic(traffics []*xray.ClientTraffic) map[string]*xray.ClientTraffic {
 	byEmail := make(map[string]*xray.ClientTraffic, len(traffics))
 	for _, traffic := range traffics {
 		if traffic == nil {
@@ -325,24 +299,20 @@ func canonicalizeClientTraffic(tx *gorm.DB, traffics []*xray.ClientTraffic) ([]*
 		current.Down += traffic.Down
 		current.Enable = current.Enable || traffic.Enable
 	}
-	result := make([]*xray.ClientTraffic, 0, len(byEmail))
-	for _, traffic := range byEmail {
-		result = append(result, traffic)
-	}
-	return result, nil
+	return byEmail
 }
 
-func (s *InboundService) adjustTraffics(tx *gorm.DB, dbClientTraffics []*xray.ClientTraffic) ([]*xray.ClientTraffic, map[string]int64, error) {
+func (s *InboundService) adjustTraffics(tx *gorm.DB, dbClientTraffics []*xray.ClientTraffic, collectedAt int64) ([]*xray.ClientTraffic, map[string]int64, error) {
 	now := time.Now().UnixMilli()
 
 	// "Start After First Use" stores a negative expiry (the duration). On the
-	// first traffic tick it becomes an absolute deadline of now+duration. Compute
+	// first traffic tick it becomes an absolute deadline of collection time + duration. Compute
 	// it once per email so every inbound the client is attached to lands on the
 	// same value (recomputing per inbound would skip all but the first one).
 	newExpiryByEmail := make(map[string]int64, len(dbClientTraffics))
 	for traffic_index := range dbClientTraffics {
 		if dbClientTraffics[traffic_index].ExpiryTime < 0 {
-			newExpiryByEmail[dbClientTraffics[traffic_index].Email] = now - dbClientTraffics[traffic_index].ExpiryTime
+			newExpiryByEmail[dbClientTraffics[traffic_index].Email] = collectedAt - dbClientTraffics[traffic_index].ExpiryTime
 		}
 	}
 	if len(newExpiryByEmail) == 0 {
@@ -588,6 +558,7 @@ func (s *InboundService) autoRenewClients(tx *gorm.DB, mutationBatch *trafficMut
 			if renewals > 0 {
 				traffic.Down = 0
 				traffic.Up = 0
+				traffic.QuotaRevision++
 				renewedEmails = append(renewedEmails, email)
 			}
 			if _, restore := lifecycleDisabled[email]; restore {
@@ -852,6 +823,7 @@ func (s *InboundService) resetClientTrafficLocked(id int, clientEmail string) (b
 	}
 
 	traffic.Up = 0
+	traffic.QuotaRevision++
 	traffic.Down = 0
 	traffic.Enable = !handDisabled
 
@@ -1306,8 +1278,9 @@ func (s *InboundService) UpdateClientTrafficByEmail(email string, upload int64, 
 		err := db.Model(xray.ClientTraffic{}).
 			Where("email = ?", email).
 			Updates(map[string]any{
-				"up":   upload,
-				"down": download,
+				"quota_revision": gorm.Expr("quota_revision + 1"),
+				"up":             upload,
+				"down":           download,
 			}).Error
 		if err != nil {
 			logger.Warningf("Error updating ClientTraffic with email %s: %v", email, err)

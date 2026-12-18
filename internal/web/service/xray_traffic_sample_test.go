@@ -38,12 +38,13 @@ func trafficSampleFixture(t *testing.T) (*gorm.DB, func(up int64) *XrayTrafficSa
 		RouterConfig:    []byte(`{"rules":[{"type":"field","inboundTag":["in-a"],"outboundTag":"to-exit-a"}]}`),
 	})
 	sample := func(up int64) *XrayTrafficSample {
-		s := NewXrayTrafficSample(
-			[]*xray.Traffic{{IsInbound: true, Tag: "in-a", Up: up}, {IsOutbound: true, Tag: "to-exit-a", Up: up}},
-			[]*xray.ClientTraffic{{Email: "alice", Up: up}},
-			[]*xray.ClientInboundTraffic{{Email: "alice", InboundTag: "in-a", Up: up}},
-			landings,
-		)
+		s, err := BeginXrayTrafficSample(landings)
+		if err != nil {
+			t.Fatal(err)
+		}
+		s.Traffics = []*xray.Traffic{{IsInbound: true, Tag: "in-a", Up: up}, {IsOutbound: true, Tag: "to-exit-a", Up: up}}
+		s.Clients = []*xray.ClientTraffic{{Email: "alice", Up: up}}
+		s.ClientInbounds = []*xray.ClientInboundTraffic{{Email: "alice", InboundTag: "in-a", Up: up}}
 		s.CollectedAt = collectedAt
 		return s
 	}

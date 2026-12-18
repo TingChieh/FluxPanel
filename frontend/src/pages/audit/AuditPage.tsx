@@ -52,6 +52,7 @@ import type {
   AuditSourceSummary,
   AuditSummaryResponse,
 } from '@/generated/types';
+import { AuditConfigSchema } from '@/generated/zod';
 import AuditNotifications from './AuditNotifications';
 
 const ALL_SOURCES = -1;
@@ -238,6 +239,8 @@ export default function AuditPage() {
   const [trustedTargetsText, setTrustedTargetsText] = useState('');
   const [trustedClientsText, setTrustedClientsText] = useState('');
   const [adminTestClientsText, setAdminTestClientsText] = useState('');
+  const configRequest = useRef(0);
+  const [configStatus, setConfigStatus] = useState<'loading' | 'ready' | 'failed'>('loading');
   const [savingConfig, setSavingConfig] = useState(false);
   const dailyThresholdInvalid =
     config.maxDailySubnets < 0 || config.maxDailySubnets === 1 || config.maxDailySubnets > 100;
@@ -334,15 +337,35 @@ export default function AuditPage() {
     setAdminTestClientsText((next.adminTestClients || []).join('\n'));
   }, []);
 
+  const loadConfig = useCallback(
+    (signal?: AbortSignal) => {
+      const request = ++configRequest.current;
+      return HttpUtil.get<AuditConfig>('/panel/api/audit/config')
+        .catch(() => null)
+        .then((res) => {
+          if (signal?.aborted || request !== configRequest.current) return;
+          const parsed = AuditConfigSchema.safeParse(res?.success ? res.obj : null);
+          if (!parsed.success) {
+            setConfigStatus('failed');
+            return;
+          }
+          applyConfig(parsed.data);
+          setConfigStatus('ready');
+        });
+    },
+    [applyConfig],
+  );
+
   useEffect(() => {
-    let active = true;
-    void HttpUtil.get<AuditConfig>('/panel/api/audit/config').then((res) => {
-      if (active && res?.success && res.obj) applyConfig(res.obj);
-    });
-    return () => {
-      active = false;
-    };
-  }, [applyConfig]);
+    const controller = new AbortController();
+    void loadConfig(controller.signal);
+    return () => controller.abort();
+  }, [loadConfig]);
+
+  const reloadConfig = () => {
+    setConfigStatus('loading');
+    return loadConfig();
+  };
 
   useEffect(() => {
     if (!selectedClient) return;
@@ -400,8 +423,7 @@ export default function AuditPage() {
       { headers: { 'Content-Type': 'application/json' } },
     );
     if (!res?.success) return;
-    const cfgRes = await HttpUtil.get<AuditConfig>('/panel/api/audit/config');
-    if (cfgRes?.success && cfgRes.obj) applyConfig(cfgRes.obj);
+    await reloadConfig();
     await refreshData();
     if (selectedClient) await refreshDetail(selectedClient.identity, hideNoise);
   };
@@ -414,7 +436,7 @@ export default function AuditPage() {
   };
 
   const handleSaveConfig = async (reevaluate: boolean) => {
-    if (dailyThresholdInvalid) return;
+    if (configStatus !== 'ready' || savingConfig || dailyThresholdInvalid) return;
     setSavingConfig(true);
     try {
       const nextCfg: AuditConfig = {
@@ -986,7 +1008,25 @@ export default function AuditPage() {
                     key: 'rules',
                     label: t('pages.audit.tabs.rules'),
                     children: (
-                      <Form layout="vertical" style={{ maxWidth: 720 }}>
+                      <Form
+                        layout="vertical"
+                        disabled={configStatus !== 'ready'}
+                        aria-busy={configStatus === 'loading'}
+                        style={{ maxWidth: 720 }}
+                      >
+                        {configStatus === 'failed' && (
+                          <Alert
+                            type="error"
+                            showIcon
+                            title={t('pages.audit.rules.loadFailed')}
+                            action={
+                              <Button disabled={false} onClick={() => void reloadConfig()}>
+                                {t('pages.audit.rules.retry')}
+                              </Button>
+                            }
+                            style={{ marginBottom: 16 }}
+                          />
+                        )}
                         <Row gutter={16}>
                           <Col xs={24} sm={8}>
                             <Form.Item
@@ -1013,7 +1053,10 @@ export default function AuditPage() {
                                 max={365}
                                 value={config.retentionDays}
                                 onChange={(v) =>
-                                  setConfig((prev) => ({ ...prev, retentionDays: Number(v || 30) }))
+                                  setConfig((prev) => ({
+                                    ...prev,
+                                    retentionDays: Number(v || 30),
+                                  }))
                                 }
                                 style={{ width: '100%' }}
                               />
@@ -1193,7 +1236,7 @@ export default function AuditPage() {
                             type="primary"
                             icon={<SaveOutlined aria-hidden />}
                             loading={savingConfig}
-                            disabled={dailyThresholdInvalid}
+                            disabled={configStatus !== 'ready' || dailyThresholdInvalid}
                             onClick={() => void handleSaveConfig(false)}
                           >
                             {t('pages.audit.rules.save')}
@@ -1201,7 +1244,7 @@ export default function AuditPage() {
                           <Button
                             icon={<SyncOutlined aria-hidden />}
                             loading={savingConfig}
-                            disabled={dailyThresholdInvalid}
+                            disabled={configStatus !== 'ready' || dailyThresholdInvalid}
                             onClick={() => void handleSaveConfig(true)}
                           >
                             {t('pages.audit.rules.saveAndReevaluate')}

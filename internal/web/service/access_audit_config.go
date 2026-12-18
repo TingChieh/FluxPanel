@@ -30,8 +30,8 @@ func loadAuditConfig(db *gorm.DB) (AuditConfig, error) {
 		return cfg, err
 	}
 	stored := storedAuditConfig{AuditConfig: cfg}
-	if err := json.Unmarshal([]byte(row.Value), &stored); err != nil {
-		return cfg, nil
+	if err := json.Unmarshal([]byte(row.Value), &stored); err != nil || strings.TrimSpace(row.Value) == "null" {
+		return cfg, errors.New("invalid stored audit configuration")
 	}
 	stored.adminTestRawMatches = stored.AdminTestRawMatches
 	stored.trustedClientRawMatches = stored.TrustedClientRawMatches
@@ -39,13 +39,19 @@ func loadAuditConfig(db *gorm.DB) (AuditConfig, error) {
 }
 
 func (s *AccessAuditService) GetConfig() AuditConfig {
+	cfg, _ := s.LoadConfig()
+	return cfg
+}
+
+// LoadConfig distinguishes missing rules (valid defaults) from a failed read.
+func (s *AccessAuditService) LoadConfig() (AuditConfig, error) {
 	db := database.GetDB()
 	if db == nil {
-		return DefaultAuditConfig()
+		return DefaultAuditConfig(), errors.New("database is not initialized")
 	}
 	cfg, err := loadAuditConfig(db)
 	if err != nil || !hasUnresolvedAuditTrust(cfg) {
-		return cfg
+		return cfg, err
 	}
 	// Re-read inside the transaction so reconciliation cannot overwrite a save
 	// or resolve from a different account snapshot than the one it commits.
@@ -60,9 +66,9 @@ func (s *AccessAuditService) GetConfig() AuditConfig {
 		return err
 	}); err != nil {
 		// Entries awaiting a durable decision do not match any identity.
-		return cfg
+		return cfg, err
 	}
-	return reconciled
+	return reconciled, nil
 }
 
 func hasUnresolvedAuditTrust(cfg AuditConfig) bool {
