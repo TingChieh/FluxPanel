@@ -1254,18 +1254,18 @@ export const EXAMPLES: Record<string, unknown> = {
     ]
   },
   "LifecycleApplied": {
-    "digest": "",
-    "generation": "",
+    "digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "generation": "1",
     "inboundId": "",
     "runtime": "pending"
   },
   "LifecycleApply": {
-    "digest": "",
+    "digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
     "inbound": {
       "disableFlow": false,
       "enable": false,
       "excludeFromSub": false,
-      "expiryTime": "",
+      "expiryTime": "0",
       "listen": "",
       "port": 0,
       "preserveClientTraffic": false,
@@ -1278,76 +1278,76 @@ export const EXAMPLES: Record<string, unknown> = {
       "streamSettings": "",
       "subSortIndex": 0,
       "tag": "",
-      "total": "",
+      "total": "0",
       "trafficReset": "never",
       "trafficResetDay": 0
     },
     "lifecycle": {
       "authorityId": "",
       "bootId": "",
-      "enableEpoch": "",
+      "enableEpoch": "1",
       "enabled": false,
-      "epoch": "",
-      "generation": "",
+      "epoch": "1",
+      "generation": "1",
       "inboundId": "",
       "initialLeases": [
         {
           "clientId": "",
-          "enableEpoch": "",
-          "issuedMs": "",
-          "leaseSeq": "",
+          "enableEpoch": "1",
+          "issuedMs": "1",
+          "leaseSeq": "1",
           "measurementId": "",
-          "memberRevision": "",
-          "membership": "",
-          "offsetMaxMs": "",
-          "offsetMinMs": "",
-          "untilMs": "",
-          "window": ""
+          "memberRevision": "1",
+          "membership": "1",
+          "offsetMaxMs": "0",
+          "offsetMinMs": "0",
+          "untilMs": "1",
+          "window": "0"
         }
       ],
       "members": [
         {
-          "activationPeriod": null,
-          "activationVersion": "",
+          "activationPeriod": "1",
+          "activationVersion": "0",
           "allow": false,
           "armed": false,
           "child": null,
           "clientId": "",
           "contractId": "",
-          "delayedMs": "",
+          "delayedMs": "0",
           "email": "",
-          "endMs": "",
+          "endMs": "0",
           "kind": "standalone",
-          "memberRevision": "",
-          "membership": "",
+          "memberRevision": "1",
+          "membership": "1",
           "owner": "master",
-          "period": "",
+          "period": "1",
           "policy": {
-            "cap": "",
+            "cap": "0",
             "mode": "none",
-            "quotaBytes": "",
-            "spent": "",
+            "quotaBytes": "0",
+            "spent": "0",
             "value": 0,
             "zone": ""
           },
-          "revision": "",
+          "revision": "1",
           "stops": [
             {
-              "period": "",
+              "period": "1",
               "reason": "migration_legacy",
               "scope": "contract",
-              "since": "",
-              "window": ""
+              "since": "1",
+              "window": "0"
             }
           ],
-          "window": ""
+          "window": "0"
         }
       ],
       "operation": "replace",
       "removed": [
         {
           "clientId": "",
-          "removedAtGeneration": ""
+          "removedAtGeneration": "1"
         }
       ],
       "targetId": "",
@@ -1355,95 +1355,95 @@ export const EXAMPLES: Record<string, unknown> = {
     }
   },
   "LifecycleChild": {
-    "activationPeriod": null,
-    "activationVersion": "",
-    "delayedMs": "",
-    "endMs": "",
-    "quotaBytes": "",
-    "spent": ""
+    "activationPeriod": "1",
+    "activationVersion": "0",
+    "delayedMs": "0",
+    "endMs": "0",
+    "quotaBytes": "0",
+    "spent": "0"
   },
   "LifecycleChunk": {
     "authorityId": "",
     "bootId": "",
     "count": 0,
     "data": "",
-    "digest": "",
-    "epoch": "",
-    "generation": "",
+    "digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "epoch": "1",
+    "generation": "1",
     "inboundId": "",
     "index": 0,
     "targetId": "",
     "totalLength": 0,
-    "transferHash": "",
+    "transferHash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
     "transferId": "",
     "v": 1
   },
   "LifecycleConfig": {
     "authorityId": "",
     "bootId": "",
-    "enableEpoch": "",
+    "enableEpoch": "1",
     "enabled": false,
-    "epoch": "",
-    "generation": "",
+    "epoch": "1",
+    "generation": "1",
     "inboundId": "",
     "initialLeases": [
       {
         "clientId": "",
-        "enableEpoch": "",
-        "issuedMs": "",
-        "leaseSeq": "",
+        "enableEpoch": "1",
+        "issuedMs": "1",
+        "leaseSeq": "1",
         "measurementId": "",
-        "memberRevision": "",
-        "membership": "",
-        "offsetMaxMs": "",
-        "offsetMinMs": "",
-        "untilMs": "",
-        "window": ""
+        "memberRevision": "1",
+        "membership": "1",
+        "offsetMaxMs": "0",
+        "offsetMinMs": "0",
+        "untilMs": "1",
+        "window": "0"
       }
     ],
     "members": [
       {
-        "activationPeriod": null,
-        "activationVersion": "",
+        "activationPeriod": "1",
+        "activationVersion": "0",
         "allow": false,
         "armed": false,
         "child": null,
         "clientId": "",
         "contractId": "",
-        "delayedMs": "",
+        "delayedMs": "0",
         "email": "",
-        "endMs": "",
+        "endMs": "0",
         "kind": "standalone",
-        "memberRevision": "",
-        "membership": "",
+        "memberRevision": "1",
+        "membership": "1",
         "owner": "master",
-        "period": "",
+        "period": "1",
         "policy": {
-          "cap": "",
+          "cap": "0",
           "mode": "none",
-          "quotaBytes": "",
-          "spent": "",
+          "quotaBytes": "0",
+          "spent": "0",
           "value": 0,
           "zone": ""
         },
-        "revision": "",
+        "revision": "1",
         "stops": [
           {
-            "period": "",
+            "period": "1",
             "reason": "migration_legacy",
             "scope": "contract",
-            "since": "",
-            "window": ""
+            "since": "1",
+            "window": "0"
           }
         ],
-        "window": ""
+        "window": "0"
       }
     ],
     "operation": "replace",
     "removed": [
       {
         "clientId": "",
-        "removedAtGeneration": ""
+        "removedAtGeneration": "1"
       }
     ],
     "targetId": "",
@@ -1453,17 +1453,17 @@ export const EXAMPLES: Record<string, unknown> = {
     "authorityId": "",
     "bootId": "",
     "clientId": "",
-    "epoch": "",
-    "generation": "",
+    "epoch": "1",
+    "generation": "1",
     "inboundId": "",
-    "memberRevision": "",
+    "memberRevision": "1",
     "targetId": "",
     "v": 1
   },
   "LifecycleEnroll": {
     "authorityId": "",
     "capability": "client-lifecycle-v1",
-    "epoch": "",
+    "epoch": "1",
     "nonce": "",
     "requestId": "",
     "targetId": "",
@@ -1473,46 +1473,46 @@ export const EXAMPLES: Record<string, unknown> = {
     "authorityId": "",
     "bootId": "",
     "capability": "client-lifecycle-v1",
-    "epoch": "",
+    "epoch": "1",
     "measurementId": "",
-    "receiveMs": "",
-    "replyMs": "",
+    "receiveMs": "1",
+    "replyMs": "1",
     "requestId": "",
     "targetId": "",
     "v": 1
   },
   "LifecycleFinalAck": {
     "clientId": "",
-    "committedFinalSeq": "",
+    "committedFinalSeq": "1",
     "sourceId": "",
     "streamId": "",
-    "window": ""
+    "window": "0"
   },
   "LifecycleGrant": {
     "clientId": "",
-    "enableEpoch": "",
-    "issuedMs": "",
-    "leaseSeq": "",
+    "enableEpoch": "1",
+    "issuedMs": "1",
+    "leaseSeq": "1",
     "measurementId": "",
-    "memberRevision": "",
-    "membership": "",
-    "offsetMaxMs": "",
-    "offsetMinMs": "",
-    "untilMs": "",
-    "window": ""
+    "memberRevision": "1",
+    "membership": "1",
+    "offsetMaxMs": "0",
+    "offsetMinMs": "0",
+    "untilMs": "1",
+    "window": "0"
   },
   "LifecycleHour": {
-    "down": "",
+    "down": "0",
     "inboundId": null,
     "landingTag": "",
-    "startMs": "",
-    "up": ""
+    "startMs": "0",
+    "up": "0"
   },
   "LifecycleInbound": {
     "disableFlow": false,
     "enable": false,
     "excludeFromSub": false,
-    "expiryTime": "",
+    "expiryTime": "0",
     "listen": "",
     "port": 0,
     "preserveClientTraffic": false,
@@ -1525,27 +1525,27 @@ export const EXAMPLES: Record<string, unknown> = {
     "streamSettings": "",
     "subSortIndex": 0,
     "tag": "",
-    "total": "",
+    "total": "0",
     "trafficReset": "never",
     "trafficResetDay": 0
   },
   "LifecycleLease": {
     "authorityId": "",
     "bootId": "",
-    "epoch": "",
+    "epoch": "1",
     "grants": [
       {
         "clientId": "",
-        "enableEpoch": "",
-        "issuedMs": "",
-        "leaseSeq": "",
+        "enableEpoch": "1",
+        "issuedMs": "1",
+        "leaseSeq": "1",
         "measurementId": "",
-        "memberRevision": "",
-        "membership": "",
-        "offsetMaxMs": "",
-        "offsetMinMs": "",
-        "untilMs": "",
-        "window": ""
+        "memberRevision": "1",
+        "membership": "1",
+        "offsetMaxMs": "0",
+        "offsetMinMs": "0",
+        "untilMs": "1",
+        "window": "0"
       }
     ],
     "inboundId": "",
@@ -1553,45 +1553,45 @@ export const EXAMPLES: Record<string, unknown> = {
     "v": 1
   },
   "LifecycleMember": {
-    "activationPeriod": null,
-    "activationVersion": "",
+    "activationPeriod": "1",
+    "activationVersion": "0",
     "allow": false,
     "armed": false,
     "child": null,
     "clientId": "",
     "contractId": "",
-    "delayedMs": "",
+    "delayedMs": "0",
     "email": "",
-    "endMs": "",
+    "endMs": "0",
     "kind": "standalone",
-    "memberRevision": "",
-    "membership": "",
+    "memberRevision": "1",
+    "membership": "1",
     "owner": "master",
-    "period": "",
+    "period": "1",
     "policy": {
-      "cap": "",
+      "cap": "0",
       "mode": "none",
-      "quotaBytes": "",
-      "spent": "",
+      "quotaBytes": "0",
+      "spent": "0",
       "value": 0,
       "zone": ""
     },
-    "revision": "",
+    "revision": "1",
     "stops": [
       {
-        "period": "",
+        "period": "1",
         "reason": "migration_legacy",
         "scope": "contract",
-        "since": "",
-        "window": ""
+        "since": "1",
+        "window": "0"
       }
     ],
-    "window": ""
+    "window": "0"
   },
   "LifecycleMissing": {
     "authorityId": "",
     "bootId": "",
-    "epoch": "",
+    "epoch": "1",
     "missing": [
       0
     ],
@@ -1602,36 +1602,36 @@ export const EXAMPLES: Record<string, unknown> = {
   "LifecyclePeer": {
     "authorityId": "",
     "bootId": "",
-    "epoch": "",
+    "epoch": "1",
     "targetId": "",
     "v": 1
   },
   "LifecyclePolicy": {
-    "cap": "",
+    "cap": "0",
     "mode": "none",
-    "quotaBytes": "",
-    "spent": "",
+    "quotaBytes": "0",
+    "spent": "0",
     "value": 0,
     "zone": ""
   },
   "LifecycleReceipt": {
     "clientId": "",
-    "seq": "",
+    "seq": "1",
     "sourceId": "",
     "streamId": "",
-    "window": ""
+    "window": "0"
   },
   "LifecycleReceipts": {
     "authorityId": "",
     "bootId": "",
-    "epoch": "",
+    "epoch": "1",
     "receipts": [
       {
         "clientId": "",
-        "seq": "",
+        "seq": "1",
         "sourceId": "",
         "streamId": "",
-        "window": ""
+        "window": "0"
       }
     ],
     "targetId": "",
@@ -1639,71 +1639,71 @@ export const EXAMPLES: Record<string, unknown> = {
   },
   "LifecycleRemoval": {
     "clientId": "",
-    "removedAtGeneration": ""
+    "removedAtGeneration": "1"
   },
   "LifecycleSnapshot": {
     "applied": [
       {
-        "digest": "",
-        "generation": "",
+        "digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "generation": "1",
         "inboundId": "",
         "runtime": "pending"
       }
     ],
     "authorityId": "",
     "bootId": "",
-    "epoch": "",
+    "epoch": "1",
     "finalAcks": [
       {
         "clientId": "",
-        "committedFinalSeq": "",
+        "committedFinalSeq": "1",
         "sourceId": "",
         "streamId": "",
-        "window": ""
+        "window": "0"
       }
     ],
     "measurementId": "",
     "next": "",
-    "receiveMs": "",
-    "replyMs": "",
+    "receiveMs": "1",
+    "replyMs": "1",
     "statuses": [
       {
         "clientId": "",
         "credentialRemoved": false,
-        "drainDueMs": "",
+        "drainDueMs": "0",
         "drainState": "pending",
         "inboundId": "",
-        "memberRevision": "",
+        "memberRevision": "1",
         "reason": ""
       }
     ],
     "targetId": "",
     "usage": [
       {
-        "activationPeriod": null,
-        "activationVersion": "",
-        "baseSeq": "",
+        "activationPeriod": "1",
+        "activationVersion": "0",
+        "baseSeq": "0",
         "clientId": "",
-        "collectedMs": "",
-        "down": "",
+        "collectedMs": "1",
+        "down": "0",
         "final": false,
-        "firstUseMs": "",
+        "firstUseMs": "0",
         "hours": [
           {
-            "down": "",
+            "down": "0",
             "inboundId": null,
             "landingTag": "",
-            "startMs": "",
-            "up": ""
+            "startMs": "0",
+            "up": "0"
           }
         ],
-        "membership": "",
-        "noUseThroughMs": "",
-        "seq": "",
+        "membership": "1",
+        "noUseThroughMs": "0",
+        "seq": "1",
         "sourceId": "",
         "streamId": "",
-        "up": "",
-        "window": ""
+        "up": "0",
+        "window": "0"
       }
     ],
     "v": 1
@@ -1711,44 +1711,44 @@ export const EXAMPLES: Record<string, unknown> = {
   "LifecycleStatus": {
     "clientId": "",
     "credentialRemoved": false,
-    "drainDueMs": "",
+    "drainDueMs": "0",
     "drainState": "pending",
     "inboundId": "",
-    "memberRevision": "",
+    "memberRevision": "1",
     "reason": ""
   },
   "LifecycleStop": {
-    "period": "",
+    "period": "1",
     "reason": "migration_legacy",
     "scope": "contract",
-    "since": "",
-    "window": ""
+    "since": "1",
+    "window": "0"
   },
   "LifecycleUsage": {
-    "activationPeriod": null,
-    "activationVersion": "",
-    "baseSeq": "",
+    "activationPeriod": "1",
+    "activationVersion": "0",
+    "baseSeq": "0",
     "clientId": "",
-    "collectedMs": "",
-    "down": "",
+    "collectedMs": "1",
+    "down": "0",
     "final": false,
-    "firstUseMs": "",
+    "firstUseMs": "0",
     "hours": [
       {
-        "down": "",
+        "down": "0",
         "inboundId": null,
         "landingTag": "",
-        "startMs": "",
-        "up": ""
+        "startMs": "0",
+        "up": "0"
       }
     ],
-    "membership": "",
-    "noUseThroughMs": "",
-    "seq": "",
+    "membership": "1",
+    "noUseThroughMs": "0",
+    "seq": "1",
     "sourceId": "",
     "streamId": "",
-    "up": "",
-    "window": ""
+    "up": "0",
+    "window": "0"
   },
   "LiveSpeed": {
     "down": 1048576,

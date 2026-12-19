@@ -4279,10 +4279,12 @@ export const SCHEMAS: Record<string, unknown> = {
     "additionalProperties": false,
     "properties": {
       "digest": {
+        "example": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         "pattern": "^[a-f0-9]{64}$",
         "type": "string"
       },
       "generation": {
+        "example": "1",
         "pattern": "^[1-9][0-9]{0,18}$",
         "type": "string"
       },
@@ -4312,6 +4314,7 @@ export const SCHEMAS: Record<string, unknown> = {
     "additionalProperties": false,
     "properties": {
       "digest": {
+        "example": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         "pattern": "^[a-f0-9]{64}$",
         "type": "string"
       },
@@ -4333,27 +4336,33 @@ export const SCHEMAS: Record<string, unknown> = {
     "additionalProperties": false,
     "properties": {
       "activationPeriod": {
+        "example": "1",
         "nullable": true,
         "pattern": "^[1-9][0-9]{0,18}$",
         "type": "string"
       },
       "activationVersion": {
+        "example": "0",
         "pattern": "^(0|[1-9][0-9]{0,18})$",
         "type": "string"
       },
       "delayedMs": {
+        "example": "0",
         "pattern": "^(0|[1-9][0-9]{0,18})$",
         "type": "string"
       },
       "endMs": {
+        "example": "0",
         "pattern": "^(0|[1-9][0-9]{0,18})$",
         "type": "string"
       },
       "quotaBytes": {
+        "example": "0",
         "pattern": "^(0|[1-9][0-9]{0,18})$",
         "type": "string"
       },
       "spent": {
+        "example": "0",
         "pattern": "^(0|[1-9][0-9]{0,18})$",
         "type": "string"
       }
@@ -4384,14 +4393,17 @@ export const SCHEMAS: Record<string, unknown> = {
         "type": "string"
       },
       "digest": {
+        "example": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         "pattern": "^[a-f0-9]{64}$",
         "type": "string"
       },
       "epoch": {
+        "example": "1",
         "pattern": "^[1-9][0-9]{0,18}$",
         "type": "string"
       },
       "generation": {
+        "example": "1",
         "pattern": "^[1-9][0-9]{0,18}$",
         "type": "string"
       },
@@ -4408,6 +4420,7 @@ export const SCHEMAS: Record<string, unknown> = {
         "type": "integer"
       },
       "transferHash": {
+        "example": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         "pattern": "^[a-f0-9]{64}$",
         "type": "string"
       },
@@ -4449,6 +4462,7 @@ export const SCHEMAS: Record<string, unknown> = {
         "type": "string"
       },
       "enableEpoch": {
+        "example": "1",
         "pattern": "^[1-9][0-9]{0,18}$",
         "type": "string"
       },
@@ -4456,10 +4470,12 @@ export const SCHEMAS: Record<string, unknown> = {
         "type": "boolean"
       },
       "epoch": {
+        "example": "1",
         "pattern": "^[1-9][0-9]{0,18}$",
         "type": "string"
       },
       "generation": {
+        "example": "1",
         "pattern": "^[1-9][0-9]{0,18}$",
         "type": "string"
       },
@@ -4532,10 +4548,12 @@ export const SCHEMAS: Record<string, unknown> = {
         "type": "string"
       },
       "epoch": {
+        "example": "1",
         "pattern": "^[1-9][0-9]{0,18}$",
         "type": "string"
       },
       "generation": {
+        "example": "1",
         "pattern": "^[1-9][0-9]{0,18}$",
         "type": "string"
       },
@@ -4543,6 +4561,7 @@ export const SCHEMAS: Record<string, unknown> = {
         "type": "string"
       },
       "memberRevision": {
+        "example": "1",
         "pattern": "^[1-9][0-9]{0,18}$",
         "type": "string"
       },
@@ -4583,6 +4602,7 @@ export const SCHEMAS: Record<string, unknown> = {
         "type": "string"
       },
       "epoch": {
+        "example": "1",
         "pattern": "^[1-9][0-9]{0,18}$",
         "type": "string"
       },
@@ -4630,6 +4650,7 @@ export const SCHEMAS: Record<string, unknown> = {
         "type": "string"
       },
       "epoch": {
+        "example": "1",
         "pattern": "^[1-9][0-9]{0,18}$",
         "type": "string"
       },
@@ -4637,10 +4658,12 @@ export const SCHEMAS: Record<string, unknown> = {
         "type": "string"
       },
       "receiveMs": {
+        "example": "1",
         "pattern": "^[1-9][0-9]{0,18}$",
         "type": "string"
       },
       "replyMs": {
+        "example": "1",
         "pattern": "^[1-9][0-9]{0,18}$",
         "type": "string"
       },
@@ -4678,6 +4701,7 @@ export const SCHEMAS: Record<string, unknown> = {
         "type": "string"
       },
       "committedFinalSeq": {
+        "example": "1",
         "pattern": "^[1-9][0-9]{0,18}$",
         "type": "string"
       },
@@ -4688,6 +4712,7 @@ export const SCHEMAS: Record<string, unknown> = {
         "type": "string"
       },
       "window": {
+        "example": "0",
         "pattern": "^(0|[1-9][0-9]{0,18})$",
         "type": "string"
       }
@@ -4708,14 +4733,17 @@ export const SCHEMAS: Record<string, unknown> = {
         "type": "string"
       },
       "enableEpoch": {
+        "example": "1",
         "pattern": "^[1-9][0-9]{0,18}$",
         "type": "string"
       },
       "issuedMs": {
+        "example": "1",
         "pattern": "^[1-9][0-9]{0,18}$",
         "type": "string"
       },
       "leaseSeq": {
+        "example": "1",
         "pattern": "^[1-9][0-9]{0,18}$",
         "type": "string"
       },
@@ -4723,26 +4751,32 @@ export const SCHEMAS: Record<string, unknown> = {
         "type": "string"
       },
       "memberRevision": {
+        "example": "1",
         "pattern": "^[1-9][0-9]{0,18}$",
         "type": "string"
       },
       "membership": {
+        "example": "1",
         "pattern": "^[1-9][0-9]{0,18}$",
         "type": "string"
       },
       "offsetMaxMs": {
+        "example": "0",
         "pattern": "^(0|-?([1-9][0-9]{0,2}|1[0-9]{3}|2000))$",
         "type": "string"
       },
       "offsetMinMs": {
+        "example": "0",
         "pattern": "^(0|-?([1-9][0-9]{0,2}|1[0-9]{3}|2000))$",
         "type": "string"
       },
       "untilMs": {
+        "example": "1",
         "pattern": "^[1-9][0-9]{0,18}$",
         "type": "string"
       },
       "window": {
+        "example": "0",
         "pattern": "^(0|[1-9][0-9]{0,18})$",
         "type": "string"
       }
@@ -4766,6 +4800,7 @@ export const SCHEMAS: Record<string, unknown> = {
     "additionalProperties": false,
     "properties": {
       "down": {
+        "example": "0",
         "pattern": "^(0|[1-9][0-9]{0,18})$",
         "type": "string"
       },
@@ -4777,10 +4812,12 @@ export const SCHEMAS: Record<string, unknown> = {
         "type": "string"
       },
       "startMs": {
+        "example": "0",
         "pattern": "^(0|[1-9][0-9]{0,18})$",
         "type": "string"
       },
       "up": {
+        "example": "0",
         "pattern": "^(0|[1-9][0-9]{0,18})$",
         "type": "string"
       }
@@ -4807,6 +4844,7 @@ export const SCHEMAS: Record<string, unknown> = {
         "type": "boolean"
       },
       "expiryTime": {
+        "example": "0",
         "pattern": "^(0|[1-9][0-9]{0,18})$",
         "type": "string"
       },
@@ -4863,6 +4901,7 @@ export const SCHEMAS: Record<string, unknown> = {
         "type": "string"
       },
       "total": {
+        "example": "0",
         "pattern": "^(0|[1-9][0-9]{0,18})$",
         "type": "string"
       },
@@ -4914,6 +4953,7 @@ export const SCHEMAS: Record<string, unknown> = {
         "type": "string"
       },
       "epoch": {
+        "example": "1",
         "pattern": "^[1-9][0-9]{0,18}$",
         "type": "string"
       },
@@ -4951,11 +4991,13 @@ export const SCHEMAS: Record<string, unknown> = {
     "additionalProperties": false,
     "properties": {
       "activationPeriod": {
+        "example": "1",
         "nullable": true,
         "pattern": "^[1-9][0-9]{0,18}$",
         "type": "string"
       },
       "activationVersion": {
+        "example": "0",
         "pattern": "^(0|[1-9][0-9]{0,18})$",
         "type": "string"
       },
@@ -4980,6 +5022,7 @@ export const SCHEMAS: Record<string, unknown> = {
         "type": "string"
       },
       "delayedMs": {
+        "example": "0",
         "pattern": "^(0|[1-9][0-9]{0,18})$",
         "type": "string"
       },
@@ -4987,6 +5030,7 @@ export const SCHEMAS: Record<string, unknown> = {
         "type": "string"
       },
       "endMs": {
+        "example": "0",
         "pattern": "^(0|[1-9][0-9]{0,18})$",
         "type": "string"
       },
@@ -4999,10 +5043,12 @@ export const SCHEMAS: Record<string, unknown> = {
         "type": "string"
       },
       "memberRevision": {
+        "example": "1",
         "pattern": "^[1-9][0-9]{0,18}$",
         "type": "string"
       },
       "membership": {
+        "example": "1",
         "pattern": "^[1-9][0-9]{0,18}$",
         "type": "string"
       },
@@ -5014,6 +5060,7 @@ export const SCHEMAS: Record<string, unknown> = {
         "type": "string"
       },
       "period": {
+        "example": "1",
         "pattern": "^[1-9][0-9]{0,18}$",
         "type": "string"
       },
@@ -5021,6 +5068,7 @@ export const SCHEMAS: Record<string, unknown> = {
         "$ref": "#/components/schemas/LifecyclePolicy"
       },
       "revision": {
+        "example": "1",
         "pattern": "^[1-9][0-9]{0,18}$",
         "type": "string"
       },
@@ -5031,6 +5079,7 @@ export const SCHEMAS: Record<string, unknown> = {
         "type": "array"
       },
       "window": {
+        "example": "0",
         "pattern": "^(0|[1-9][0-9]{0,18})$",
         "type": "string"
       }
@@ -5068,6 +5117,7 @@ export const SCHEMAS: Record<string, unknown> = {
         "type": "string"
       },
       "epoch": {
+        "example": "1",
         "pattern": "^[1-9][0-9]{0,18}$",
         "type": "string"
       },
@@ -5111,6 +5161,7 @@ export const SCHEMAS: Record<string, unknown> = {
         "type": "string"
       },
       "epoch": {
+        "example": "1",
         "pattern": "^[1-9][0-9]{0,18}$",
         "type": "string"
       },
@@ -5137,6 +5188,7 @@ export const SCHEMAS: Record<string, unknown> = {
     "additionalProperties": false,
     "properties": {
       "cap": {
+        "example": "0",
         "pattern": "^(0|[1-9][0-9]{0,18})$",
         "type": "string"
       },
@@ -5151,10 +5203,12 @@ export const SCHEMAS: Record<string, unknown> = {
         "type": "string"
       },
       "quotaBytes": {
+        "example": "0",
         "pattern": "^(0|[1-9][0-9]{0,18})$",
         "type": "string"
       },
       "spent": {
+        "example": "0",
         "pattern": "^(0|[1-9][0-9]{0,18})$",
         "type": "string"
       },
@@ -5182,6 +5236,7 @@ export const SCHEMAS: Record<string, unknown> = {
         "type": "string"
       },
       "seq": {
+        "example": "1",
         "pattern": "^[1-9][0-9]{0,18}$",
         "type": "string"
       },
@@ -5192,6 +5247,7 @@ export const SCHEMAS: Record<string, unknown> = {
         "type": "string"
       },
       "window": {
+        "example": "0",
         "pattern": "^(0|[1-9][0-9]{0,18})$",
         "type": "string"
       }
@@ -5215,6 +5271,7 @@ export const SCHEMAS: Record<string, unknown> = {
         "type": "string"
       },
       "epoch": {
+        "example": "1",
         "pattern": "^[1-9][0-9]{0,18}$",
         "type": "string"
       },
@@ -5251,6 +5308,7 @@ export const SCHEMAS: Record<string, unknown> = {
         "type": "string"
       },
       "removedAtGeneration": {
+        "example": "1",
         "pattern": "^[1-9][0-9]{0,18}$",
         "type": "string"
       }
@@ -5277,6 +5335,7 @@ export const SCHEMAS: Record<string, unknown> = {
         "type": "string"
       },
       "epoch": {
+        "example": "1",
         "pattern": "^[1-9][0-9]{0,18}$",
         "type": "string"
       },
@@ -5293,10 +5352,12 @@ export const SCHEMAS: Record<string, unknown> = {
         "type": "string"
       },
       "receiveMs": {
+        "example": "1",
         "pattern": "^[1-9][0-9]{0,18}$",
         "type": "string"
       },
       "replyMs": {
+        "example": "1",
         "pattern": "^[1-9][0-9]{0,18}$",
         "type": "string"
       },
@@ -5347,6 +5408,7 @@ export const SCHEMAS: Record<string, unknown> = {
         "type": "boolean"
       },
       "drainDueMs": {
+        "example": "0",
         "pattern": "^(0|[1-9][0-9]{0,18})$",
         "type": "string"
       },
@@ -5363,6 +5425,7 @@ export const SCHEMAS: Record<string, unknown> = {
         "type": "string"
       },
       "memberRevision": {
+        "example": "1",
         "pattern": "^[1-9][0-9]{0,18}$",
         "type": "string"
       },
@@ -5385,6 +5448,7 @@ export const SCHEMAS: Record<string, unknown> = {
     "additionalProperties": false,
     "properties": {
       "period": {
+        "example": "1",
         "pattern": "^[1-9][0-9]{0,18}$",
         "type": "string"
       },
@@ -5410,10 +5474,12 @@ export const SCHEMAS: Record<string, unknown> = {
         "type": "string"
       },
       "since": {
+        "example": "1",
         "pattern": "^[1-9][0-9]{0,18}$",
         "type": "string"
       },
       "window": {
+        "example": "0",
         "pattern": "^(0|[1-9][0-9]{0,18})$",
         "type": "string"
       }
@@ -5429,15 +5495,18 @@ export const SCHEMAS: Record<string, unknown> = {
     "additionalProperties": false,
     "properties": {
       "activationPeriod": {
+        "example": "1",
         "nullable": true,
         "pattern": "^[1-9][0-9]{0,18}$",
         "type": "string"
       },
       "activationVersion": {
+        "example": "0",
         "pattern": "^(0|[1-9][0-9]{0,18})$",
         "type": "string"
       },
       "baseSeq": {
+        "example": "0",
         "pattern": "^(0|[1-9][0-9]{0,18})$",
         "type": "string"
       },
@@ -5445,10 +5514,12 @@ export const SCHEMAS: Record<string, unknown> = {
         "type": "string"
       },
       "collectedMs": {
+        "example": "1",
         "pattern": "^[1-9][0-9]{0,18}$",
         "type": "string"
       },
       "down": {
+        "example": "0",
         "pattern": "^(0|[1-9][0-9]{0,18})$",
         "type": "string"
       },
@@ -5456,6 +5527,7 @@ export const SCHEMAS: Record<string, unknown> = {
         "type": "boolean"
       },
       "firstUseMs": {
+        "example": "0",
         "pattern": "^(0|[1-9][0-9]{0,18})$",
         "type": "string"
       },
@@ -5466,14 +5538,17 @@ export const SCHEMAS: Record<string, unknown> = {
         "type": "array"
       },
       "membership": {
+        "example": "1",
         "pattern": "^[1-9][0-9]{0,18}$",
         "type": "string"
       },
       "noUseThroughMs": {
+        "example": "0",
         "pattern": "^(0|[1-9][0-9]{0,18})$",
         "type": "string"
       },
       "seq": {
+        "example": "1",
         "pattern": "^[1-9][0-9]{0,18}$",
         "type": "string"
       },
@@ -5484,10 +5559,12 @@ export const SCHEMAS: Record<string, unknown> = {
         "type": "string"
       },
       "up": {
+        "example": "0",
         "pattern": "^(0|[1-9][0-9]{0,18})$",
         "type": "string"
       },
       "window": {
+        "example": "0",
         "pattern": "^(0|[1-9][0-9]{0,18})$",
         "type": "string"
       }

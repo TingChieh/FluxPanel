@@ -4305,10 +4305,12 @@
         "additionalProperties": false,
         "properties": {
           "digest": {
+            "example": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
             "pattern": "^[a-f0-9]{64}$",
             "type": "string"
           },
           "generation": {
+            "example": "1",
             "pattern": "^[1-9][0-9]{0,18}$",
             "type": "string"
           },
@@ -4338,6 +4340,7 @@
         "additionalProperties": false,
         "properties": {
           "digest": {
+            "example": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
             "pattern": "^[a-f0-9]{64}$",
             "type": "string"
           },
@@ -4359,27 +4362,33 @@
         "additionalProperties": false,
         "properties": {
           "activationPeriod": {
+            "example": "1",
             "nullable": true,
             "pattern": "^[1-9][0-9]{0,18}$",
             "type": "string"
           },
           "activationVersion": {
+            "example": "0",
             "pattern": "^(0|[1-9][0-9]{0,18})$",
             "type": "string"
           },
           "delayedMs": {
+            "example": "0",
             "pattern": "^(0|[1-9][0-9]{0,18})$",
             "type": "string"
           },
           "endMs": {
+            "example": "0",
             "pattern": "^(0|[1-9][0-9]{0,18})$",
             "type": "string"
           },
           "quotaBytes": {
+            "example": "0",
             "pattern": "^(0|[1-9][0-9]{0,18})$",
             "type": "string"
           },
           "spent": {
+            "example": "0",
             "pattern": "^(0|[1-9][0-9]{0,18})$",
             "type": "string"
           }
@@ -4410,14 +4419,17 @@
             "type": "string"
           },
           "digest": {
+            "example": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
             "pattern": "^[a-f0-9]{64}$",
             "type": "string"
           },
           "epoch": {
+            "example": "1",
             "pattern": "^[1-9][0-9]{0,18}$",
             "type": "string"
           },
           "generation": {
+            "example": "1",
             "pattern": "^[1-9][0-9]{0,18}$",
             "type": "string"
           },
@@ -4434,6 +4446,7 @@
             "type": "integer"
           },
           "transferHash": {
+            "example": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
             "pattern": "^[a-f0-9]{64}$",
             "type": "string"
           },
@@ -4475,6 +4488,7 @@
             "type": "string"
           },
           "enableEpoch": {
+            "example": "1",
             "pattern": "^[1-9][0-9]{0,18}$",
             "type": "string"
           },
@@ -4482,10 +4496,12 @@
             "type": "boolean"
           },
           "epoch": {
+            "example": "1",
             "pattern": "^[1-9][0-9]{0,18}$",
             "type": "string"
           },
           "generation": {
+            "example": "1",
             "pattern": "^[1-9][0-9]{0,18}$",
             "type": "string"
           },
@@ -4558,10 +4574,12 @@
             "type": "string"
           },
           "epoch": {
+            "example": "1",
             "pattern": "^[1-9][0-9]{0,18}$",
             "type": "string"
           },
           "generation": {
+            "example": "1",
             "pattern": "^[1-9][0-9]{0,18}$",
             "type": "string"
           },
@@ -4569,6 +4587,7 @@
             "type": "string"
           },
           "memberRevision": {
+            "example": "1",
             "pattern": "^[1-9][0-9]{0,18}$",
             "type": "string"
           },
@@ -4609,6 +4628,7 @@
             "type": "string"
           },
           "epoch": {
+            "example": "1",
             "pattern": "^[1-9][0-9]{0,18}$",
             "type": "string"
           },
@@ -4656,6 +4676,7 @@
             "type": "string"
           },
           "epoch": {
+            "example": "1",
             "pattern": "^[1-9][0-9]{0,18}$",
             "type": "string"
           },
@@ -4663,10 +4684,12 @@
             "type": "string"
           },
           "receiveMs": {
+            "example": "1",
             "pattern": "^[1-9][0-9]{0,18}$",
             "type": "string"
           },
           "replyMs": {
+            "example": "1",
             "pattern": "^[1-9][0-9]{0,18}$",
             "type": "string"
           },
@@ -4704,6 +4727,7 @@
             "type": "string"
           },
           "committedFinalSeq": {
+            "example": "1",
             "pattern": "^[1-9][0-9]{0,18}$",
             "type": "string"
           },
@@ -4714,6 +4738,7 @@
             "type": "string"
           },
           "window": {
+            "example": "0",
             "pattern": "^(0|[1-9][0-9]{0,18})$",
             "type": "string"
           }
@@ -4734,14 +4759,17 @@
             "type": "string"
           },
           "enableEpoch": {
+            "example": "1",
             "pattern": "^[1-9][0-9]{0,18}$",
             "type": "string"
           },
           "issuedMs": {
+            "example": "1",
             "pattern": "^[1-9][0-9]{0,18}$",
             "type": "string"
           },
           "leaseSeq": {
+            "example": "1",
             "pattern": "^[1-9][0-9]{0,18}$",
             "type": "string"
           },
@@ -4749,26 +4777,32 @@
             "type": "string"
           },
           "memberRevision": {
+            "example": "1",
             "pattern": "^[1-9][0-9]{0,18}$",
             "type": "string"
           },
           "membership": {
+            "example": "1",
             "pattern": "^[1-9][0-9]{0,18}$",
             "type": "string"
           },
           "offsetMaxMs": {
+            "example": "0",
             "pattern": "^(0|-?([1-9][0-9]{0,2}|1[0-9]{3}|2000))$",
             "type": "string"
           },
           "offsetMinMs": {
+            "example": "0",
             "pattern": "^(0|-?([1-9][0-9]{0,2}|1[0-9]{3}|2000))$",
             "type": "string"
           },
           "untilMs": {
+            "example": "1",
             "pattern": "^[1-9][0-9]{0,18}$",
             "type": "string"
           },
           "window": {
+            "example": "0",
             "pattern": "^(0|[1-9][0-9]{0,18})$",
             "type": "string"
           }
@@ -4792,6 +4826,7 @@
         "additionalProperties": false,
         "properties": {
           "down": {
+            "example": "0",
             "pattern": "^(0|[1-9][0-9]{0,18})$",
             "type": "string"
           },
@@ -4803,10 +4838,12 @@
             "type": "string"
           },
           "startMs": {
+            "example": "0",
             "pattern": "^(0|[1-9][0-9]{0,18})$",
             "type": "string"
           },
           "up": {
+            "example": "0",
             "pattern": "^(0|[1-9][0-9]{0,18})$",
             "type": "string"
           }
@@ -4833,6 +4870,7 @@
             "type": "boolean"
           },
           "expiryTime": {
+            "example": "0",
             "pattern": "^(0|[1-9][0-9]{0,18})$",
             "type": "string"
           },
@@ -4889,6 +4927,7 @@
             "type": "string"
           },
           "total": {
+            "example": "0",
             "pattern": "^(0|[1-9][0-9]{0,18})$",
             "type": "string"
           },
@@ -4940,6 +4979,7 @@
             "type": "string"
           },
           "epoch": {
+            "example": "1",
             "pattern": "^[1-9][0-9]{0,18}$",
             "type": "string"
           },
@@ -4977,11 +5017,13 @@
         "additionalProperties": false,
         "properties": {
           "activationPeriod": {
+            "example": "1",
             "nullable": true,
             "pattern": "^[1-9][0-9]{0,18}$",
             "type": "string"
           },
           "activationVersion": {
+            "example": "0",
             "pattern": "^(0|[1-9][0-9]{0,18})$",
             "type": "string"
           },
@@ -5006,6 +5048,7 @@
             "type": "string"
           },
           "delayedMs": {
+            "example": "0",
             "pattern": "^(0|[1-9][0-9]{0,18})$",
             "type": "string"
           },
@@ -5013,6 +5056,7 @@
             "type": "string"
           },
           "endMs": {
+            "example": "0",
             "pattern": "^(0|[1-9][0-9]{0,18})$",
             "type": "string"
           },
@@ -5025,10 +5069,12 @@
             "type": "string"
           },
           "memberRevision": {
+            "example": "1",
             "pattern": "^[1-9][0-9]{0,18}$",
             "type": "string"
           },
           "membership": {
+            "example": "1",
             "pattern": "^[1-9][0-9]{0,18}$",
             "type": "string"
           },
@@ -5040,6 +5086,7 @@
             "type": "string"
           },
           "period": {
+            "example": "1",
             "pattern": "^[1-9][0-9]{0,18}$",
             "type": "string"
           },
@@ -5047,6 +5094,7 @@
             "$ref": "#/components/schemas/LifecyclePolicy"
           },
           "revision": {
+            "example": "1",
             "pattern": "^[1-9][0-9]{0,18}$",
             "type": "string"
           },
@@ -5057,6 +5105,7 @@
             "type": "array"
           },
           "window": {
+            "example": "0",
             "pattern": "^(0|[1-9][0-9]{0,18})$",
             "type": "string"
           }
@@ -5094,6 +5143,7 @@
             "type": "string"
           },
           "epoch": {
+            "example": "1",
             "pattern": "^[1-9][0-9]{0,18}$",
             "type": "string"
           },
@@ -5137,6 +5187,7 @@
             "type": "string"
           },
           "epoch": {
+            "example": "1",
             "pattern": "^[1-9][0-9]{0,18}$",
             "type": "string"
           },
@@ -5163,6 +5214,7 @@
         "additionalProperties": false,
         "properties": {
           "cap": {
+            "example": "0",
             "pattern": "^(0|[1-9][0-9]{0,18})$",
             "type": "string"
           },
@@ -5177,10 +5229,12 @@
             "type": "string"
           },
           "quotaBytes": {
+            "example": "0",
             "pattern": "^(0|[1-9][0-9]{0,18})$",
             "type": "string"
           },
           "spent": {
+            "example": "0",
             "pattern": "^(0|[1-9][0-9]{0,18})$",
             "type": "string"
           },
@@ -5208,6 +5262,7 @@
             "type": "string"
           },
           "seq": {
+            "example": "1",
             "pattern": "^[1-9][0-9]{0,18}$",
             "type": "string"
           },
@@ -5218,6 +5273,7 @@
             "type": "string"
           },
           "window": {
+            "example": "0",
             "pattern": "^(0|[1-9][0-9]{0,18})$",
             "type": "string"
           }
@@ -5241,6 +5297,7 @@
             "type": "string"
           },
           "epoch": {
+            "example": "1",
             "pattern": "^[1-9][0-9]{0,18}$",
             "type": "string"
           },
@@ -5277,6 +5334,7 @@
             "type": "string"
           },
           "removedAtGeneration": {
+            "example": "1",
             "pattern": "^[1-9][0-9]{0,18}$",
             "type": "string"
           }
@@ -5303,6 +5361,7 @@
             "type": "string"
           },
           "epoch": {
+            "example": "1",
             "pattern": "^[1-9][0-9]{0,18}$",
             "type": "string"
           },
@@ -5319,10 +5378,12 @@
             "type": "string"
           },
           "receiveMs": {
+            "example": "1",
             "pattern": "^[1-9][0-9]{0,18}$",
             "type": "string"
           },
           "replyMs": {
+            "example": "1",
             "pattern": "^[1-9][0-9]{0,18}$",
             "type": "string"
           },
@@ -5373,6 +5434,7 @@
             "type": "boolean"
           },
           "drainDueMs": {
+            "example": "0",
             "pattern": "^(0|[1-9][0-9]{0,18})$",
             "type": "string"
           },
@@ -5389,6 +5451,7 @@
             "type": "string"
           },
           "memberRevision": {
+            "example": "1",
             "pattern": "^[1-9][0-9]{0,18}$",
             "type": "string"
           },
@@ -5411,6 +5474,7 @@
         "additionalProperties": false,
         "properties": {
           "period": {
+            "example": "1",
             "pattern": "^[1-9][0-9]{0,18}$",
             "type": "string"
           },
@@ -5436,10 +5500,12 @@
             "type": "string"
           },
           "since": {
+            "example": "1",
             "pattern": "^[1-9][0-9]{0,18}$",
             "type": "string"
           },
           "window": {
+            "example": "0",
             "pattern": "^(0|[1-9][0-9]{0,18})$",
             "type": "string"
           }
@@ -5455,15 +5521,18 @@
         "additionalProperties": false,
         "properties": {
           "activationPeriod": {
+            "example": "1",
             "nullable": true,
             "pattern": "^[1-9][0-9]{0,18}$",
             "type": "string"
           },
           "activationVersion": {
+            "example": "0",
             "pattern": "^(0|[1-9][0-9]{0,18})$",
             "type": "string"
           },
           "baseSeq": {
+            "example": "0",
             "pattern": "^(0|[1-9][0-9]{0,18})$",
             "type": "string"
           },
@@ -5471,10 +5540,12 @@
             "type": "string"
           },
           "collectedMs": {
+            "example": "1",
             "pattern": "^[1-9][0-9]{0,18}$",
             "type": "string"
           },
           "down": {
+            "example": "0",
             "pattern": "^(0|[1-9][0-9]{0,18})$",
             "type": "string"
           },
@@ -5482,6 +5553,7 @@
             "type": "boolean"
           },
           "firstUseMs": {
+            "example": "0",
             "pattern": "^(0|[1-9][0-9]{0,18})$",
             "type": "string"
           },
@@ -5492,14 +5564,17 @@
             "type": "array"
           },
           "membership": {
+            "example": "1",
             "pattern": "^[1-9][0-9]{0,18}$",
             "type": "string"
           },
           "noUseThroughMs": {
+            "example": "0",
             "pattern": "^(0|[1-9][0-9]{0,18})$",
             "type": "string"
           },
           "seq": {
+            "example": "1",
             "pattern": "^[1-9][0-9]{0,18}$",
             "type": "string"
           },
@@ -5510,10 +5585,12 @@
             "type": "string"
           },
           "up": {
+            "example": "0",
             "pattern": "^(0|[1-9][0-9]{0,18})$",
             "type": "string"
           },
           "window": {
+            "example": "0",
             "pattern": "^(0|[1-9][0-9]{0,18})$",
             "type": "string"
           }

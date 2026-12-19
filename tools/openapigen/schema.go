@@ -32,18 +32,18 @@ type Field struct {
 	Example  string
 }
 
-func wirePattern(raw string) string {
+func wireConstraints(raw string) (pattern, example string) {
 	switch reflect.StructTag(strings.Trim(raw, "`")).Get("wire") {
 	case "positive":
-		return "^[1-9][0-9]{0,18}$"
+		return "^[1-9][0-9]{0,18}$", "1"
 	case "uint":
-		return "^(0|[1-9][0-9]{0,18})$"
+		return "^(0|[1-9][0-9]{0,18})$", "0"
 	case "offset":
-		return "^(0|-?([1-9][0-9]{0,2}|1[0-9]{3}|2000))$"
+		return "^(0|-?([1-9][0-9]{0,2}|1[0-9]{3}|2000))$", "0"
 	case "digest":
-		return "^[a-f0-9]{64}$"
+		return "^[a-f0-9]{64}$", strings.Repeat("a", 64)
 	}
-	return ""
+	return "", ""
 }
 
 type TypeRef struct {

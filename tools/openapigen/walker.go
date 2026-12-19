@@ -139,6 +139,10 @@ func buildFields(fld *ast.Field, overrides []walkOverride) []Field {
 		tag = fld.Tag.Value
 	}
 	jsonTag, validateTag, exampleTag, gormDash := parseStructTag(tag)
+	pattern, wireExample := wireConstraints(tag)
+	if exampleTag == "" {
+		exampleTag = wireExample
+	}
 	if gormDash && jsonTag == "" {
 		return nil
 	}
@@ -166,7 +170,7 @@ func buildFields(fld *ast.Field, overrides []walkOverride) []Field {
 			}
 		}
 		fields = append(fields, Field{
-			Pattern:  wirePattern(tag),
+			Pattern:  pattern,
 			JSONName: fname,
 			GoName:   n.Name,
 			Type:     t,
