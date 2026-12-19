@@ -112,29 +112,33 @@ signed 64-bit integers for counters and versions, UTC Unix milliseconds for
 instants, and explicit enums. No wraparound. Reject invalid input and
 quarantine persisted inconsistencies. Tables may share a transaction.
 
-| Record and unique key                                                              | Required data and meaning                                                                                                                                                                                                                                                                                                  |
-| ---------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `lifecycle_contract(contractId)`                                                   | Authority tuple, kind, immutable account/client binding, `period`, `revision`, `endMs`, `delayedMs`, nullable `activationPeriod`, activation version and first-use evidence, `policy` (mode, value, zone, cap, quota bytes), `spent`, `stops`, renewal armed flag, schema version. Index due active contracts by deadline. |
-| `lifecycle_member(clientId)`                                                       | Unique current client row, contract ID, membership generation, client revision, `window`, child restrictions, child stop set, immutable source bindings. Link via `client_inbounds` to all inbound IDs. Persist former bindings for late samples.                                                                          |
-| `lifecycle_event(authorityId, epoch, commandId)`                                   | Operator commands and policy transitions only. Request hash, actor, expected versions, event time, before/after, result including zero-effect commands. Never log idle ticks or per-poll samples here. Unique additional purchase key `(contractId, oldPeriod)` on successful renewals.                                    |
-| `usage_cursor(clientId, sourceId, streamId, window)`                               | Highest accepted sequence, cumulative up/down, closed/final status and receipt. Stream binds origin panel GUID and enrollment. Store opening seed separately from earned usage.                                                                                                                                            |
-| `usage_hour(cursorKey, batch, startMs, inboundId, landingTag)`                     | Per-source cumulative hourly subtotals and highest observation sequence. Separate durable pending deltas for the minute flush, keyed by UTC hour, origin node, historical email and landing.                                                                                                                               |
-| `sample_fence(sourceId, collectorEpoch)`                                           | Last committed local sample sequence and digest. One ordered outstanding batch per collector.                                                                                                                                                                                                                              |
-| `lifecycle_account_contribution(parentContractId, parentPeriod, clientId, window)` | Unique key. Directional `bindBaselineUp/Down`, `retainedUp/Down`, membership generation, bound flag and parent reset generation. Keep detached contributions until the parent closes this accounting interval.                                                                                                             |
-| `scheduled_open(clientId, boundaryMs)`                                             | Unique key shared across jobs. Store winning window, command ID and covered causes.                                                                                                                                                                                                                                        |
-| `cutover_unit(unitId)`                                                             | Mode, manifest hash, barrier ID, legacy mapping, transaction checkpoint and seed ACKs.                                                                                                                                                                                                                                     |
-| `desired_inbound(targetId, inboundId)`                                             | Monotonic generation, exact serialized desired content or immutable reference, digest, last acknowledged generation/digest, retry state. Separate replica journal of persisted and runtime-applied generations.                                                                                                            |
-| `replica_fence(authorityId, targetId)`                                             | `authKind`, `apiTokenId` or `mtlsCertSha256`, `pairingState`, one-use pairing nonce hash and deadline, epoch, mode, protocol, boot ID and highest versions.                                                                                                                                                                |
-| `replica_link(inboundId, clientId)` within a fence                                 | Latest attach/removal generation, grant identity, lease sequence and cutoff. Persist inbound generation and enable epoch separately even after deletion.                                                                                                                                                                   |
+| Record and unique key                                                                                     | Required data and meaning                                                                                                                                                                                                                                                                                                  |
+| --------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `lifecycle_contract(contractId)`                                                                          | Authority tuple, kind, immutable account/client binding, `period`, `revision`, `endMs`, `delayedMs`, nullable `activationPeriod`, activation version and first-use evidence, `policy` (mode, value, zone, cap, quota bytes), `spent`, `stops`, renewal armed flag, schema version. Index due active contracts by deadline. |
+| `lifecycle_member(clientId)`                                                                              | Unique current client row, contract ID, membership generation, client revision, `window`, child restrictions, child stop set, immutable source bindings. Link via `client_inbounds` to all inbound IDs. Persist former bindings for late samples.                                                                          |
+| `lifecycle_event(authorityId, epoch, commandId)`                                                          | Operator commands and policy transitions only. Request hash, actor, expected versions, event time, before/after, result including zero-effect commands. Never log idle ticks or per-poll samples here. Unique additional purchase key `(contractId, oldPeriod)` on successful renewals.                                    |
+| `usage_cursor(clientId, sourceId, streamId, window)`                                                      | Highest accepted sequence, cumulative up/down, closed/final status and receipt. Stream binds origin panel GUID and enrollment. Store opening seed separately from earned usage.                                                                                                                                            |
+| `usage_hour(cursorKey, batch, startMs, inboundId, landingTag)`                                            | All key columns are `NOT NULL`. Reserve `""` for missing inbound ID and landing tag (§5.1). Store per-source cumulative hourly subtotals and highest observation sequence. Separate durable pending deltas for the minute flush, keyed by UTC hour, origin node, historical email and landing.                             |
+| `sample_fence(sourceId, collectorEpoch)`                                                                  | Last committed local sample sequence and digest. One ordered outstanding batch per collector.                                                                                                                                                                                                                              |
+| `lifecycle_account_contribution(parentContractId, parentPeriod, parentResetGeneration, clientId, window)` | Unique across all five non-null fields. Store directional `bindBaselineUp/Down`, `retainedUp/Down`, membership generation and bound flag. Preserve closed rows for history.                                                                                                                                                |
+| `scheduled_open(clientId, boundaryMs)`                                                                    | Unique key shared across jobs. Store winning window, command ID and covered causes.                                                                                                                                                                                                                                        |
+| `cutover_unit(unitId)`                                                                                    | Mode, manifest hash, barrier ID, legacy mapping, transaction checkpoint and seed ACKs.                                                                                                                                                                                                                                     |
+| `desired_inbound(targetId, inboundId)`                                                                    | Monotonic generation, exact serialized desired content or immutable reference, digest, last acknowledged generation/digest, retry state. Separate replica journal of persisted and runtime-applied generations.                                                                                                            |
+| `replica_fence(authorityId, targetId)`                                                                    | `authKind`, `apiTokenId` or `mtlsCertSha256`, `pairingState`, one-use pairing nonce hash and deadline, epoch, mode, protocol, boot ID and highest versions.                                                                                                                                                                |
+| `replica_link(inboundId, clientId)` within a fence                                                        | Latest attach/removal generation, grant identity, lease sequence and cutoff. Persist inbound generation and enable epoch separately even after deletion.                                                                                                                                                                   |
 
 `period` starts at 1 and identifies a purchased service interval. `spent`
 starts at 0 for a newly created plan. Each paid step increments both once,
 including audited skipped intervals. `cap=0` means unlimited. Never derive
 `spent` from `period` after migration. `revision` starts at 1 and increases
 once per committed contract decision, including stop-only edits. Increment
-each affected member's revision on any effective policy, membership or
-contract decision, even if its displayed enable stays false. Use this
-member revision to order grants across account changes. Ordinary usage and
+each affected client's `memberRevision` once per committed effective change
+to policy, membership or contract decisions, credentials or client
+parameters (including UUID, password, flow and email), and on link attach,
+detach or reattach. This applies even if displayed enable stays false.
+Reissue grants against the new revision on remaining eligible links.
+Untouched sibling members keep their revisions and leases. Use this member
+revision to order grants across account changes. Ordinary usage and
 heartbeats do not bump policy versions unless they trigger a transition.
 
 `window` is a per-client quota generation, persisted in sync with
@@ -279,26 +283,35 @@ unavailable, defer the move under denial until settled or explicitly
 repaired. Rotate membership and stream IDs on success. Preserve child live
 usage and independent limits.
 
-For each direction let `U` be the child's live window bytes. On bind set
-`bindBaseline = U` and preserve any prior retained value for this parent
-period and window (zero for a fresh key). Charge
+For each direction let `U` be the child's live window bytes. On bind or
+rebind set `bindBaseline = U`. Preserve retained bytes only on an exact
+match of the full key
+`(parentContractId, parentPeriod, parentResetGeneration, clientId, window)`.
+Initialize a new key with zero retained bytes. Charge
 `retained + (U - bindBaseline)` while bound and `retained` while detached.
-At detach add that difference to retained once, mark unbound and clear
-the baseline. Sum contributions across all windows of the current parent
-period and reset generation, including manually stopped children. A child
-reset or audited replacement freezes the old contribution and sets the
-new baseline to the replacement value. Late old-window earned bytes increase
-only the corresponding retained contribution if that parent interval is
-still live. A parent reset increments its reset generation and excludes all
-prior contributions, including detached rows. Parent renewal starts a new
-period. Reinitialize bound baselines after opening new windows. Keep closed
-records for history. On migration preserve verified current parent charges
-as retained amounts and use current child counters as baselines.
+At detach add that difference to retained once on the same key, mark it
+unbound and clear its baseline. Sum contributions across all windows of
+the current parent period and reset generation, including manually
+stopped children. A child reset or audited replacement freezes the old
+contribution and sets the new baseline to the replacement value. Late
+old-window earned bytes increase only the corresponding retained
+contribution if that parent interval is still live. A parent reset closes
+the old generation, including detached rows, and increments
+`parentResetGeneration` atomically. Parent renewal starts a new period.
+Open new windows for bound children and initialize their baselines under
+the new keys. Detached children keep their windows. Never overwrite a
+closed row or carry its bytes into a new generation. On migration
+preserve verified current parent charges as retained amounts and use
+current child counters as baselines.
 
 For example, bind at 100, detach at 130, rebind at 180,
 finish at 190. The parent owes 30 + 10 = 40. The first 100 and intervening
 50 stay outside that parent's quota. A different parent charges only its
 own bound segment.
+
+If the parent resets between detach and rebind, `(P, 1, 0, c1, 5)` retains
+30 historical bytes. Rebinding at 180 creates `(P, 1, 1, c1, 5)` with
+baseline 180 and retained 0. At 190 the current generation owes only 10.
 
 ### 4.3 Time and exact boundaries
 
@@ -428,7 +441,10 @@ A group reset records the current group baseline, never a client reset.
    different content, counter regression at a higher sequence or unknown
    stream is a conflict. Quarantine that stream, preserve the last good
    cursor and deny unsafe grants until repaired. Never interpret a dip as a
-   renewal. Missing intermediate observations are safe for cumulative totals.
+   renewal. Before freezing a report, coalesce any number of local polls
+   while preserving cumulative totals and all hourly subtotals. Once sent,
+   every new report must chain from `baseSeq == cursor.seq`. Skipping a
+   transmitted report would lose its hourly breakdown.
 3. With a higher sequence compute directional delta = new minus cursor.
    Validate the breakdown below. In one transaction upsert cursor, latest
    content digest, lifetime and quota totals, and aggregated pending hourly
@@ -464,10 +480,16 @@ Report cumulative stream totals and `hours` broken down by UTC start,
 issued inbound incarnation and `landingTag` at collection. Each bucket holds
 the cumulative subtotal since `baseSeq`. Check that directional subtotals
 sum exactly to the stream delta. Validate against the historical link and
-landing binding. Use the existing unattributed bucket (empty tag, null
-inbound) only for the measured residual after subtracting attributable
-bytes. Reject over-attribution. Never multiply a shared email total across
-links. Store historical email and map source GUID to node ID at settlement.
+landing binding. Use `inboundId = ""` and `landingTag = ""` only for the
+measured residual after subtracting attributable bytes. Normalize a wire
+`inboundId: null` to `""` before grouping, duplicate checks and upsert.
+Real inbound IDs must be nonempty. SQLite treats NULLs in unique indexes
+as distinct. Use
+`ON CONFLICT(cursorKey, batch, startMs, inboundId, landingTag)` to update
+the one normalized bucket with its cumulative subtotal. Never add a
+replayed subtotal again. Reject over-attribution. Never multiply a shared
+email total across links. Store historical email and map source GUID to
+node ID at settlement.
 Only this path feeds V1 hourly and daily analytics. Exclude V1 from legacy
 `RecordTrafficDelta` and `FetchLandingExport` ingestion, including late
 legacy imports after cutover.
@@ -490,7 +512,7 @@ For local Xray serialize batches with one durable last-sequence fence and
 one pending sample per collector. Never move to the next sample before
 settling its predecessor. Retire closed remote cursors after final receipt
 confirmation and successful history flush. An origin confirms the receipt
-by echoing its committed final sequence in the next snapshot. Keep that
+by echoing `committedFinalSeq` in the next snapshot (§6.1). Keep that
 echo until the receiver advertises its compacted watermark. A stopped
 client can seal a stream without changing its window. On later release
 issue a new zero-based stream ID and keep the client's aggregate intact.
@@ -655,7 +677,19 @@ cursor held 75/18, so sequence 41 contributes exactly 5/2.
   "epoch": "4",
   "targetId": "B",
   "bootId": "b7",
+  "measurementId": "b7-19",
+  "receiveMs": "1800000001100",
+  "replyMs": "1800000001105",
   "applied": [{ "inboundId": "i9", "generation": "58", "digest": "ab12...", "runtime": "denied" }],
+  "finalAcks": [
+    {
+      "clientId": "c7",
+      "sourceId": "B",
+      "streamId": "s2",
+      "window": "11",
+      "committedFinalSeq": "37"
+    }
+  ],
   "usage": [
     {
       "clientId": "c7",
@@ -678,8 +712,15 @@ cursor held 75/18, so sequence 41 contributes exactly 5/2.
           "startMs": "1800000000000",
           "inboundId": "i9",
           "landingTag": "exit-a",
-          "up": "5",
+          "up": "4",
           "down": "2"
+        },
+        {
+          "startMs": "1800000000000",
+          "inboundId": "",
+          "landingTag": "",
+          "up": "1",
+          "down": "0"
         }
       ]
     }
@@ -687,7 +728,13 @@ cursor held 75/18, so sequence 41 contributes exactly 5/2.
 }
 ```
 
-Apply ACK and snapshot share this envelope. The inbound-level
+Apply ACK and snapshot share this envelope. `finalAcks` lists each
+stream/window whose final receipt the origin has durably committed.
+Echo its `committedFinalSeq` until compaction is confirmed. Send an empty
+array if none are pending. The window 11 echo above is independent of the
+window 12 usage report and carries no bytes.
+
+The inbound-level
 `runtime` summarizes its links. Use `pending` for unfinished runtime mutations,
 `ready` if any eligible link awaits a lease, `serving` if one or more
 serve and all other links are correctly denied, otherwise `denied`.
@@ -728,7 +775,7 @@ clientId, membership, memberRevision, window)`. Require both inbound
 `enabled` and member `allow`. Increment `enableEpoch` on every inbound gate
 change, including node disable/re-enable. Revoke affected leases on detach,
 tombstone, policy change, credential change or a gate closing. A new link
-after detach requires a fresh membership or member revision. Keep the
+after detach requires a fresh membership or `memberRevision` (§3.2). Keep the
 lease high watermark across retries. The full inbound generation and
 digest order configuration only. Carry forward every valid lease for an
 unchanged key across sibling edits. Never remove and re-add an unchanged
@@ -747,6 +794,9 @@ the confirmed purchase in §6.1, assuming a later end than `untilMs`.
   "enableEpoch": "2",
   "window": "13",
   "leaseSeq": "1",
+  "measurementId": "b7-19",
+  "offsetMinMs": "-20",
+  "offsetMaxMs": "20",
   "issuedMs": "1800000002000",
   "untilMs": "1800000032000"
 }
@@ -767,10 +817,13 @@ Do not treat transport-only renewal as a policy release.
 
 An inline lease may omit a separate refresh round trip only with an already
 valid clock measurement. Obtain the first measurement during enrollment or
-an authenticated snapshot after reboot. The node sends its receive and
-reply timestamps in responses. The master returns the measurement ID and
-verified interval with the next grant. Require both peers to check the
-measurement belongs to the current boot.
+an authenticated snapshot after reboot. Each measured node response supplies
+a boot-scoped `measurementId`, `receiveMs` (n1) and `replyMs` (n2).
+Each inline or refresh grant echoes that ID and the verified interval
+as signed decimal strings `offsetMinMs` and `offsetMaxMs`. With master
+send time m0 = 1800000001080 and receive time m3 = 1800000001125, the
+example yields [−20, 20] ms. Both peers check the measurement belongs
+to the current boot.
 
 Persist issuance time and sequence before dispatch. Never re-date a queued
 lease. Limit duration to 30 seconds, refresh every 5 seconds and cap at
@@ -910,8 +963,12 @@ Prioritize stop delivery and refresh unchanged grants during staging.
 
 **Startup only.** `internal/database/db.go` installs idempotent empty tables,
 constraints and indexes during `InitDB`. Only a verified empty fresh install
-records `ClientLifecycleV1` once in `runSeeders(true)` and creates native
-V1 units after the rollout gate. Upgrades leave legacy units untouched.
+records `ClientLifecycleV1` once in `runSeeders(true)`. This marker prevents
+repeat seeding and grants no authority to activate V1. The persisted
+`cutover_unit` mode alone determines each unit's writer. Units created
+while the rollout gate is disabled remain legacy even on a marked fresh
+installation. Opening the gate permits new native V1 units. Existing
+legacy units still require the operator workflow below.
 Never infer freshness from an absent marker alone. No upgrade seeder,
 restart, CLI migration or restore may run live backfill. Existing units
 resume their durable mode. A missing marker on existing V1 state requires
