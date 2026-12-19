@@ -428,14 +428,13 @@ func (s *InboundService) autoRenewClients(tx *gorm.DB, mutationBatch *trafficMut
 	// check for time expired
 	var traffics []*xray.ClientTraffic
 	now := time.Now().Unix() * 1000
-	var err error
 
 	// Filter to clients that have at least one local inbound. Using
 	// client_traffics.inbound_id is wrong: it goes stale after an inbound is
 	// deleted/recreated and always points to the first inbound the client was
 	// attached to, so it could be a node inbound even when the client also has
 	// local inbounds. The email-based join through client_inbounds is authoritative.
-	err = tx.Model(xray.ClientTraffic{}).
+	err := tx.Model(xray.ClientTraffic{}).
 		Where("(reset > 0 or reset_day > 0 or reset_weekday > 0) and expiry_time > 0 and expiry_time <= ?", now).
 		// A prepaid plan stops itself: once as many renewals have fired as the
 		// operator allowed, the client is left to expire like any other.
@@ -444,7 +443,7 @@ func (s *InboundService) autoRenewClients(tx *gorm.DB, mutationBatch *trafficMut
 			Select("c.email").
 			Joins("JOIN clients c ON c.id = ci.client_id").
 			Joins("JOIN inbounds i ON i.id = ci.inbound_id").
-			Where("i.node_id IS NULL AND c.account_id IS NULL")).
+			Where("i.node_id IS NULL AND c.account_id IS NULL AND (c.enable OR NOT c.master_renewal_blocked)")).
 		Find(&traffics).Error
 	if err != nil {
 		return false, 0, err
@@ -454,6 +453,11 @@ func (s *InboundService) autoRenewClients(tx *gorm.DB, mutationBatch *trafficMut
 		return false, 0, nil
 	}
 
+	return s.renewLocalPeriods(tx, mutationBatch, traffics, now)
+}
+
+func (s *InboundService) renewLocalPeriods(tx *gorm.DB, mutationBatch *trafficMutationBatch, traffics []*xray.ClientTraffic, now int64) (bool, int64, error) {
+	var err error
 	renewLocation, locErr := (&SettingService{}).GetTimeLocation()
 	if locErr != nil || renewLocation == nil {
 		// Falling back to UTC keeps renewals happening; the alternative is
@@ -603,13 +607,11 @@ func (s *InboundService) autoRenewClients(tx *gorm.DB, mutationBatch *trafficMut
 			logger.Warning("autoRenewClients sync clients: SyncInbound failed", syncErr)
 		}
 	}
-	err = saveInChunks(tx, traffics)
-	if err != nil {
+	if err = startRenewalWindow(tx, renewedEmails, mutationBatch, 0); err != nil {
 		return false, 0, err
 	}
-	// A renewed client starts a fresh quota window: drop the cross-panel rows
-	// too, or the stale pushed totals would re-deplete it immediately.
-	if err = clearGlobalTraffic(tx, renewedEmails...); err != nil {
+	err = saveInChunks(tx, traffics)
+	if err != nil {
 		return false, 0, err
 	}
 	mutationBatch.renewedEmails = append(mutationBatch.renewedEmails, renewedEmails...)
@@ -857,7 +859,7 @@ func (s *InboundService) resetClientTrafficLocked(id int, clientEmail string) (b
 				return err
 			}
 			if err := tx.Model(&model.ClientRecord{}).Where("email = ?", clientEmail).
-				Updates(map[string]any{"enable": true, "updated_at": now}).Error; err != nil {
+				Updates(map[string]any{"enable": true, "auto_disabled": false, "updated_at": now}).Error; err != nil {
 				return err
 			}
 		}

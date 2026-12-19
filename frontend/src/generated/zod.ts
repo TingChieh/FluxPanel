@@ -18,6 +18,9 @@ export type addrFamily = z.infer<typeof addrFamilySchema>;
 export const auditFleetIPsSchema = z.record(z.string(), z.unknown());
 export type auditFleetIPs = z.infer<typeof auditFleetIPsSchema>;
 
+export const nodeRenewalOwnerSchema = z.number().int();
+export type nodeRenewalOwner = z.infer<typeof nodeRenewalOwnerSchema>;
+
 export const staticEgressResolverSchema = z.string();
 export type staticEgressResolver = z.infer<typeof staticEgressResolverSchema>;
 

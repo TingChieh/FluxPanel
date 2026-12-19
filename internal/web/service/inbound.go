@@ -36,6 +36,14 @@ type InboundService struct {
 	// FromNodeSync marks a master push: the row was validated where the operator
 	// acted, and a node that refuses it only falls out of sync.
 	FromNodeSync bool
+	// MasterRenewalHolds lists the pushed clients whose expired lifecycle is only a placeholder
+	// while this node's own renewal is awaited; nil means a master that predates the list.
+	MasterRenewalHolds map[string]bool
+	// MasterAutoStops lists the pushed clients the master stopped automatically (quota or
+	// lifecycle), which a renewal of the same period may lift; nil from an older master.
+	MasterAutoStops map[string]bool
+	// MasterRenewalBlocks names stopped periods the node must leave unchanged.
+	MasterRenewalBlocks map[string]bool
 }
 
 func normalizeTrafficResetDay(day int) int {
@@ -1324,6 +1332,11 @@ func (s *InboundService) AddInbound(inbound *model.Inbound) (*model.Inbound, boo
 		if err := s.clientService.SyncInbound(tx, inbound.Id, clients); err != nil {
 			return err
 		}
+		if s.FromNodeSync {
+			if err := s.markPushedStops(tx, inbound.Settings, inbound.Settings); err != nil {
+				return err
+			}
+		}
 		if _, err := database.CreateHostsFromExternalProxy(tx, inbound.Id, inbound.StreamSettings); err != nil {
 			return err
 		}
@@ -1846,11 +1859,14 @@ func (s *InboundService) UpdateInbound(inbound *model.Inbound) (*model.Inbound, 
 		}
 		running := *stored
 		oldInbound = stored
+		pushedSettings := inbound.Settings
 		// The form posts back the clients and enable it loaded; both have their
 		// own endpoints, so only a master's push may change them here.
 		if !s.FromNodeSync {
 			inbound.Settings = keepStoredClients(inbound.Settings, stored.Settings)
 			inbound.Enable = stored.Enable
+		} else if err := s.keepRenewedClientPeriods(tx, inbound); err != nil {
+			return err
 		}
 		// On the clients actually saved: a protocol switch keeps the stored ones.
 		if err := s.validateUpdatedInboundClients(inbound, stored); err != nil {
@@ -2076,6 +2092,11 @@ func (s *InboundService) UpdateInbound(inbound *model.Inbound) (*model.Inbound, 
 		}
 		if err := s.clientService.SyncInbound(tx, oldInbound.Id, newClients); err != nil {
 			return err
+		}
+		if s.FromNodeSync {
+			if err := s.markPushedStops(tx, pushedSettings, inbound.Settings); err != nil {
+				return err
+			}
 		}
 		if oldInbound.NodeID != nil {
 			if err := (&NodeService{}).MarkNodeDirtyTx(tx, *oldInbound.NodeID); err != nil {

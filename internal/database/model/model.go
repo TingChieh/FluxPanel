@@ -914,6 +914,9 @@ type ClientRecord struct {
 	SyncOrphanedAt int64 `json:"-" gorm:"column:sync_orphaned_at;default:0"`
 	// The node whose merge orphaned the record: only that node may take it back.
 	SyncOrphanedBy int `json:"-" gorm:"column:sync_orphaned_by;default:0"`
+	// A stopped client normally still rolls its period. Only the master knows when
+	// account ownership or an exhausted plan rules that out on a node.
+	MasterRenewalBlocked bool `json:"-" gorm:"not null;default:false"`
 }
 
 func (ClientRecord) TableName() string { return "clients" }

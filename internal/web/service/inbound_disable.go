@@ -114,6 +114,13 @@ func (s *InboundService) disableInvalidClients(tx *gorm.DB, mutationBatch *traff
 		return false, 0, nil, err
 	}
 
+	pending, err := renewalHolds(tx, depletedRows, now)
+	if err != nil {
+		return false, 0, nil, err
+	}
+	depletedRows = slices.DeleteFunc(depletedRows, func(row xray.ClientTraffic) bool {
+		return pending[row.Email] && now-row.ExpiryTime < renewalSyncWait.Milliseconds()
+	})
 	accRows, accEmails, err := collectDepletedAccountRows(tx, now)
 	if err != nil {
 		return false, 0, nil, err
@@ -189,8 +196,20 @@ func (s *InboundService) disableInvalidClients(tx *gorm.DB, mutationBatch *traff
 			return false, 0, nil, mErr
 		}
 		if inbound.NodeID != nil {
+			stops := make(map[string]struct{}, len(emails))
+			for email := range emails {
+				if !pending[email] {
+					stops[email] = struct{}{}
+				}
+			}
+			if len(stops) == 0 {
+				continue
+			}
+			// The node only hears the real stops; a held expiry stays its own to renew.
+			pushed := *oldInbound
+			pushed.Settings, _ = disableSettingsClients(oldInbound.Settings, stops, now/1000*1000)
 			mutationBatch.remotePlans = append(mutationBatch.remotePlans, trafficInboundUpdatePlan{
-				oldInbound: *oldInbound, newInbound: *inbound,
+				oldInbound: *oldInbound, newInbound: pushed,
 			})
 			mutationBatch.addNode(*inbound.NodeID)
 			disabledNodeIDs[*inbound.NodeID] = struct{}{}
@@ -221,20 +240,10 @@ func (s *InboundService) disableInvalidClients(tx *gorm.DB, mutationBatch *traff
 		count += result.RowsAffected
 	}
 
-	if len(accEmails) > 0 {
-		for _, batch := range chunkStrings(accEmails, sqlInChunk) {
-			if err := tx.Model(&model.ClientRecord{}).
-				Where("email IN ? AND enable = ?", batch, true).
-				Updates(map[string]any{"enable": false, "auto_disabled": true, "updated_at": now}).Error; err != nil {
-				return false, count, nil, err
-			}
-		}
-	}
-
 	for _, batch := range chunkStrings(depletedEmails, sqlInChunk) {
 		if err := tx.Model(&model.ClientRecord{}).
-			Where("email IN ?", batch).
-			Updates(map[string]any{"enable": false, "updated_at": now}).Error; err != nil {
+			Where("email IN ? AND enable = ?", batch, true).
+			Updates(map[string]any{"enable": false, "auto_disabled": true, "updated_at": now}).Error; err != nil {
 			return false, count, nil, err
 		}
 	}
@@ -259,12 +268,33 @@ func (s *InboundService) markClientsDisabledInSettings(tx *gorm.DB, inboundID in
 
 	// A blob that does not parse (a node can send one) leaves the settings as they are: the
 	// stats and client rows still disable the client, and one inbound must not stop the tick.
-	members, entries, ok := splitSettingsClients(ib.Settings)
-	if !ok {
+	if _, _, ok := splitSettingsClients(ib.Settings); !ok {
 		logger.Warningf("disable clients: inbound %d settings do not parse; leaving them unchanged", inboundID)
 		return &snapshot, &ib, nil
 	}
-	now := time.Now().Unix() * 1000
+	joined, mutated := disableSettingsClients(ib.Settings, emails, time.Now().Unix()*1000)
+	if !mutated {
+		return &snapshot, &ib, nil
+	}
+	ib.Settings = joined
+	storedSettings, encErr := model.EncryptInboundSettings(ib.Settings)
+	if encErr != nil {
+		return nil, nil, encErr
+	}
+	if err := tx.Model(&model.Inbound{}).Where("id = ?", inboundID).
+		Update("settings", storedSettings).Error; err != nil {
+		return nil, nil, err
+	}
+	// A just-disabled client must leave subscriptions within this tick.
+	InvalidateSubData()
+	return &snapshot, &ib, nil
+}
+
+func disableSettingsClients(settings string, emails map[string]struct{}, now int64) (string, bool) {
+	members, entries, ok := splitSettingsClients(settings)
+	if !ok {
+		return settings, false
+	}
 	mutated := false
 	for i, entry := range entries {
 		c, ok := readSettingsClient(entry)
@@ -292,24 +322,9 @@ func (s *InboundService) markClientsDisabledInSettings(tx *gorm.DB, inboundID in
 		mutated = true
 	}
 	if !mutated {
-		return &snapshot, &ib, nil
+		return settings, false
 	}
-	joined, ok := joinSettingsClients(ib.Settings, members, entries)
-	if !ok {
-		return &snapshot, &ib, nil
-	}
-	ib.Settings = joined
-	storedSettings, encErr := model.EncryptInboundSettings(ib.Settings)
-	if encErr != nil {
-		return nil, nil, encErr
-	}
-	if err := tx.Model(&model.Inbound{}).Where("id = ?", inboundID).
-		Update("settings", storedSettings).Error; err != nil {
-		return nil, nil, err
-	}
-	// A just-disabled client must leave subscriptions within this tick.
-	InvalidateSubData()
-	return &snapshot, &ib, nil
+	return joinSettingsClients(settings, members, entries)
 }
 
 // markClientEnabledInSettings is the re-enable twin of
@@ -396,8 +411,8 @@ func (s *InboundService) DepletedClientEmails(emails []string) (map[string]struc
 	return depleted, nil
 }
 
-// lifecycleDisabledEmails picks, out of switched-off stats rows, the ones that
-// disableInvalidClients cleared; an operator's disable clears the flag as well.
+// lifecycleDisabledEmails picks, out of switched-off stats rows, the ones a renewal may lift:
+// those stopped automatically (auto_disabled). An operator's stop clears that mark.
 func lifecycleDisabledEmails(tx *gorm.DB, rows []xray.ClientTraffic) (map[string]struct{}, error) {
 	emails := make([]string, 0, len(rows))
 	for i := range rows {
@@ -414,11 +429,8 @@ func lifecycleDisabledEmails(tx *gorm.DB, rows []xray.ClientTraffic) (map[string
 	for i := range rows {
 		r := &rows[i]
 		depleted := r.Total > 0 && r.Up+r.Down >= r.Total
-		// The job stamps the record once the deadline has passed (whole seconds
-		// is all a stamp pushed to a node keeps); an operator's disable came earlier.
-		record := records[r.Email]
-		expired := record != nil && r.ExpiryTime > 0 && record.UpdatedAt >= r.ExpiryTime/1000*1000
-		if depleted || expired {
+		// Spent only explains a stop nobody recorded; a record says whose it was.
+		if record := records[r.Email]; record != nil && record.AutoDisabled || record == nil && depleted {
 			disabled[r.Email] = struct{}{}
 		}
 	}

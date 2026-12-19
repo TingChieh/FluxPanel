@@ -486,6 +486,7 @@ func (r *Remote) AddInbound(ctx context.Context, ib *model.Inbound) error {
 		return err
 	}
 	payload := wireInbound(ib, r.node.Id)
+	addRenewalHolds(payload, ib)
 	env, err := r.do(ctx, http.MethodPost, "panel/api/inbounds/add", payload)
 	if err != nil {
 		return err
@@ -530,6 +531,7 @@ func (r *Remote) UpdateInbound(ctx context.Context, oldIb, newIb *model.Inbound)
 		return err
 	}
 	payload := wireInbound(newIb, r.node.Id)
+	addRenewalHolds(payload, newIb)
 	if _, err := r.do(ctx, http.MethodPost, "panel/api/inbounds/update/"+strconv.Itoa(id), payload); err != nil {
 		return err
 	}

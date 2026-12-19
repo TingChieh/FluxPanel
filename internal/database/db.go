@@ -162,6 +162,11 @@ func migrateClientAccountColumns() error {
 			return err
 		}
 	}
+	if !migrator.HasColumn(&model.ClientRecord{}, "master_renewal_blocked") {
+		if err := migrator.AddColumn(&model.ClientRecord{}, "MasterRenewalBlocked"); err != nil {
+			return err
+		}
+	}
 	if !migrator.HasIndex(&model.ClientRecord{}, "idx_clients_account_id") {
 		if err := migrator.CreateIndex(&model.ClientRecord{}, "idx_clients_account_id"); err != nil {
 			return err
@@ -1426,7 +1431,7 @@ func runSeeders(isUsersEmpty bool) error {
 	}
 
 	if empty && isUsersEmpty {
-		seeders := []string{"UserPasswordHash", "ClientsTable", "InboundClientsArrayFix", "InboundClientTgIdFix2", "InboundClientSubIdFix", "FreedomFinalRulesReverseFix", "FreedomFinalRulesPrivateEgressBlock", "UppercaseFreedomFinalRulesFix", "FreedomFinalRuleDelayFix", "InboundRealityFinalmaskTcpStrip", "ApiTokensHash", "LegacyProxySettingsCleanup", "SessionSecretRotation", "OutboundRemovedKeysFix", "FreedomDomainStrategyFix", "DNSOutboundLegacyKeysFix", "DNSOutboundQTypeZeroFix", "WireguardDomainStrategyFix", "XdnsFinalmaskNamesAddrsFix", "UDPHopClientMaskFix", "HostVerifyPeerCertByNameBoolFix", "HostMihomoX25519Reset", "WireguardPeersToClients", "MtprotoSecretsToClients", "NodeInboundsAdopted", "NodeDownNotified", "ResetIpLimitNoFail2ban", "ClientGroupNameTrim", "OwnerlessClientHwidPurge", "ClientForwardedPortsBackfill"}
+		seeders := []string{"UserPasswordHash", "ClientsTable", "InboundClientsArrayFix", "InboundClientTgIdFix2", "InboundClientSubIdFix", "FreedomFinalRulesReverseFix", "FreedomFinalRulesPrivateEgressBlock", "UppercaseFreedomFinalRulesFix", "FreedomFinalRuleDelayFix", "InboundRealityFinalmaskTcpStrip", "ApiTokensHash", "LegacyProxySettingsCleanup", "SessionSecretRotation", "OutboundRemovedKeysFix", "FreedomDomainStrategyFix", "DNSOutboundLegacyKeysFix", "DNSOutboundQTypeZeroFix", "WireguardDomainStrategyFix", "XdnsFinalmaskNamesAddrsFix", "UDPHopClientMaskFix", "HostVerifyPeerCertByNameBoolFix", "HostMihomoX25519Reset", "WireguardPeersToClients", "MtprotoSecretsToClients", "NodeInboundsAdopted", "NodeDownNotified", "ResetIpLimitNoFail2ban", "ClientGroupNameTrim", "OwnerlessClientHwidPurge", "ClientForwardedPortsBackfill", "ClientAutoStopBackfill"}
 		for _, name := range seeders {
 			if err := db.Create(&model.HistoryOfSeeders{SeederName: name}).Error; err != nil {
 				return err
@@ -1615,6 +1620,12 @@ func runSeeders(isUsersEmpty bool) error {
 		}
 	}
 
+	if !slices.Contains(seedersHistory, "ClientAutoStopBackfill") {
+		if err := backfillClientAutoStops(); err != nil {
+			return err
+		}
+	}
+
 	if !slices.Contains(seedersHistory, "ClientGroupNameTrim") {
 		if err := trimClientGroupNames(); err != nil {
 			return err
@@ -1662,6 +1673,21 @@ func seedNodeDownNotified() error {
 		return err
 	}
 	return db.Create(&model.HistoryOfSeeders{SeederName: "NodeDownNotified"}).Error
+}
+
+// backfillClientAutoStops marks the lifecycle stops made before auto_disabled covered them,
+// judged as renewal did then: spent, or stamped at or after the deadline (whole seconds).
+func backfillClientAutoStops() error {
+	return db.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Exec(`UPDATE clients SET auto_disabled = 1
+ WHERE enable = 0 AND auto_disabled = 0 AND account_id IS NULL AND EXISTS (
+ SELECT 1 FROM client_traffics t WHERE t.email = clients.email AND (
+ (t.total > 0 AND t.up + t.down >= t.total) OR
+ (t.expiry_time > 0 AND clients.updated_at >= (t.expiry_time / 1000) * 1000)))`).Error; err != nil {
+			return err
+		}
+		return tx.Create(&model.HistoryOfSeeders{SeederName: "ClientAutoStopBackfill"}).Error
+	})
 }
 
 // backfillEmptyHostGroupIds is idempotent and not seeder-gated: builds that

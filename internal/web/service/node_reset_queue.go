@@ -28,6 +28,31 @@ type nodeEmail struct {
 // queueNodeResets records a reset for every node hosting one of emails (all
 // node-hosted clients when emails is nil) and returns the nodes involved.
 func queueNodeResets(tx *gorm.DB, emails []string) ([]int, error) {
+	pairs, err := hostingNodeEmails(tx, emails)
+	if err != nil || len(pairs) == 0 {
+		return nil, err
+	}
+	now := time.Now().UnixNano()
+	rows := make([]model.NodePendingReset, 0, len(pairs))
+	nodes := make(map[int]struct{})
+	for _, p := range pairs {
+		rows = append(rows, model.NodePendingReset{NodeId: p.NodeId, Email: p.Email, QueuedAt: now})
+		nodes[p.NodeId] = struct{}{}
+	}
+	if err := tx.Clauses(clause.OnConflict{
+		Columns:   []clause.Column{{Name: "node_id"}, {Name: "email"}},
+		DoUpdates: clause.AssignmentColumns([]string{"queued_at"}),
+	}).CreateInBatches(rows, 200).Error; err != nil {
+		return nil, err
+	}
+	ids := make([]int, 0, len(nodes))
+	for id := range nodes {
+		ids = append(ids, id)
+	}
+	return ids, nil
+}
+
+func hostingNodeEmails(tx *gorm.DB, emails []string) ([]nodeEmail, error) {
 	base := func() *gorm.DB {
 		return tx.Table("clients").
 			Select("DISTINCT inbounds.node_id AS node_id, clients.email AS email").
@@ -49,27 +74,7 @@ func queueNodeResets(tx *gorm.DB, emails []string) ([]int, error) {
 			pairs = append(pairs, page...)
 		}
 	}
-	if len(pairs) == 0 {
-		return nil, nil
-	}
-	now := time.Now().UnixNano()
-	rows := make([]model.NodePendingReset, 0, len(pairs))
-	nodes := make(map[int]struct{})
-	for _, p := range pairs {
-		rows = append(rows, model.NodePendingReset{NodeId: p.NodeId, Email: p.Email, QueuedAt: now})
-		nodes[p.NodeId] = struct{}{}
-	}
-	if err := tx.Clauses(clause.OnConflict{
-		Columns:   []clause.Column{{Name: "node_id"}, {Name: "email"}},
-		DoUpdates: clause.AssignmentColumns([]string{"queued_at"}),
-	}).CreateInBatches(rows, 200).Error; err != nil {
-		return nil, err
-	}
-	ids := make([]int, 0, len(nodes))
-	for id := range nodes {
-		ids = append(ids, id)
-	}
-	return ids, nil
+	return pairs, nil
 }
 
 // pendingNodeResetEmails lists the clients whose reset the node still owes.

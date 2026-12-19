@@ -41,6 +41,7 @@ func TestAutoRenewClients_CalendarModeLandsOnTheBillingDay(t *testing.T) {
 	if err := svc.clientService.SyncInbound(nil, ib.Id, clients); err != nil {
 		t.Fatalf("SyncInbound: %v", err)
 	}
+	markLifecycleStopped(t, "cal@x")
 	if err := db.Create(&xray.ClientTraffic{
 		InboundId: ib.Id, Email: "cal@x", Enable: false, Up: 5, Down: 6,
 		ResetDay: 15, ExpiryTime: past.UnixMilli(),
@@ -411,6 +412,7 @@ func TestAutoRenewClients_CalendarModeEndOfMonthExpiryDoesNotConsumeAllowance(t 
 	if err := svc.clientService.SyncInbound(nil, ib.Id, clients); err != nil {
 		t.Fatalf("SyncInbound: %v", err)
 	}
+	markLifecycleStopped(t, "eomcap@x")
 	if err := db.Create(&xray.ClientTraffic{
 		InboundId: ib.Id, Email: "eomcap@x", Enable: false, ResetDay: 1, ResetMax: 1, ResetCount: 0,
 		Up: 7, Down: 8, ExpiryTime: past.UnixMilli(),

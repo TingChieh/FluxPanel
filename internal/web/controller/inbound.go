@@ -11,6 +11,7 @@ import (
 	"github.com/TingChieh/FluxPanel/internal/util/json_util"
 	"github.com/TingChieh/FluxPanel/internal/util/wirecodec"
 	"github.com/TingChieh/FluxPanel/internal/web/middleware"
+	"github.com/TingChieh/FluxPanel/internal/web/runtime"
 	"github.com/TingChieh/FluxPanel/internal/web/service"
 	"github.com/TingChieh/FluxPanel/internal/web/session"
 	"github.com/TingChieh/FluxPanel/internal/web/websocket"
@@ -71,6 +72,13 @@ func (a *InboundController) inboundServiceFor(c *gin.Context) *service.InboundSe
 	// A master enrolled with an admin token (the -getApiToken default) has no
 	// node-sync scope, so it marks every request it sends instead.
 	svc.FromNodeSync = model.IsNodeSyncApiScope(scope) || c.GetHeader(wirecodec.MasterPushHeader) != ""
+	if raw, ok := c.GetPostForm(runtime.RenewalHoldsField); ok && svc.FromNodeSync {
+		svc.MasterRenewalHolds = service.ParseRenewalHolds(raw)
+		if svc.MasterRenewalHolds != nil {
+			svc.MasterAutoStops = service.ParseRenewalHolds(c.PostForm(runtime.RenewalAutoStopsField))
+			svc.MasterRenewalBlocks = service.ParseRenewalHolds(c.PostForm(runtime.RenewalBlockedField))
+		}
+	}
 	return &svc
 }
 
