@@ -1253,6 +1253,503 @@ export const EXAMPLES: Record<string, unknown> = {
       }
     ]
   },
+  "LifecycleApplied": {
+    "digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "generation": "1",
+    "inboundId": "",
+    "runtime": "pending"
+  },
+  "LifecycleApply": {
+    "digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "inbound": {
+      "disableFlow": false,
+      "enable": false,
+      "excludeFromSub": false,
+      "expiryTime": "0",
+      "listen": "",
+      "port": 0,
+      "preserveClientTraffic": false,
+      "protocol": "vless",
+      "remark": "",
+      "settings": "",
+      "shareAddr": "",
+      "shareAddrStrategy": "node",
+      "sniffing": "",
+      "streamSettings": "",
+      "subSortIndex": 0,
+      "tag": "",
+      "total": "0",
+      "trafficReset": "never",
+      "trafficResetDay": 0
+    },
+    "lifecycle": {
+      "authorityId": "",
+      "bootId": "",
+      "enableEpoch": "1",
+      "enabled": false,
+      "epoch": "1",
+      "generation": "1",
+      "inboundId": "",
+      "initialLeases": [
+        {
+          "clientId": "",
+          "enableEpoch": "1",
+          "issuedMs": "1",
+          "leaseSeq": "1",
+          "measurementId": "",
+          "memberRevision": "1",
+          "membership": "1",
+          "offsetMaxMs": "0",
+          "offsetMinMs": "0",
+          "untilMs": "1",
+          "window": "0"
+        }
+      ],
+      "members": [
+        {
+          "activationPeriod": "1",
+          "activationVersion": "0",
+          "allow": false,
+          "armed": false,
+          "child": null,
+          "clientId": "",
+          "contractId": "",
+          "delayedMs": "0",
+          "email": "",
+          "endMs": "0",
+          "kind": "standalone",
+          "memberRevision": "1",
+          "membership": "1",
+          "owner": "master",
+          "period": "1",
+          "policy": {
+            "cap": "0",
+            "mode": "none",
+            "quotaBytes": "0",
+            "spent": "0",
+            "value": 0,
+            "zone": ""
+          },
+          "revision": "1",
+          "stops": [
+            {
+              "period": "1",
+              "reason": "migration_legacy",
+              "scope": "contract",
+              "since": "1",
+              "window": "0"
+            }
+          ],
+          "window": "0"
+        }
+      ],
+      "operation": "replace",
+      "removed": [
+        {
+          "clientId": "",
+          "removedAtGeneration": "1"
+        }
+      ],
+      "targetId": "",
+      "v": 1
+    }
+  },
+  "LifecycleChild": {
+    "activationPeriod": "1",
+    "activationVersion": "0",
+    "delayedMs": "0",
+    "endMs": "0",
+    "quotaBytes": "0",
+    "spent": "0"
+  },
+  "LifecycleChunk": {
+    "authorityId": "",
+    "bootId": "",
+    "count": 0,
+    "data": "",
+    "digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "epoch": "1",
+    "generation": "1",
+    "inboundId": "",
+    "index": 0,
+    "targetId": "",
+    "totalLength": 0,
+    "transferHash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "transferId": "",
+    "v": 1
+  },
+  "LifecycleConfig": {
+    "authorityId": "",
+    "bootId": "",
+    "enableEpoch": "1",
+    "enabled": false,
+    "epoch": "1",
+    "generation": "1",
+    "inboundId": "",
+    "initialLeases": [
+      {
+        "clientId": "",
+        "enableEpoch": "1",
+        "issuedMs": "1",
+        "leaseSeq": "1",
+        "measurementId": "",
+        "memberRevision": "1",
+        "membership": "1",
+        "offsetMaxMs": "0",
+        "offsetMinMs": "0",
+        "untilMs": "1",
+        "window": "0"
+      }
+    ],
+    "members": [
+      {
+        "activationPeriod": "1",
+        "activationVersion": "0",
+        "allow": false,
+        "armed": false,
+        "child": null,
+        "clientId": "",
+        "contractId": "",
+        "delayedMs": "0",
+        "email": "",
+        "endMs": "0",
+        "kind": "standalone",
+        "memberRevision": "1",
+        "membership": "1",
+        "owner": "master",
+        "period": "1",
+        "policy": {
+          "cap": "0",
+          "mode": "none",
+          "quotaBytes": "0",
+          "spent": "0",
+          "value": 0,
+          "zone": ""
+        },
+        "revision": "1",
+        "stops": [
+          {
+            "period": "1",
+            "reason": "migration_legacy",
+            "scope": "contract",
+            "since": "1",
+            "window": "0"
+          }
+        ],
+        "window": "0"
+      }
+    ],
+    "operation": "replace",
+    "removed": [
+      {
+        "clientId": "",
+        "removedAtGeneration": "1"
+      }
+    ],
+    "targetId": "",
+    "v": 1
+  },
+  "LifecycleConflict": {
+    "authorityId": "",
+    "bootId": "",
+    "clientId": "",
+    "epoch": "1",
+    "generation": "1",
+    "inboundId": "",
+    "memberRevision": "1",
+    "targetId": "",
+    "v": 1
+  },
+  "LifecycleEnroll": {
+    "authorityId": "",
+    "capability": "client-lifecycle-v1",
+    "epoch": "1",
+    "nonce": "",
+    "requestId": "",
+    "targetId": "",
+    "v": 1
+  },
+  "LifecycleEnrollment": {
+    "authorityId": "",
+    "bootId": "",
+    "capability": "client-lifecycle-v1",
+    "epoch": "1",
+    "measurementId": "",
+    "receiveMs": "1",
+    "replyMs": "1",
+    "requestId": "",
+    "targetId": "",
+    "v": 1
+  },
+  "LifecycleFinalAck": {
+    "clientId": "",
+    "committedFinalSeq": "1",
+    "sourceId": "",
+    "streamId": "",
+    "window": "0"
+  },
+  "LifecycleGrant": {
+    "clientId": "",
+    "enableEpoch": "1",
+    "issuedMs": "1",
+    "leaseSeq": "1",
+    "measurementId": "",
+    "memberRevision": "1",
+    "membership": "1",
+    "offsetMaxMs": "0",
+    "offsetMinMs": "0",
+    "untilMs": "1",
+    "window": "0"
+  },
+  "LifecycleHour": {
+    "down": "0",
+    "inboundId": null,
+    "landingTag": "",
+    "startMs": "0",
+    "up": "0"
+  },
+  "LifecycleInbound": {
+    "disableFlow": false,
+    "enable": false,
+    "excludeFromSub": false,
+    "expiryTime": "0",
+    "listen": "",
+    "port": 0,
+    "preserveClientTraffic": false,
+    "protocol": "vless",
+    "remark": "",
+    "settings": "",
+    "shareAddr": "",
+    "shareAddrStrategy": "node",
+    "sniffing": "",
+    "streamSettings": "",
+    "subSortIndex": 0,
+    "tag": "",
+    "total": "0",
+    "trafficReset": "never",
+    "trafficResetDay": 0
+  },
+  "LifecycleLease": {
+    "authorityId": "",
+    "bootId": "",
+    "epoch": "1",
+    "grants": [
+      {
+        "clientId": "",
+        "enableEpoch": "1",
+        "issuedMs": "1",
+        "leaseSeq": "1",
+        "measurementId": "",
+        "memberRevision": "1",
+        "membership": "1",
+        "offsetMaxMs": "0",
+        "offsetMinMs": "0",
+        "untilMs": "1",
+        "window": "0"
+      }
+    ],
+    "inboundId": "",
+    "targetId": "",
+    "v": 1
+  },
+  "LifecycleMember": {
+    "activationPeriod": "1",
+    "activationVersion": "0",
+    "allow": false,
+    "armed": false,
+    "child": null,
+    "clientId": "",
+    "contractId": "",
+    "delayedMs": "0",
+    "email": "",
+    "endMs": "0",
+    "kind": "standalone",
+    "memberRevision": "1",
+    "membership": "1",
+    "owner": "master",
+    "period": "1",
+    "policy": {
+      "cap": "0",
+      "mode": "none",
+      "quotaBytes": "0",
+      "spent": "0",
+      "value": 0,
+      "zone": ""
+    },
+    "revision": "1",
+    "stops": [
+      {
+        "period": "1",
+        "reason": "migration_legacy",
+        "scope": "contract",
+        "since": "1",
+        "window": "0"
+      }
+    ],
+    "window": "0"
+  },
+  "LifecycleMissing": {
+    "authorityId": "",
+    "bootId": "",
+    "epoch": "1",
+    "missing": [
+      0
+    ],
+    "targetId": "",
+    "transferId": "",
+    "v": 1
+  },
+  "LifecyclePeer": {
+    "authorityId": "",
+    "bootId": "",
+    "epoch": "1",
+    "targetId": "",
+    "v": 1
+  },
+  "LifecyclePolicy": {
+    "cap": "0",
+    "mode": "none",
+    "quotaBytes": "0",
+    "spent": "0",
+    "value": 0,
+    "zone": ""
+  },
+  "LifecycleReceipt": {
+    "clientId": "",
+    "seq": "1",
+    "sourceId": "",
+    "streamId": "",
+    "window": "0"
+  },
+  "LifecycleReceipts": {
+    "authorityId": "",
+    "bootId": "",
+    "epoch": "1",
+    "receipts": [
+      {
+        "clientId": "",
+        "seq": "1",
+        "sourceId": "",
+        "streamId": "",
+        "window": "0"
+      }
+    ],
+    "targetId": "",
+    "v": 1
+  },
+  "LifecycleRemoval": {
+    "clientId": "",
+    "removedAtGeneration": "1"
+  },
+  "LifecycleSnapshot": {
+    "applied": [
+      {
+        "digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "generation": "1",
+        "inboundId": "",
+        "runtime": "pending"
+      }
+    ],
+    "authorityId": "",
+    "bootId": "",
+    "epoch": "1",
+    "finalAcks": [
+      {
+        "clientId": "",
+        "committedFinalSeq": "1",
+        "sourceId": "",
+        "streamId": "",
+        "window": "0"
+      }
+    ],
+    "measurementId": "",
+    "next": "",
+    "receiveMs": "1",
+    "replyMs": "1",
+    "statuses": [
+      {
+        "clientId": "",
+        "credentialRemoved": false,
+        "drainDueMs": "0",
+        "drainState": "pending",
+        "inboundId": "",
+        "memberRevision": "1",
+        "reason": ""
+      }
+    ],
+    "targetId": "",
+    "usage": [
+      {
+        "activationPeriod": "1",
+        "activationVersion": "0",
+        "baseSeq": "0",
+        "clientId": "",
+        "collectedMs": "1",
+        "down": "0",
+        "final": false,
+        "firstUseMs": "0",
+        "hours": [
+          {
+            "down": "0",
+            "inboundId": null,
+            "landingTag": "",
+            "startMs": "0",
+            "up": "0"
+          }
+        ],
+        "membership": "1",
+        "noUseThroughMs": "0",
+        "seq": "1",
+        "sourceId": "",
+        "streamId": "",
+        "up": "0",
+        "window": "0"
+      }
+    ],
+    "v": 1
+  },
+  "LifecycleStatus": {
+    "clientId": "",
+    "credentialRemoved": false,
+    "drainDueMs": "0",
+    "drainState": "pending",
+    "inboundId": "",
+    "memberRevision": "1",
+    "reason": ""
+  },
+  "LifecycleStop": {
+    "period": "1",
+    "reason": "migration_legacy",
+    "scope": "contract",
+    "since": "1",
+    "window": "0"
+  },
+  "LifecycleUsage": {
+    "activationPeriod": "1",
+    "activationVersion": "0",
+    "baseSeq": "0",
+    "clientId": "",
+    "collectedMs": "1",
+    "down": "0",
+    "final": false,
+    "firstUseMs": "0",
+    "hours": [
+      {
+        "down": "0",
+        "inboundId": null,
+        "landingTag": "",
+        "startMs": "0",
+        "up": "0"
+      }
+    ],
+    "membership": "1",
+    "noUseThroughMs": "0",
+    "seq": "1",
+    "sourceId": "",
+    "streamId": "",
+    "up": "0",
+    "window": "0"
+  },
   "LiveSpeed": {
     "down": 1048576,
     "up": 131072

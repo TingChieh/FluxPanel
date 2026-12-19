@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/TingChieh/FluxPanel/internal/database/model"
+	"github.com/TingChieh/FluxPanel/internal/util/wirecodec"
 	"github.com/TingChieh/FluxPanel/internal/web/middleware"
 	"github.com/TingChieh/FluxPanel/internal/web/service/panel"
 	"github.com/TingChieh/FluxPanel/internal/web/session"
@@ -44,11 +45,16 @@ func (a *APIController) checkAPIAuth(c *gin.Context) {
 	if after, ok := strings.CutPrefix(c.GetHeader("Authorization"), "Bearer "); ok {
 		if row, matched := a.apiTokenService.MatchToken(after); matched {
 			matchedScope = row.Scope
+			c.Set("api_token_id", row.Id)
+			c.Set("api_original_scope", row.Scope)
 		}
 	}
 	// Verified mTLS keeps its historical node-sync identity. Only an explicit
 	// node-admin bearer elevates it to panel-administration authority.
 	if c.Request.TLS != nil && len(c.Request.TLS.VerifiedChains) > 0 {
+		if chain := c.Request.TLS.VerifiedChains[0]; len(chain) > 0 && chain[0] != nil && len(chain[0].Raw) > 0 {
+			c.Set("api_verified_leaf", wirecodec.Sha256Hex(chain[0].Raw))
+		}
 		scope := model.ApiScopeNodeSync
 		if matchedScope == model.ApiScopeNodeAdmin {
 			scope = model.ApiScopeNodeAdmin
@@ -95,6 +101,11 @@ var monitorScopeAllow = map[string]struct{}{
 // nodeSyncScopeAllow is the node-sync route/method allowlist relative to
 // /panel/api; Gin patterns prevent concrete parameters broadening authority.
 var nodeSyncScopeAllow = map[string]map[string]struct{}{
+	"/node/lifecycle/v1/enroll":    {http.MethodPost: {}},
+	"/node/lifecycle/v1/apply":     {http.MethodPost: {}},
+	"/node/lifecycle/v1/lease":     {http.MethodPost: {}},
+	"/node/lifecycle/v1/snapshot":  {http.MethodGet: {}},
+	"/node/lifecycle/v1/receipts":  {http.MethodPost: {}},
 	"/server/status":               {http.MethodGet: {}},
 	"/inbounds/list":               {http.MethodGet: {}},
 	"/inbounds/add":                {http.MethodPost: {}},
@@ -196,15 +207,26 @@ func relAPIPath(fullPath string) string {
 
 // initRouter sets up the API routes for inbounds, server, and other endpoints.
 func (a *APIController) initRouter(g *gin.RouterGroup) {
+	api := a.authenticatedAPI(g)
+	a.panelRoutes(api)
+}
+
+func (a *APIController) authenticatedAPI(g *gin.RouterGroup) *gin.RouterGroup {
 	// Main API group
 	api := g.Group("/panel/api")
 	api.Use(a.checkAPIAuth)
 	api.Use(a.enforceTokenScope)
+	api.Use(requireLifecyclePrincipal)
 	// Decode + verify the node config envelope (zstd + X-Config-Sha256) and
 	// advertise support, before CSRF/handlers read the body.
 	api.Use(middleware.ConfigEnvelopeMiddleware())
 	api.Use(middleware.CSRFMiddleware(getRemoteIp))
+	api.Use(rejectLifecycleFields)
+	lifecycleRoutes(api.Group("/node/lifecycle/v1"))
+	return api
+}
 
+func (a *APIController) panelRoutes(api *gin.RouterGroup) {
 	api.GET("/openapi.json", ServeOpenAPISpec)
 
 	// Inbounds API

@@ -54,6 +54,9 @@ func (g *schemaGen) objectSchema(s Schema) map[string]any {
 		}
 	}
 	obj := map[string]any{"type": "object", "properties": props}
+	if s.Strict {
+		obj["additionalProperties"] = false
+	}
 	if len(required) > 0 {
 		sort.Strings(required)
 		obj["required"] = required
@@ -66,6 +69,9 @@ func (g *schemaGen) objectSchema(s Schema) map[string]any {
 
 func (g *schemaGen) fieldSchema(f Field) map[string]any {
 	sch := g.typeSchema(f.Type)
+	if f.Pattern != "" {
+		sch["pattern"] = f.Pattern
+	}
 	if ref, ok := sch["$ref"]; ok {
 		if f.Doc == "" && f.Example == "" {
 			return sch

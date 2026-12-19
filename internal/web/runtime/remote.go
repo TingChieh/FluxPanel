@@ -20,6 +20,7 @@ import (
 
 	"github.com/TingChieh/FluxPanel/internal/crypto/nodetoken"
 	"github.com/TingChieh/FluxPanel/internal/database/model"
+	"github.com/TingChieh/FluxPanel/internal/lifecycle"
 	"github.com/TingChieh/FluxPanel/internal/logger"
 	"github.com/TingChieh/FluxPanel/internal/util/json_util"
 	"github.com/TingChieh/FluxPanel/internal/util/netsafe"
@@ -95,7 +96,8 @@ type Remote struct {
 	// it, so they keep receiving plain bodies (mixed-version safe).
 	supportsZstd bool
 	// nodeCaps is nil until the first response, even if that response advertises no capabilities.
-	nodeCaps []string
+	nodeCaps     []string
+	legacyFenced bool
 
 	// Per-node client honoring the TLS verify mode, built once and reused; a
 	// node config change drops the cached Remote so the next one rebuilds it.
@@ -183,6 +185,12 @@ func (r *Remote) baseURL() (string, error) {
 }
 
 func (r *Remote) do(ctx context.Context, method, path string, body any) (*envelope, error) {
+	r.mu.RLock()
+	fenced := r.legacyFenced
+	r.mu.RUnlock()
+	if fenced && method != http.MethodGet && (strings.HasPrefix(path, "panel/api/clients/") || strings.HasPrefix(path, "panel/api/inbounds/") || strings.HasPrefix(path, "panel/api/accounts/")) {
+		return nil, lifecycle.ErrConflict
+	}
 	// mtls nodes authenticate via the client certificate, so a bearer token is
 	// optional for them; every other mode still requires one.
 	if r.node.ApiToken == "" && r.node.TlsVerifyMode != "mtls" {
@@ -301,6 +309,16 @@ func (r *Remote) do(ctx context.Context, method, path string, body any) (*envelo
 	if !env.Success {
 		env.Msg = truncateNodeMessage(env.Msg)
 		return &env, &remoteAPIError{msg: env.Msg}
+	}
+	if path == "panel/api/inbounds/list" && lifecycle.HasReservedJSON(env.Obj) {
+		// A mixed catalog is unsafe even for cached lookups and reset-all.
+		r.mu.Lock()
+		r.legacyFenced = true
+		clear(r.remoteIDByTag)
+		clear(r.pushedFP)
+		clear(r.adoptedAliases)
+		r.mu.Unlock()
+		return nil, lifecycle.ErrConflict
 	}
 	return &env, nil
 }

@@ -7,6 +7,7 @@ import (
 )
 
 type Runtime interface {
+	LifecycleRPC
 	Name() string
 
 	AddInbound(ctx context.Context, ib *model.Inbound) error

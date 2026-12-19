@@ -3,6 +3,7 @@ export type GeoKind = string;
 export type OnlineAPISupport = number;
 export type ProcessState = string;
 export type Protocol = string;
+export type StopReason = string;
 export type addrFamily = number;
 export type auditFleetIPs = Record<string, unknown>;
 export type staticEgressResolver = string;
@@ -945,6 +946,282 @@ export interface LandingAliasConfig {
 
 export interface LandingAliasSaveRequest {
   aliases: LandingAlias[];
+}
+
+export interface LifecycleApplied {
+  digest: string;
+  generation: string;
+  inboundId: string;
+  runtime: string;
+}
+
+export interface LifecycleApply {
+  digest: string;
+  inbound: LifecycleInbound;
+  lifecycle: LifecycleConfig;
+}
+
+export interface LifecycleChild {
+  activationPeriod: string | null;
+  activationVersion: string;
+  delayedMs: string;
+  endMs: string;
+  quotaBytes: string;
+  spent: string;
+}
+
+export interface LifecycleChunk {
+  authorityId: string;
+  bootId: string;
+  count: number;
+  data: string;
+  digest: string;
+  epoch: string;
+  generation: string;
+  inboundId: string;
+  index: number;
+  targetId: string;
+  totalLength: number;
+  transferHash: string;
+  transferId: string;
+  v: number;
+}
+
+export interface LifecycleConfig {
+  authorityId: string;
+  bootId: string;
+  enableEpoch: string;
+  enabled: boolean;
+  epoch: string;
+  generation: string;
+  inboundId: string;
+  initialLeases: LifecycleGrant[];
+  members: LifecycleMember[];
+  operation: string;
+  removed: LifecycleRemoval[];
+  targetId: string;
+  v: number;
+}
+
+export interface LifecycleConflict {
+  authorityId: string;
+  bootId: string;
+  clientId: string;
+  epoch: string;
+  generation: string;
+  inboundId: string;
+  memberRevision: string;
+  targetId: string;
+  v: number;
+}
+
+export interface LifecycleEnroll {
+  authorityId: string;
+  capability: string;
+  epoch: string;
+  nonce: string;
+  requestId: string;
+  targetId: string;
+  v: number;
+}
+
+export interface LifecycleEnrollment {
+  authorityId: string;
+  bootId: string;
+  capability: string;
+  epoch: string;
+  measurementId: string;
+  receiveMs: string;
+  replyMs: string;
+  requestId: string;
+  targetId: string;
+  v: number;
+}
+
+export interface LifecycleFinalAck {
+  clientId: string;
+  committedFinalSeq: string;
+  sourceId: string;
+  streamId: string;
+  window: string;
+}
+
+export interface LifecycleGrant {
+  clientId: string;
+  enableEpoch: string;
+  issuedMs: string;
+  leaseSeq: string;
+  measurementId: string;
+  memberRevision: string;
+  membership: string;
+  offsetMaxMs: string;
+  offsetMinMs: string;
+  untilMs: string;
+  window: string;
+}
+
+export interface LifecycleHour {
+  down: string;
+  inboundId: string | null;
+  landingTag: string;
+  startMs: string;
+  up: string;
+}
+
+export interface LifecycleInbound {
+  disableFlow: boolean;
+  enable: boolean;
+  excludeFromSub: boolean;
+  expiryTime: string;
+  listen: string;
+  port: number;
+  preserveClientTraffic: boolean;
+  protocol: string;
+  remark: string;
+  settings: string;
+  shareAddr: string;
+  shareAddrStrategy: string;
+  sniffing: string;
+  streamSettings: string;
+  subSortIndex: number;
+  tag: string;
+  total: string;
+  trafficReset: string;
+  trafficResetDay: number;
+}
+
+export interface LifecycleLease {
+  authorityId: string;
+  bootId: string;
+  epoch: string;
+  grants: LifecycleGrant[];
+  inboundId: string;
+  targetId: string;
+  v: number;
+}
+
+export interface LifecycleMember {
+  activationPeriod: string | null;
+  activationVersion: string;
+  allow: boolean;
+  armed: boolean;
+  child: LifecycleChild | null;
+  clientId: string;
+  contractId: string;
+  delayedMs: string;
+  email: string;
+  endMs: string;
+  kind: string;
+  memberRevision: string;
+  membership: string;
+  owner: string;
+  period: string;
+  policy: LifecyclePolicy;
+  revision: string;
+  stops: LifecycleStop[];
+  window: string;
+}
+
+export interface LifecycleMissing {
+  authorityId: string;
+  bootId: string;
+  epoch: string;
+  missing: number[];
+  targetId: string;
+  transferId: string;
+  v: number;
+}
+
+export interface LifecyclePeer {
+  authorityId: string;
+  bootId: string;
+  epoch: string;
+  targetId: string;
+  v: number;
+}
+
+export interface LifecyclePolicy {
+  cap: string;
+  mode: string;
+  quotaBytes: string;
+  spent: string;
+  value: number;
+  zone: string;
+}
+
+export interface LifecycleReceipt {
+  clientId: string;
+  seq: string;
+  sourceId: string;
+  streamId: string;
+  window: string;
+}
+
+export interface LifecycleReceipts {
+  authorityId: string;
+  bootId: string;
+  epoch: string;
+  receipts: LifecycleReceipt[];
+  targetId: string;
+  v: number;
+}
+
+export interface LifecycleRemoval {
+  clientId: string;
+  removedAtGeneration: string;
+}
+
+export interface LifecycleSnapshot {
+  applied: LifecycleApplied[];
+  authorityId: string;
+  bootId: string;
+  epoch: string;
+  finalAcks: LifecycleFinalAck[];
+  measurementId: string;
+  next?: string;
+  receiveMs: string;
+  replyMs: string;
+  statuses?: LifecycleStatus[];
+  targetId: string;
+  usage: LifecycleUsage[];
+  v: number;
+}
+
+export interface LifecycleStatus {
+  clientId: string;
+  credentialRemoved: boolean;
+  drainDueMs: string;
+  drainState: string;
+  inboundId: string;
+  memberRevision: string;
+  reason: string;
+}
+
+export interface LifecycleStop {
+  period?: string;
+  reason: StopReason;
+  scope: string;
+  since: string;
+  window?: string;
+}
+
+export interface LifecycleUsage {
+  activationPeriod: string | null;
+  activationVersion: string;
+  baseSeq: string;
+  clientId: string;
+  collectedMs: string;
+  down: string;
+  final: boolean;
+  firstUseMs: string;
+  hours: LifecycleHour[];
+  membership: string;
+  noUseThroughMs: string;
+  seq: string;
+  sourceId: string;
+  streamId: string;
+  up: string;
+  window: string;
 }
 
 export interface LiveSpeed {
