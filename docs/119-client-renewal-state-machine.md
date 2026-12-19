@@ -1,17 +1,17 @@
 # 119 · Client renewal and lifecycle state machine
 
-**Proposed for owner review.** Design only, based on `main` at
+**Owner-approved decisions (2026-12-20).** Design only, based on `main` at
 `c7edc34b00d80431ab43f16e0b69c3175e49ff0f`. [PR #82](https://github.com/TingChieh/FluxPanel/pull/82)
 is frozen at `3067f677ced0f4bea134153b9c832de1d40dfca9`. Use its failures as
 regression cases. Start each implementation phase from reviewed mainline work.
 
-**Decision proposed** — One panel commits each contract's renewal, even when
+**Design** — One panel commits each contract's renewal, even when
 all its inbounds are remote. Replicas enforce a complete, versioned decision
 and report their own bytes. Changing access, buying periods and clearing usage
 are three different operations. A disconnected replica can lose availability.
 It cannot extend its own deadline or consume another allowance.
 
-Read §2 for decisions needing approval, §§3–6 for the implementation contract,
+Read §2 for the approved decisions, §§3–6 for the implementation contract,
 §7 for cutover and recovery, and §§8–10 for the review record, tests and delivery.
 
 ## 1. Failure model on main
@@ -38,33 +38,29 @@ Absence could mean release, old peer, filtered manual stop or partial write.
 A two-minute hold cannot decide which writer paid, recover lost bytes or
 order a revocation. Adding another flag still leaves two renewal writers.
 
-## 2. Open owner decisions
+## 2. Owner-approved decisions
 
-These are **product choices requiring explicit owner approval**. The rest of
-this proposal uses the recommended column so the alternatives have observable
-costs. Record approval or amend the affected rows and tests **before
-implementation**. The Phase 1 schema and protocol encode D3, D4, D6, D7, D8 and
-D10. Obtain explicit owner approval for D3, D4, D6 and D8 before Phase 1, and
-for D1–D11 before Phase 2; D7 and D10 are already approved. Any earlier work
-depending on another decision must obtain that approval first. Record each
+On 2026-12-20 the owner approved all recommended values for **D1–D11** as
+written. The Phase 1 schema and protocol encode D3, D4, D6, D7, D8 and D10.
+Phase 1 may begin after [PR #83](https://github.com/TingChieh/FluxPanel/pull/83)
+merges into `main`. AI agents may collaborate under the same gates (§§9–10).
+
+If a decision changes, update the affected rows and tests and record the
 chosen value, reviewer and date. Unresolved choices block affected work.
 
-The owner approved D7 and D10 as written on 2026-12-20. D1–D6, D8, D9 and D11
-remain **unapproved** and still block the phases that depend on them.
-
-| ID                       | Recommended semantics                                                                                                                                                               | Consequence or alternative requiring a decision                                                                                                                             | Status                        |
+| ID                       | Recommended semantics                                                                                                                                                               | Consequences and alternatives                                                                                                                                               | Status                        |
 | ------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------- |
-| D1 · Pauses              | Manual stop and disabled account suspend automatic purchase. Expired pauses require an explicit new deadline or confirmed catch-up on resume.                                       | Changes cases where main advances a disabled client. Continuing paid time while paused would consume allowances.                                                            | Unapproved                    |
-| D2 · Missed periods      | Charge one per elapsed boundary only if the entire catch-up reaches a live period. No partial charge. Paid time follows the calendar even during an outage of serving nodes.        | Main can spend the remaining cap while still expired. Charging only for delivered service would require a different billing anchor and confirmation protocol.               | Unapproved                    |
-| D3 · Disconnection       | Require renewable 30-second authority leases on managed replicas, refreshed every 5 seconds. Budget 2 seconds for clock uncertainty.                                                | A partition interrupts service even on unlimited plans. Longer leases extend exposure to undelivered stops. Immediate remote revocation under partition cannot be promised. | Unapproved                    |
-| D4 · Account membership  | Keep child limits as additional restrictions. Parent alone buys periods. Unbind leaves a manual stop pending a reviewed standalone plan.                                            | Unbinding may interrupt access. Automatically restoring an earlier standalone plan risks reviving a revoked credential.                                                     | Unapproved                    |
-| D5 · Legacy and repairs  | Quarantine ambiguous stops and unsupported shared ownership. Require reviewed evidence for credits or release.                                                                      | Operators must resolve exceptions. Inferring automatic stops would reduce work at the cost of possible access restoration.                                                  | Unapproved                    |
-| D6 · Quota enforcement   | Master aggregates sampled usage. Replicas enforce local limits and grant denial. No replica global overlay.                                                                         | Concurrent sources may overshoot. Strict ceilings require byte reservations and data-plane enforcement.                                                                     | Unapproved                    |
+| D1 · Pauses              | Manual stop and disabled account suspend automatic purchase. Expired pauses require an explicit new deadline or confirmed catch-up on resume.                                       | Changes cases where main advances a disabled client. Continuing paid time while paused would consume allowances.                                                            | **Owner-approved 2026-12-20** |
+| D2 · Missed periods      | Charge one per elapsed boundary only if the entire catch-up reaches a live period. No partial charge. Paid time follows the calendar even during an outage of serving nodes.        | Main can spend the remaining cap while still expired. Charging only for delivered service would require a different billing anchor and confirmation protocol.               | **Owner-approved 2026-12-20** |
+| D3 · Disconnection       | Require renewable 30-second authority leases on managed replicas, refreshed every 5 seconds. Budget 2 seconds for clock uncertainty.                                                | A partition interrupts service even on unlimited plans. Longer leases extend exposure to undelivered stops. Immediate remote revocation under partition cannot be promised. | **Owner-approved 2026-12-20** |
+| D4 · Account membership  | Keep child limits as additional restrictions. Parent alone buys periods. Unbind leaves a manual stop pending a reviewed standalone plan.                                            | Unbinding may interrupt access. Automatically restoring an earlier standalone plan risks reviving a revoked credential.                                                     | **Owner-approved 2026-12-20** |
+| D5 · Legacy and repairs  | Quarantine ambiguous stops and unsupported shared ownership. Require reviewed evidence for credits or release.                                                                      | Operators must resolve exceptions. Inferring automatic stops would reduce work at the cost of possible access restoration.                                                  | **Owner-approved 2026-12-20** |
+| D6 · Quota enforcement   | Master aggregates sampled usage. Replicas enforce local limits and grant denial. No replica global overlay.                                                                         | Concurrent sources may overshoot. Strict ceilings require byte reservations and data-plane enforcement.                                                                     | **Owner-approved 2026-12-20** |
 | D7 · Session teardown    | Revoke credentials immediately. For actual withdrawals restart the shared core immediately if `RestartXrayOnClientDisable` is on, otherwise coalesce for at most 30 seconds (§6.2). | This overrides indefinite drain when off. All co-hosted sessions drop on restart. No stall guarantee.                                                                       | **Owner-approved 2026-12-20** |
-| D8 · Account attribution | Charge only bytes earned while bound. Preserve prior contributions until parent reset or renewal.                                                                                   | Prior standalone and intervening usage do not follow a client into an account.                                                                                              | Unapproved                    |
-| D9 · Bulk deletion       | Allow only terminal exhausted or unscheduled expired standalone clients with settled usage (§4.2).                                                                                  | Quota-only and truncated stops require explicit review.                                                                                                                     | Unapproved                    |
+| D8 · Account attribution | Charge only bytes earned while bound. Preserve prior contributions until parent reset or renewal.                                                                                   | Prior standalone and intervening usage do not follow a client into an account.                                                                                              | **Owner-approved 2026-12-20** |
+| D9 · Bulk deletion       | Allow only terminal exhausted or unscheduled expired standalone clients with settled usage (§4.2).                                                                                  | Quota-only and truncated stops require explicit review.                                                                                                                     | **Owner-approved 2026-12-20** |
 | D10 · Maintenance        | Keep D3 fixed with no maintenance extension. Drain or announce downtime before master work.                                                                                         | At most 28 seconds of nominal usable lease remain after issue, less after transit or missed refreshes. Longer maintenance denies new connections and can trigger D7.        | **Owner-approved 2026-12-20** |
-| D11 · Disabled nodes     | `Node.Enable=false` withdraws grants. A configured link still consumes calendar allowances under D2. Require a separate client/account pause to suspend billing.                    | Even a remote-only contract on a disabled node can spend. Show this before disable.                                                                                         | Unapproved                    |
+| D11 · Disabled nodes     | `Node.Enable=false` withdraws grants. A configured link still consumes calendar allowances under D2. Require a separate client/account pause to suspend billing.                    | Even a remote-only contract on a disabled node can spend. Show this before disable.                                                                                         | **Owner-approved 2026-12-20** |
 
 ## 3. Authority, identity and persisted state
 
@@ -1193,12 +1189,12 @@ writes. Persist failing seeds.
 
 ## 10. Implementation sequence after design approval
 
-Entry gates apply **before writing code**. Phase 1 requires recorded D3,
-D4, D6 and D8 decisions; D7 and D10 are already owner-approved (2026-12-20).
-Phase 2 requires all D1–D11, of which D7 and D10 are approved and D1–D6, D8, D9
-and D11 still await the owner. Block any phase whose dependencies change until
-the owner reaffirms the affected decisions. Design review or green CI alone
-authorizes no implementation.
+Entry gates apply **before writing code**. The owner's approval of D1–D11
+on 2026-12-20 satisfies the decision requirements for Phases 1 and 2.
+**Phase 1 may begin only after PR #83 merges into `main`.** Complete each
+phase and meet its exit condition before starting the next. All verification
+and rollout gates in §9 still apply. Block any phase whose dependencies change
+until the owner reaffirms the affected decisions.
 
 | Phase                   | Deliverable                                                                                                                                                                                                                                      | Exit condition                                                                                                     |
 | ----------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------ |
