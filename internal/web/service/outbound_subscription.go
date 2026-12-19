@@ -869,5 +869,21 @@ func namesInternalHost(host string) bool {
 	// An empty host is the local system and a name without a dot comes from
 	// /etc/hosts or the search domain ("env:" has none either).
 	host = strings.ToLower(strings.TrimSuffix(host, "."))
-	return !strings.Contains(host, ".") || host == "localhost" || strings.HasSuffix(host, ".localhost")
+	return !strings.Contains(host, ".") || host == "localhost" || strings.HasSuffix(host, ".localhost") ||
+		isShorthandIPv4(host)
+}
+
+// isShorthandIPv4 matches the numeric forms inet_aton still reads as an address, such as
+// 127.1, 0177.0.0.1 or 0x7f.0.0.1, which a cgo or OS resolver turns into an IP.
+func isShorthandIPv4(host string) bool {
+	for label := range strings.SplitSeq(host, ".") {
+		digits, base := label, 10
+		if rest, ok := strings.CutPrefix(label, "0x"); ok {
+			digits, base = rest, 16
+		}
+		if _, err := strconv.ParseUint(digits, base, 32); err != nil {
+			return false
+		}
+	}
+	return true
 }

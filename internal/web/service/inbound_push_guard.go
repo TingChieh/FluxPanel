@@ -6,10 +6,8 @@ import (
 	"net"
 	"net/netip"
 	"slices"
-	"strconv"
 	"strings"
 
-	"github.com/TingChieh/FluxPanel/internal/database"
 	"github.com/TingChieh/FluxPanel/internal/database/model"
 	"github.com/TingChieh/FluxPanel/internal/util/common"
 )
@@ -98,34 +96,25 @@ type pushReach struct {
 }
 
 // validatePushedInbound refuses, on a master's push, the fields that reach this host's own
-// files, sockets and services; a value the stored row already carries was set here and stays.
+// files, sockets and services; listen and fallbacks need the evidence recordLocalReaches keeps.
 func validatePushedInbound(inbound, stored *model.Inbound) error {
 	if (stored == nil || stored.Protocol != inbound.Protocol) && !nodeEligibleProtocols[inbound.Protocol] {
 		return common.NewErrorf("%s inbounds cannot be pushed to a node", inbound.Protocol)
 	}
-	reaches, err := hostReaches(inbound)
-	if err != nil {
-		return err
-	}
+	reaches := hostReaches(inbound)
 	var allowed []pushReach
 	if stored != nil {
-		if allowed, err = hostReaches(stored); err != nil {
-			return err
-		}
+		allowed = hostReaches(stored)
 	}
 	for _, r := range reaches {
 		if !slices.Contains(allowed, r) {
 			return common.NewErrorf("a pushed inbound may not set %s to %q on this node", r.field, r.value)
 		}
 	}
-	return nil
+	return checkPushedRelayNames(inbound.Settings)
 }
 
-func hostReaches(inbound *model.Inbound) ([]pushReach, error) {
-	local, err := localRelayTargets(inbound.Id)
-	if err != nil {
-		return nil, err
-	}
+func hostReaches(inbound *model.Inbound) []pushReach {
 	var reaches []pushReach
 	add := func(field string, leaf jsonLeaf) {
 		reaches = append(reaches, pushReach{field: field, value: leaf.value})
@@ -157,24 +146,20 @@ func hostReaches(inbound *model.Inbound) ([]pushReach, error) {
 		case slices.Contains(leaf.path, "finalmask") && leaf.endsWith("type") && lower == "realm":
 			add("finalmask", leaf)
 		case leaf.endsWith("realitysettings", "target") || leaf.endsWith("realitysettings", "dest"):
-			if !isPublicRelayTarget(leaf.value) {
+			if !isPublicRelayTarget(leaf.value) || namesReservedPort(leaf.value) {
 				add("REALITY target", leaf)
 			}
 		}
 	}
 	for _, leaf := range jsonLeaves(inbound.Settings) {
 		switch {
-		case leaf.endsWith("fallbacks", "[]", "dest"):
-			if !isPublicRelayTarget(leaf.value) && !slices.Contains(local, normalizeRelayTarget(leaf.value)) {
-				add("fallback dest", leaf)
-			}
 		case leaf.endsWith("domainfronting", "ip"):
 			if ip, err := netip.ParseAddr(strings.TrimSpace(leaf.value)); err == nil && isBlockedIP(net.IP(ip.AsSlice())) {
 				add("domainFronting ip", leaf)
 			}
 		}
 	}
-	return reaches, nil
+	return reaches
 }
 
 // isPublicRelayTarget reports whether a relay target dials a public host, not this one: a
@@ -189,44 +174,4 @@ func isPublicRelayTarget(target string) bool {
 		return false
 	}
 	return !namesInternalHost(host)
-}
-
-// normalizeRelayTarget reduces a fallback dest to the form localRelayTargets lists.
-func normalizeRelayTarget(target string) string {
-	target = strings.TrimSpace(target)
-	if strings.HasPrefix(target, "/") || strings.HasPrefix(target, "@") {
-		return target
-	}
-	if _, err := strconv.Atoi(target); err == nil {
-		return target
-	}
-	if _, port, err := net.SplitHostPort(target); err == nil {
-		return port
-	}
-	return target
-}
-
-// localRelayTargets lists what this node's other inbounds listen on, the only local
-// fallback dests a master generates; the core's own listeners are never among them.
-func localRelayTargets(selfID int) ([]string, error) {
-	var rows []model.Inbound
-	if err := database.GetDB().Select("id", "listen", "port").Where("node_id IS NULL AND id <> ?", selfID).Find(&rows).Error; err != nil {
-		return nil, err
-	}
-	reserved := map[string]bool{strconv.Itoa(reservedAPIPort()): true}
-	for _, port := range xrayOwnPorts() {
-		reserved[port] = true
-	}
-	var targets []string
-	for _, ib := range rows {
-		port := strconv.Itoa(ib.Port)
-		if reserved[port] {
-			continue
-		}
-		targets = append(targets, port)
-		if listen := strings.TrimSpace(ib.Listen); strings.HasPrefix(listen, "/") || strings.HasPrefix(listen, "@") {
-			targets = append(targets, strings.SplitN(listen, ",", 2)[0])
-		}
-	}
-	return targets, nil
 }

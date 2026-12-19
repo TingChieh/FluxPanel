@@ -159,10 +159,11 @@ func newNodeTransport(tlsCfg *tls.Config) *http.Transport {
 // mode or plain http); shared so connections pool across nodes.
 var defaultNodeHTTPClient = &http.Client{Transport: newNodeTransport(nil), CheckRedirect: NoCrossHostRedirect}
 
-// NoCrossHostRedirect keeps a request on the host:port it was sent to: the master presents
-// the same credentials to every node, so a node's Location must not carry them elsewhere.
+// NoCrossHostRedirect keeps a request on the host:port and, once on TLS, the scheme it was sent
+// with: the master presents the same credentials to every node, never in cleartext.
 func NoCrossHostRedirect(req *http.Request, via []*http.Request) error {
-	if len(via) >= 10 || !strings.EqualFold(req.URL.Host, via[0].URL.Host) {
+	if len(via) == 0 || len(via) >= 10 || !strings.EqualFold(req.URL.Host, via[0].URL.Host) ||
+		(strings.EqualFold(via[len(via)-1].URL.Scheme, "https") && !strings.EqualFold(req.URL.Scheme, "https")) {
 		return http.ErrUseLastResponse
 	}
 	return nil
@@ -280,7 +281,7 @@ func buildNodeHTTPClient(n *model.Node, mode, proxyURL string) (*http.Client, er
 		}
 		transport, ok := client.Transport.(*http.Transport)
 		if !ok {
-			return client, nil
+			return nil, common.NewError("node proxy transport cannot enforce TLS settings")
 		}
 		tlsCfg, err := tlsConfigForNode(n)
 		if err != nil {
@@ -311,7 +312,12 @@ func buildNodeHTTPClient(n *model.Node, mode, proxyURL string) (*http.Client, er
 }
 
 func tlsConfigForNode(n *model.Node) (*tls.Config, error) {
-	if n.TlsVerifyMode == "mtls" {
+	switch n.TlsVerifyMode {
+	case "", "verify":
+		return &tls.Config{MinVersion: tls.VersionTLS12}, nil
+	case "skip", "pin":
+		// Only these modes replace system verification.
+	case "mtls":
 		// Present the master client cert; verify the node's server cert against
 		// the system roots (no InsecureSkipVerify). mtls authenticates the
 		// caller — it does not change how the node's server identity is checked.
@@ -323,6 +329,8 @@ func tlsConfigForNode(n *model.Node) (*tls.Config, error) {
 			Certificates: []tls.Certificate{cert},
 			MinVersion:   tls.VersionTLS12,
 		}, nil
+	default:
+		return nil, common.NewErrorf("node %d: invalid tlsVerifyMode %q (expected verify, skip, pin or mtls)", n.Id, n.TlsVerifyMode)
 	}
 	tlsCfg := &tls.Config{
 		InsecureSkipVerify: true, // lgtm[go/disabled-certificate-check]

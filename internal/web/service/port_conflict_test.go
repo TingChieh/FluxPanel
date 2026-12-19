@@ -83,6 +83,11 @@ func TestInboundTransports(t *testing.T) {
 		{"shadowsocks udp only", model.Shadowsocks, ``, `{"network":"udp"}`, transportUDP},
 		{"shadowsocks tcp only", model.Shadowsocks, ``, `{"network":"tcp"}`, transportTCP},
 		{"shadowsocks empty network falls back to streamSettings", model.Shadowsocks, `{"network":"tcp"}`, `{}`, transportTCP},
+		{"shadowsocks udp list", model.Shadowsocks, ``, `{"network":["udp"]}`, transportUDP},
+		{"shadowsocks case-folded key", model.Shadowsocks, ``, `{"Network":"udp"}`, transportUDP},
+		{"shadowsocks upper-case token", model.Shadowsocks, ``, `{"network":"UDP"}`, transportUDP},
+		{"tunnel network overrides allowedNetwork", model.Tunnel, ``, `{"allowedNetwork":"tcp","network":"udp"}`, transportUDP},
+		{"Method overrides network", model.VLESS, `{"network":"tcp","Method":"kcp"}`, ``, transportUDP},
 
 		{"mixed udp on", model.Mixed, `{"network":"tcp"}`, `{"udp":true}`, transportTCP | transportUDP},
 		{"mixed udp off", model.Mixed, `{"network":"tcp"}`, `{"udp":false}`, transportTCP},

@@ -67,6 +67,7 @@ func allModels() []any {
 		&model.ClientExternalLink{},
 		&model.ClientGroup{},
 		&model.InboundFallback{},
+		&model.InboundReachGrant{},
 		&model.Host{},
 		&model.HostTombstone{},
 		&model.NodeClientTraffic{},

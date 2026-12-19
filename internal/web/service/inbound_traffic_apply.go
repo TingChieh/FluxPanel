@@ -5,6 +5,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/TingChieh/FluxPanel/internal/database"
 	"github.com/TingChieh/FluxPanel/internal/database/model"
 	"github.com/TingChieh/FluxPanel/internal/logger"
 	"github.com/TingChieh/FluxPanel/internal/xray"
@@ -121,7 +122,11 @@ func (s *InboundService) applyTrafficMutationBatch(b *trafficMutationBatch) bool
 					err = nil
 				}
 			case trafficDisableInbound:
-				err = rt.DelInbound(context.Background(), &plan.inbound)
+				var dependents, restart bool
+				if dependents, err = hasRelayDependents(database.GetDB(), plan.inbound.Id); err == nil {
+					restart, err = s.releaseRelayChild(rt, &plan.inbound, dependents)
+					needRestart = needRestart || restart
+				}
 				if xray.IsMissingHandlerErr(err) {
 					err = nil
 				}

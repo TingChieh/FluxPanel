@@ -138,11 +138,7 @@ func (s *FallbackService) BuildFallbacksJSON(tx *gorm.DB, masterId int) ([]map[s
 			if !ok {
 				continue
 			}
-			listen := strings.TrimSpace(child.Listen)
-			if listen == "" || listen == "0.0.0.0" || listen == "::" || listen == "::0" {
-				listen = "127.0.0.1"
-			}
-			dest = fmt.Sprintf("%s:%d", listen, child.Port)
+			dest = derivedFallbackDest(child)
 			// A child that accepts PROXY protocol rejects a fallback without the header (#6835);
 			// deriving it here keeps the row right through either order of toggling.
 			if xver == 0 && acceptsProxyProtocol(child.StreamSettings) {

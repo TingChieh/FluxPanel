@@ -21,5 +21,12 @@ func (s *XrayService) LocalRuntimeDeps() runtime.LocalDeps {
 				process.DropInbound(tag)
 			}
 		},
+		RunningInbounds: func() []xray.InboundConfig {
+			process := currentXrayProcess()
+			if process == nil || !process.IsRunning() || process.GetConfig() == nil {
+				return nil
+			}
+			return process.GetConfig().InboundConfigs
+		},
 	}
 }

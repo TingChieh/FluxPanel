@@ -54,6 +54,11 @@ func (s *Server) initRouter() (*gin.Engine, error) {
 	gin.SetMode(gin.ReleaseMode)
 
 	engine := gin.Default()
+	// Frame and content policies wait until custom themes and embedded viewers are tested.
+	engine.Use(func(c *gin.Context) {
+		c.Header("X-Content-Type-Options", "nosniff")
+		c.Header("Referrer-Policy", "no-referrer")
+	})
 
 	subDomain, err := s.settingService.GetSubDomain()
 	if err != nil {
@@ -296,6 +301,17 @@ func (s *Server) initRouter() (*gin.Engine, error) {
 	return engine, nil
 }
 
+// A share well under the panel's MaxPanelConns, held before any TLS byte. A loopback proxy
+// counts only toward the total; other proxies and NATs share their peer's IPv4 or IPv6 /64.
+const (
+	maxSubConns          = 256
+	maxSubConnsPerSource = 64
+)
+
+func limitSubscriptionListener(l net.Listener) net.Listener {
+	return network.NewLimitListener(l, maxSubConns, maxSubConnsPerSource)
+}
+
 // Start initializes and starts the subscription server with configured settings.
 func (s *Server) Start() (err error) {
 	// This is an anonymous function, no function name
@@ -341,6 +357,7 @@ func (s *Server) Start() (err error) {
 		return err
 	}
 
+	listener = limitSubscriptionListener(listener)
 	if certFile != "" || keyFile != "" {
 		cert, err := tls.LoadX509KeyPair(certFile, keyFile)
 		if err == nil {

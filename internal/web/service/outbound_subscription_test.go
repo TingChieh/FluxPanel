@@ -501,7 +501,9 @@ func TestNamesInternalHost(t *testing.T) {
 	for host, want := range map[string]bool{
 		"127.0.0.1": true, " [::1]:62789 ": true, "fe80::1%eth0": true, "10.1.2.3:80": true,
 		"localhost": true, "api.localhost.": true, "intranet": true, "": true, "env:HOME": true,
+		"127.1": true, "127.0.1:80": true, "0177.0.0.1": true, "0x7f.0.0.1": true, "169.254.43518": true,
 		"8.8.8.8": false, "cdn.example.com": false, "[2001:4860:4860::8888]:443": false,
+		"0x7f.example.com": false, "1.example.com": false,
 	} {
 		if got := namesInternalHost(host); got != want {
 			t.Errorf("namesInternalHost(%q) = %v, want %v", host, got, want)

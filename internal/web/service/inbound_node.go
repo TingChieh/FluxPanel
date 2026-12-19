@@ -140,6 +140,10 @@ func (s *InboundService) ReconcileNode(ctx context.Context, rt *runtime.Remote, 
 	if err := db.Model(model.Inbound{}).Where("node_id = ?", nodeID).Find(&inbounds).Error; err != nil {
 		return err
 	}
+	inbounds, err := fallbackChildrenFirst(db, inbounds)
+	if err != nil {
+		return err
+	}
 	remoteInbounds, err := rt.ListInbounds(ctx)
 	if err != nil {
 		return err
@@ -238,6 +242,45 @@ func (s *InboundService) ReconcileNode(ctx context.Context, rt *runtime.Remote, 
 		}
 	}
 	return errors.Join(errs...)
+}
+
+// fallbackChildrenFirst orders a node's inbounds so each fallback child precedes its master:
+// the node accepts a pushed local fallback only once the child it reaches is serving.
+func fallbackChildrenFirst(tx *gorm.DB, inbounds []*model.Inbound) ([]*model.Inbound, error) {
+	byID := make(map[int]*model.Inbound, len(inbounds))
+	for _, ib := range inbounds {
+		byID[ib.Id] = ib
+	}
+	var rules []model.InboundFallback
+	if err := tx.Select("master_id", "child_id").Find(&rules).Error; err != nil {
+		return nil, err
+	}
+	children := map[int][]int{}
+	for _, rule := range rules {
+		if byID[rule.MasterId] != nil && byID[rule.ChildId] != nil {
+			children[rule.MasterId] = append(children[rule.MasterId], rule.ChildId)
+		}
+	}
+	if len(children) == 0 {
+		return inbounds, nil
+	}
+	ordered := make([]*model.Inbound, 0, len(inbounds))
+	seen := make(map[int]bool, len(inbounds))
+	var visit func(id int)
+	visit = func(id int) {
+		if seen[id] {
+			return
+		}
+		seen[id] = true
+		for _, child := range children[id] {
+			visit(child)
+		}
+		ordered = append(ordered, byID[id])
+	}
+	for _, ib := range inbounds {
+		visit(ib.Id)
+	}
+	return ordered, nil
 }
 
 const resetGracePeriodMs int64 = 30000
