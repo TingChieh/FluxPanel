@@ -114,6 +114,13 @@ func (s *InboundService) disableInvalidClients(tx *gorm.DB, mutationBatch *traff
 		return false, 0, nil, err
 	}
 
+	pending, err := pendingRemoteExpiries(tx, depletedRows, now)
+	if err != nil {
+		return false, 0, nil, err
+	}
+	depletedRows = slices.DeleteFunc(depletedRows, func(row xray.ClientTraffic) bool {
+		return pending[row.Email] && now-row.ExpiryTime < renewalSyncWait.Milliseconds()
+	})
 	accRows, accEmails, err := collectDepletedAccountRows(tx, now)
 	if err != nil {
 		return false, 0, nil, err
@@ -189,6 +196,9 @@ func (s *InboundService) disableInvalidClients(tx *gorm.DB, mutationBatch *traff
 			return false, 0, nil, mErr
 		}
 		if inbound.NodeID != nil {
+			if !slices.ContainsFunc(group, func(t target) bool { return !pending[t.Email] }) {
+				continue
+			}
 			mutationBatch.remotePlans = append(mutationBatch.remotePlans, trafficInboundUpdatePlan{
 				oldInbound: *oldInbound, newInbound: *inbound,
 			})
@@ -221,20 +231,10 @@ func (s *InboundService) disableInvalidClients(tx *gorm.DB, mutationBatch *traff
 		count += result.RowsAffected
 	}
 
-	if len(accEmails) > 0 {
-		for _, batch := range chunkStrings(accEmails, sqlInChunk) {
-			if err := tx.Model(&model.ClientRecord{}).
-				Where("email IN ? AND enable = ?", batch, true).
-				Updates(map[string]any{"enable": false, "auto_disabled": true, "updated_at": now}).Error; err != nil {
-				return false, count, nil, err
-			}
-		}
-	}
-
 	for _, batch := range chunkStrings(depletedEmails, sqlInChunk) {
 		if err := tx.Model(&model.ClientRecord{}).
-			Where("email IN ?", batch).
-			Updates(map[string]any{"enable": false, "updated_at": now}).Error; err != nil {
+			Where("email IN ? AND enable = ?", batch, true).
+			Updates(map[string]any{"enable": false, "auto_disabled": true, "updated_at": now}).Error; err != nil {
 			return false, count, nil, err
 		}
 	}

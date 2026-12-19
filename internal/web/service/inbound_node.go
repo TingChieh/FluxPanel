@@ -149,6 +149,7 @@ func (s *InboundService) ReconcileNode(ctx context.Context, rt *runtime.Remote, 
 		return err
 	}
 	remoteTags := make([]string, 0, len(remoteInbounds))
+	deployed := deployedClientPeriods(remoteInbounds)
 	remoteTagSet := make(map[string]struct{}, len(remoteTags))
 	for _, remoteIb := range remoteInbounds {
 		remoteTags = append(remoteTags, remoteIb.Tag)
@@ -178,6 +179,10 @@ func (s *InboundService) ReconcileNode(ctx context.Context, rt *runtime.Remote, 
 		runtimeIb := ib
 		if built, bErr := s.buildInboundForNodePush(db, ib); bErr == nil {
 			runtimeIb = built
+		}
+		if err := protectRenewalPush(db, runtimeIb, deployed); err != nil {
+			errs = append(errs, fmt.Errorf("reconcile inbound %q renewal: %w", ib.Tag, err))
+			continue
 		}
 		if !existsOnNode && n.Guid != "" && ib.OriginNodeGuid == n.Guid {
 			var compatible []*model.Inbound
@@ -889,6 +894,8 @@ func (s *InboundService) setRemoteTrafficLocked(nodeID int, snap *runtime.Traffi
 
 	newInboundIDs := make(map[int]struct{})
 	ledgerClientDeltas := make(map[string]TrafficDelta)
+	renewals := newTrafficMutationBatch()
+	waiting := make(map[string]*xray.ClientTraffic)
 	var remoteActiveAccountEmails []string
 	var ledgerInboundUp, ledgerInboundDown int64
 
@@ -1342,6 +1349,12 @@ func (s *InboundService) setRemoteTrafficLocked(nodeID int, snap *runtime.Traffi
 			}
 
 			existing := statByEmail[cs.Email]
+			// The previous period can arrive after a zero cursor was installed,
+			// including on a sibling that was offline throughout the rollover.
+			if existing.ResetCount > cs.ResetCount && existing.ExpiryTime > cs.ExpiryTime && cs.ExpiryTime > 0 && cs.ExpiryTime <= now && existing.QuotaRevision > 0 {
+				waiting[cs.Email] = existing
+				continue
+			}
 			if existing != nil {
 				expiryChanged := !clientFrozen && existing.ExpiryTime != mergeActivationExpiry(existing.ExpiryTime, cs.ExpiryTime)
 				// Only a real latch to disabled is structural; one-way merge never
@@ -1354,20 +1367,49 @@ func (s *InboundService) setRemoteTrafficLocked(nodeID int, snap *runtime.Traffi
 				}
 			}
 
-			renewed := !clientFrozen && seen && existing != nil && nodeClientRenewed(existing, cs, dippedNow || owedDip)
+			renewed := !onlyUsage && validRenewal(existing) && nodeClientRenewed(existing, cs, dippedNow || owedDip)
 			if renewed {
 				// Reject when the node's own settings still carry the old absolute:
 				// lagging ClientStats after a master shorten mimic a renew (#6228).
 				if snapExpiries == nil {
 					snapExpiries = settingsClientAbsoluteExpiries(snapIb.Settings)
 				}
-				if se, ok := snapExpiries[cs.Email]; ok && se <= existing.ExpiryTime {
-					renewed = false
+				se, ok := snapExpiries[cs.Email]
+				renewed = (seen || ok) && (!ok || se > existing.ExpiryTime) && cs.ResetCount >= existing.ResetCount &&
+					(existing.ResetMax == 0 || cs.ResetCount <= existing.ResetMax)
+			}
+			if renewed && clientFrozen {
+				// A confirmed new window cannot be charged to the old group.
+				// Its cumulative usage is taken in full on the next clean pull.
+				if cs.ResetCount > existing.ResetCount {
+					waiting[cs.Email] = existing
+					continue
+				}
+				renewed = false
+			}
+			if renewed {
+				owner, err := s.prepareNodeRenewal(tx, renewals, existing, now)
+				if err != nil {
+					return false, err
+				}
+				renewed = owner == renewalByNode
+				if owner == renewalByLocal {
+					if existing.ExpiryTime != cs.ExpiryTime {
+						waiting[cs.Email] = existing
+						continue
+					}
+					seen = true
+					base = nodeTrafficCounter{}
+					deltaUp, deltaDown = canon.Up, canon.Down
+					dippedNow, owedDip = false, false
 				}
 			}
 			if renewed {
 				// A renewal starts a fresh quota window: adopt the node's counters
 				// and enable state, drop stale pushes (mirrors autoRenewClients).
+				if err := startRenewalWindow(tx, []string{cs.Email}, renewals, nodeID); err != nil {
+					return false, err
+				}
 				if err := tx.Exec(
 					fmt.Sprintf(
 						`UPDATE client_traffics
@@ -1380,12 +1422,6 @@ func (s *InboundService) setRemoteTrafficLocked(nodeID int, snap *runtime.Traffi
 					cs.ExpiryTime, cs.Reset, cs.ResetDay, cs.ResetWeekday, cs.ResetCount,
 					cs.LastOnline, cs.Email,
 				).Error; err != nil {
-					return false, err
-				}
-				if err := clearGlobalTraffic(tx, cs.Email); err != nil {
-					return false, err
-				}
-				if err := tx.Where("email = ?", cs.Email).Delete(&model.NodeClientTraffic{}).Error; err != nil {
 					return false, err
 				}
 				existing.QuotaRevision++
@@ -1443,7 +1479,7 @@ func (s *InboundService) setRemoteTrafficLocked(nodeID int, snap *runtime.Traffi
 			if err := s.upsertNodeBaseline(tx, nodeID, cs.Email, canon, addUp, addDown, stillOwed); err != nil {
 				return false, err
 			}
-			if seen && (ledgerUp > 0 || ledgerDown > 0) {
+			if (seen || renewed) && (ledgerUp > 0 || ledgerDown > 0) {
 				cur := ledgerClientDeltas[cs.Email]
 				cur.Up += max(ledgerUp, 0)
 				cur.Down += max(ledgerDown, 0)
@@ -1527,8 +1563,9 @@ func (s *InboundService) setRemoteTrafficLocked(nodeID int, snap *runtime.Traffi
 	var perInboundOld []oldSet
 	syncFailedInbounds := map[int]struct{}{}
 	for _, p := range pendingAdopts {
-		lifted, liftChanged := liftClientLifecycleInSettings(p.wireSettings, statByEmail)
-		adoptedSettings := p.wireSettings
+		// Re-pushing a frozen renewal would freeze it again every tick.
+		adoptedSettings, _ := liftClientLifecycleInSettings(p.wireSettings, waiting)
+		lifted, liftChanged := liftClientLifecycleInSettings(adoptedSettings, statByEmail)
 		if liftChanged {
 			adoptedSettings = lifted
 			lifecycleLifted = true
@@ -1693,10 +1730,16 @@ func (s *InboundService) setRemoteTrafficLocked(nodeID int, snap *runtime.Traffi
 		logger.Warning("setRemoteTraffic: activate delayed account expiries failed:", err)
 	}
 
+	if err := renewals.markNodesTx(tx); err != nil {
+		return false, err
+	}
 	if err := tx.Commit().Error; err != nil {
 		return false, err
 	}
 	committed = true
+	if s.applyTrafficMutationBatch(renewals) {
+		(&XrayService{}).SetToNeedRestart()
+	}
 
 	if len(ledgerClientDeltas) > 0 || ledgerInboundUp > 0 || ledgerInboundDown > 0 {
 		recordedAt := time.Now()
