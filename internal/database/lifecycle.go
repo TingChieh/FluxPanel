@@ -36,6 +36,18 @@ func prepareLifecycle(conn *gorm.DB) (bool, error) {
 			if err := tx.Raw("SELECT schema_version FROM lifecycle_installation WHERE singleton=1 AND length(panel_id)=36").Scan(&version).Error; err != nil || version != 1 {
 				return errLifecycleSchema
 			}
+			// Refresh the earlier V1 view once. IF NOT EXISTS would preserve
+			// its typeof checks, which accept JSON booleans as integers.
+			var staleView bool
+			if err := tx.Raw(`SELECT EXISTS(SELECT 1 FROM sqlite_master
+ WHERE type='view' AND name='lifecycle_invalid_stops' AND sql LIKE '%typeof(%')`).Scan(&staleView).Error; err != nil {
+				return err
+			}
+			if staleView {
+				if err := tx.Exec("DROP VIEW lifecycle_invalid_stops").Error; err != nil {
+					return err
+				}
+			}
 		}
 		if err := tx.Exec(lifecycleSchema).Error; err != nil {
 			return err
@@ -45,6 +57,8 @@ func prepareLifecycle(conn *gorm.DB) (bool, error) {
 		}
 		var blocked bool
 		if err := tx.Raw(`SELECT EXISTS(SELECT 1 FROM cutover_unit WHERE mode NOT IN ('legacy','shadow'))
+ OR EXISTS(SELECT 1 FROM lifecycle_identity)
+ OR EXISTS(SELECT 1 FROM lifecycle_event)
  OR EXISTS(SELECT 1 FROM replica_fence)
  OR EXISTS(SELECT 1 FROM lifecycle_contract)
  OR EXISTS(SELECT 1 FROM lifecycle_member)

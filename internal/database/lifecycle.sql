@@ -288,11 +288,17 @@ BEGIN SELECT RAISE(ABORT,'retain lifecycle history'); END;
 
 CREATE TRIGGER IF NOT EXISTS lifecycle_contract_immutable BEFORE UPDATE OF contract_id, binding_id, kind ON lifecycle_contract
 BEGIN SELECT RAISE(ABORT,'immutable lifecycle identity or event'); END;
+CREATE TRIGGER IF NOT EXISTS lifecycle_contract_no_reuse BEFORE UPDATE ON lifecycle_contract
+WHEN OLD.deleted=1
+BEGIN SELECT RAISE(ABORT,'retired lifecycle contract'); END;
 CREATE TRIGGER IF NOT EXISTS lifecycle_contract_retain BEFORE DELETE ON lifecycle_contract
 BEGIN SELECT RAISE(ABORT,'retain lifecycle history'); END;
 
 CREATE TRIGGER IF NOT EXISTS lifecycle_member_immutable BEFORE UPDATE OF client_id ON lifecycle_member
 BEGIN SELECT RAISE(ABORT,'immutable lifecycle identity or event'); END;
+CREATE TRIGGER IF NOT EXISTS lifecycle_member_no_reuse BEFORE UPDATE ON lifecycle_member
+WHEN OLD.deleted=1 OR (NEW.deleted=0 AND NEW.client_row_id<>OLD.client_row_id)
+BEGIN SELECT RAISE(ABORT,'retired or rebound lifecycle member'); END;
 CREATE TRIGGER IF NOT EXISTS lifecycle_member_retain BEFORE DELETE ON lifecycle_member
 BEGIN SELECT RAISE(ABORT,'retain lifecycle history'); END;
 
@@ -345,11 +351,13 @@ HAVING count(*)<>1 OR NOT coalesce(
     AND (entry.value->>'scope'=kind OR (states.parent AND entry.value->>'scope'='parent'))
     AND entry.value->>'reason' IN ('migration_legacy','manual','account','truncated_catch_up','cap_exhausted','expiry','quota')
     AND json_type(entry.value,'$.actor')='text' AND length(trim(entry.value->>'actor'))>0
-    AND typeof(entry.value->>'since')='integer' AND entry.value->>'since' BETWEEN 1 AND revision
+    AND json_type(entry.value,'$.since')='integer' AND entry.value->>'since' BETWEEN 1 AND revision
     AND CASE
         WHEN entry.value->>'reason'<>'quota' THEN (entry.value->>'window') IS NULL AND (entry.value->>'period') IS NULL
-        WHEN NOT states.parent THEN typeof(entry.value->>'window')='integer' AND entry.value->>'window'>=0 AND (entry.value->>'period') IS NULL
-        ELSE typeof(entry.value->>'period')='integer' AND entry.value->>'period'>0 AND (entry.value->>'window') IS NULL
+        WHEN NOT states.parent THEN json_type(entry.value,'$.window')='integer'
+            AND entry.value->>'window' BETWEEN 0 AND 9223372036854775807 AND (entry.value->>'period') IS NULL
+        ELSE json_type(entry.value,'$.period')='integer'
+            AND entry.value->>'period' BETWEEN 1 AND 9223372036854775807 AND (entry.value->>'window') IS NULL
     END,0);
 
 CREATE TRIGGER IF NOT EXISTS lifecycle_contract_stops_insert AFTER INSERT ON lifecycle_contract

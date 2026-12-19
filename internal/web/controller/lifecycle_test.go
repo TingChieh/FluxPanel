@@ -10,6 +10,7 @@ import (
 
 	"github.com/TingChieh/FluxPanel/internal/database"
 	"github.com/TingChieh/FluxPanel/internal/database/model"
+	"github.com/TingChieh/FluxPanel/internal/lifecycle"
 	"github.com/TingChieh/FluxPanel/internal/util/crypto"
 	"github.com/TingChieh/FluxPanel/internal/util/wirecodec"
 )
@@ -72,6 +73,14 @@ func TestLifecyclePrincipalBeforeDecode(t *testing.T) {
 	send(enroll, "node-sync", body, func(r *http.Request) { r.Header.Set("X-Lifecycle-Boot", "old") }, 403)
 	send(enroll, "node-sync", body, func(r *http.Request) { r.Header.Set("Content-Encoding", "gzip") }, 415)
 	send(enroll, "node-sync", body, func(r *http.Request) { r.ContentLength = 8 << 20 }, 413)
+	oversize := strings.Repeat("x", lifecycle.MaxBody)
+	for key, value := range map[string]string{wirecodec.HashHeader: "invalid", "Content-Encoding": wirecodec.EncodingZstd} {
+		send(enroll, "node-sync", oversize, func(r *http.Request) {
+			r.ContentLength = -1
+			r.TransferEncoding = []string{"chunked"}
+			r.Header.Set(key, value)
+		}, http.StatusRequestEntityTooLarge)
+	}
 	send(enroll, "node-sync", body, func(r *http.Request) { r.Header.Set(wirecodec.HashHeader, "invalid") }, 400)
 	send(enroll, "node-sync", strings.Replace(body, `"epoch":"4"`, `"epoch":"3"`, 1), nil, 409)
 	send(enroll, "node-sync", strings.Replace(body, `"v":1`, `"v":1,"v":1`, 1), nil, 422)

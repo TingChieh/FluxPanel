@@ -81,8 +81,15 @@ func TestLegacyReaderRejectsLifecycleBeforeLookupOrTraffic(t *testing.T) {
 			_, _ = w.Write([]byte(`{"success":true,"obj":[{"id":4,"tag":"mixed",` + fields + `}]}`))
 		}))
 		remote := NewRemote(nodeForPlainServer(t, srv, "verify", "tok"), nil)
+		remote.AdoptInboundAlias(&model.Inbound{Tag: "central"}, RemoteInboundOption{Id: 4, Tag: "mixed"})
+		if aliases := remote.AdoptedInboundAliases(); len(aliases) != 1 || aliases[0] != "mixed" {
+			t.Fatalf("alias missing before fence: %v", aliases)
+		}
 		if _, err := remote.ListInbounds(context.Background()); !errors.Is(err, lifecycle.ErrConflict) {
 			t.Errorf("legacy reader accepted %s: %v", fields, err)
+		}
+		if aliases := remote.AdoptedInboundAliases(); len(aliases) != 0 {
+			t.Errorf("fenced remote retained aliases: %v", aliases)
 		}
 		if err := remote.DelInbound(context.Background(), &model.Inbound{Tag: "mixed"}); !errors.Is(err, lifecycle.ErrConflict) || writes.Load() != 0 {
 			t.Errorf("legacy mutation: %d %v", writes.Load(), err)

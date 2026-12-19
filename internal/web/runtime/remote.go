@@ -316,6 +316,7 @@ func (r *Remote) do(ctx context.Context, method, path string, body any) (*envelo
 		r.legacyFenced = true
 		clear(r.remoteIDByTag)
 		clear(r.pushedFP)
+		clear(r.adoptedAliases)
 		r.mu.Unlock()
 		return nil, lifecycle.ErrConflict
 	}

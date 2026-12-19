@@ -248,3 +248,107 @@ func TestLifecycleRejectsAmbiguousStoredStopsAndReplacedIdentities(t *testing.T)
 		t.Fatalf("invalid stop update: %v", err)
 	}
 }
+
+func TestLifecyclePassiveReaderRejectsIsolatedHistory(t *testing.T) {
+	for _, tc := range []struct{ table, insert string }{
+		{"lifecycle_identity", "INSERT INTO lifecycle_identity VALUES('c','client',NULL,1)"},
+		{"lifecycle_event", "INSERT INTO lifecycle_event VALUES('M',4,'stop-1','p',NULL,lower(hex(zeroblob(32))),'admin',1,NULL,10,'{}','{}','{}',NULL)"},
+	} {
+		t.Run(tc.table, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "panel.db")
+			t.Cleanup(func() { _ = CloseDB() })
+			if err := InitDB(path); err != nil {
+				t.Fatal(err)
+			}
+			if err := db.Exec(tc.insert).Error; err != nil {
+				t.Fatal(err)
+			}
+			if err := CloseDB(); err != nil {
+				t.Fatal(err)
+			}
+			if err := PrepareSQLiteForMigration(path); !errors.Is(err, errLifecycleReader) {
+				t.Errorf("restore admitted %s alone: %v", tc.table, err)
+			}
+			if err := InitDB(path); !errors.Is(err, errLifecycleReader) {
+				t.Errorf("startup admitted %s alone: %v", tc.table, err)
+			}
+		})
+	}
+}
+
+func seedLifecycleBinding(t *testing.T) {
+	t.Helper()
+	if err := db.Exec(`INSERT INTO lifecycle_contract VALUES(
+		'a','u','M',1,'master','master','account','account1',1,1,0,0,NULL,0,0,
+		'none',0,'UTC',0,100,0,'[]',0,1,0,0);
+		INSERT INTO lifecycle_member VALUES('c',4,'a',1,1,0,'null','[]','[]',0)`).Error; err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestLifecycleTerminalBindings(t *testing.T) {
+	if err := InitDB(filepath.Join(t.TempDir(), "panel.db")); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = CloseDB() })
+	seedLifecycleBinding(t)
+	reject := func(query, want string) {
+		t.Helper()
+		if err := db.Exec(query).Error; err == nil || err.Error() != want {
+			t.Errorf("%s: got %v, want %s", query, err, want)
+		}
+	}
+	reject("UPDATE lifecycle_member SET client_row_id=5", "retired or rebound lifecycle member")
+	if err := db.Exec(`UPDATE lifecycle_member SET deleted=1,client_row_id=NULL;
+		UPDATE lifecycle_contract SET deleted=1`).Error; err != nil {
+		t.Fatal(err)
+	}
+	reject("UPDATE lifecycle_contract SET deleted=0", "retired lifecycle contract")
+	reject("UPDATE lifecycle_member SET deleted=0,client_row_id=99", "retired or rebound lifecycle member")
+}
+
+func TestLifecycleStopNumbers(t *testing.T) {
+	if err := InitDB(filepath.Join(t.TempDir(), "panel.db")); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = CloseDB() })
+	seedLifecycleBinding(t)
+	const member = "UPDATE lifecycle_member SET stops=?"
+	const contract = "UPDATE lifecycle_contract SET stops=?"
+	for _, tc := range []struct{ query, stops string }{
+		{member, `[{"reason":"manual","scope":"member","actor":"admin","since":true}]`},
+		{member, `[{"reason":"quota","scope":"member","actor":"job","since":1,"window":false}]`},
+		{contract, `[{"reason":"quota","scope":"parent","actor":"job","since":1,"period":true}]`},
+		{member, `[{"reason":"quota","scope":"member","actor":"job","since":1,"window":9223372036854775808}]`},
+		{contract, `[{"reason":"quota","scope":"parent","actor":"job","since":1,"period":9223372036854775808}]`},
+	} {
+		if err := db.Exec(tc.query, tc.stops).Error; err == nil || err.Error() != "invalid lifecycle stop set" {
+			t.Errorf("stored %s: %v", tc.stops, err)
+		}
+	}
+	if err := db.Exec(contract, `[{"reason":"quota","scope":"parent","actor":"job","since":1,"period":1}]`).Error; err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestLifecycleReopenUpgradesStopView(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "panel.db")
+	t.Cleanup(func() { _ = CloseDB() })
+	if err := InitDB(path); err != nil {
+		t.Fatal(err)
+	}
+	// An earlier passive schema used the SQL type after boolean coercion.
+	if err := db.Exec(`DROP VIEW lifecycle_invalid_stops;
+		CREATE VIEW lifecycle_invalid_stops AS
+		SELECT 'member' AS kind, client_id AS id FROM lifecycle_member,json_each(stops) AS entry
+		WHERE typeof(entry.value->>'since')<>'integer'`).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := InitDB(path); err != nil {
+		t.Fatal(err)
+	}
+	seedLifecycleBinding(t)
+	if err := db.Exec(`UPDATE lifecycle_member SET stops='[{"reason":"manual","scope":"member","actor":"admin","since":true}]'`).Error; err == nil || err.Error() != "invalid lifecycle stop set" {
+		t.Fatalf("reopened stale stop view: %v", err)
+	}
+}
