@@ -1,0 +1,91 @@
+package database
+
+import (
+	_ "embed"
+	"errors"
+	"fmt"
+
+	"github.com/google/uuid"
+	"gorm.io/gorm"
+)
+
+//go:embed lifecycle.sql
+var lifecycleSchema string
+
+var (
+	errLifecycleSchema = errors.New("unsupported lifecycle schema or missing installation")
+	errLifecycleReader = errors.New("lifecycle state requires an offline compatible reader")
+)
+
+// This binary has only legacy writers. Never start them on a converted file,
+// including an interrupted conversion or a restore missing its marker.
+func prepareLifecycle(conn *gorm.DB) (bool, error) {
+	var fresh bool
+	err := conn.Transaction(func(tx *gorm.DB) error {
+		var count int64
+		if err := tx.Raw("SELECT count(*) FROM sqlite_master WHERE name NOT LIKE 'sqlite_%'").Scan(&count).Error; err != nil {
+			return err
+		}
+		fresh = count == 0
+		if err := tx.Raw("SELECT count(*) FROM sqlite_master WHERE name GLOB 'lifecycle_*' OR name GLOB 'replica_*' OR name IN ('cutover_unit','desired_inbound','usage_cursor','usage_hour','usage_pending','scheduled_open','sample_fence')").Scan(&count).Error; err != nil {
+			return err
+		}
+		existing := count != 0
+		if existing {
+			var version int
+			if err := tx.Raw("SELECT schema_version FROM lifecycle_installation WHERE singleton=1 AND length(panel_id)=36").Scan(&version).Error; err != nil || version != 1 {
+				return errLifecycleSchema
+			}
+		}
+		if err := tx.Exec(lifecycleSchema).Error; err != nil {
+			return err
+		}
+		if !existing {
+			return tx.Exec("INSERT INTO lifecycle_installation VALUES(1,?,1)", uuid.NewString()).Error
+		}
+		var blocked bool
+		if err := tx.Raw(`SELECT EXISTS(SELECT 1 FROM cutover_unit WHERE mode NOT IN ('legacy','shadow'))
+ OR EXISTS(SELECT 1 FROM replica_fence)
+ OR EXISTS(SELECT 1 FROM lifecycle_contract)
+ OR EXISTS(SELECT 1 FROM lifecycle_member)
+ OR EXISTS(SELECT 1 FROM lifecycle_binding)
+ OR EXISTS(SELECT 1 FROM lifecycle_account_contribution)
+ OR EXISTS(SELECT 1 FROM scheduled_open)
+ OR EXISTS(SELECT 1 FROM sample_fence)
+ OR EXISTS(SELECT 1 FROM usage_pending)
+ OR EXISTS(SELECT 1 FROM usage_hour)
+ OR EXISTS(SELECT 1 FROM replica_inbound)
+ OR EXISTS(SELECT 1 FROM replica_member)
+ OR EXISTS(SELECT 1 FROM replica_link)
+ OR EXISTS(SELECT 1 FROM desired_inbound)
+ OR EXISTS(SELECT 1 FROM usage_cursor)`).Scan(&blocked).Error; err != nil {
+			return err
+		}
+		if blocked {
+			return errLifecycleReader
+		}
+		return nil
+	})
+	return fresh, err
+}
+
+// Allocate only inside a control-plane transaction. A retained traffic row
+// is never a binding, and a retired incarnation cannot be resurrected.
+func AllocateLifecycleID(tx *gorm.DB, kind string, rowID int64) (string, error) {
+	id := uuid.NewString()
+	if err := tx.Exec("INSERT INTO lifecycle_identity(id,kind,row_id,retired) VALUES(?,?,?,0)", id, kind, rowID).Error; err != nil {
+		return "", err
+	}
+	return id, nil
+}
+
+func RetireLifecycleID(tx *gorm.DB, id string) error {
+	result := tx.Exec("UPDATE lifecycle_identity SET retired=1,row_id=NULL WHERE id=? AND retired=0", id)
+	if result.Error != nil {
+		return result.Error
+	}
+	if result.RowsAffected != 1 {
+		return fmt.Errorf("unknown or retired lifecycle identity %q", id)
+	}
+	return nil
+}

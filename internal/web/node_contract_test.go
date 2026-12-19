@@ -2,6 +2,7 @@ package web
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -19,7 +20,9 @@ import (
 	"github.com/TingChieh/FluxPanel/internal/database"
 	"github.com/TingChieh/FluxPanel/internal/database/dbtest"
 	"github.com/TingChieh/FluxPanel/internal/database/model"
+	"github.com/TingChieh/FluxPanel/internal/lifecycle"
 	"github.com/TingChieh/FluxPanel/internal/util/crypto"
+	"github.com/TingChieh/FluxPanel/internal/util/wirecodec"
 	"github.com/TingChieh/FluxPanel/internal/web/global"
 	"github.com/TingChieh/FluxPanel/internal/web/runtime"
 	"github.com/TingChieh/FluxPanel/internal/web/service"
@@ -169,6 +172,10 @@ func nodeEmails(t *testing.T) []string {
 // TestMasterNodeContract sends every node call the master makes through the production
 // router, once per enrollment scope; UpdatePanel is excluded from node-sync on purpose.
 func TestMasterNodeContract(t *testing.T) {
+	lifecycleCells := map[string]bool{}
+	for _, scope := range []string{model.ApiScopeNodeSync, model.ApiScopeNodeAdmin} {
+		t.Run("lifecycle-"+scope, func(t *testing.T) { exerciseLifecycleContract(t, scope, lifecycleCells) })
+	}
 	for _, scope := range []string{model.ApiScopeAdmin, model.ApiScopeNodeSync} {
 		t.Run(scope, func(t *testing.T) {
 			node := startContractNode(t)
@@ -421,6 +428,9 @@ func TestMasterNodeContract(t *testing.T) {
 				}},
 			}
 			covered := map[string]bool{}
+			for method := range lifecycleCells {
+				covered[method] = true
+			}
 			for _, c := range cells {
 				for _, m := range c.covers {
 					covered[m] = true
@@ -470,5 +480,60 @@ func assertEveryRemoteCallCovered(t *testing.T, covered map[string]bool) {
 		if !covered[name] {
 			t.Errorf("runtime.Remote.%s has no cell in TestMasterNodeContract", name)
 		}
+	}
+}
+
+func exerciseLifecycleContract(t *testing.T, scope string, covered map[string]bool) {
+	t.Helper()
+	server := httptest.NewTLSServer(newTestEngine(t))
+	defer server.Close()
+	u, _ := url.Parse(server.URL)
+	port, _ := strconv.Atoi(u.Port())
+	db := database.GetDB()
+	token := model.ApiToken{Name: "paired", Token: crypto.HashTokenSHA256("paired"), Enabled: true, Scope: scope}
+	if err := db.Create(&token).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Exec(`INSERT INTO replica_fence VALUES('M','B','bearer',?,NULL,'prepaired',?,?,4,'legacy','client-lifecycle-v1','','{}',NULL)`, token.Id, wirecodec.Sha256Hex([]byte("nonce")), time.Now().Add(time.Minute).UnixMilli()).Error; err != nil {
+		t.Fatal(err)
+	}
+	remote := runtime.NewRemote(&model.Node{Id: 9, Address: u.Hostname(), Port: port, Scheme: "https", TlsVerifyMode: "pin", PinnedCertSha256: wirecodec.Sha256Hex(server.Certificate().Raw), AllowPrivateAddress: true, ApiToken: "paired", Enable: true}, nil)
+	ctx := context.Background()
+	check := func(method string, err error) {
+		t.Helper()
+		if !errors.Is(err, lifecycle.ErrDisabled) {
+			t.Fatalf("%s expected passive reader, got %v", method, err)
+		}
+		covered[method] = true
+	}
+	_, err := remote.LifecycleEnroll(ctx, lifecycle.LifecycleEnroll{V: 1, AuthorityID: "M", TargetID: "B", Epoch: "4", Nonce: "nonce", RequestID: "r", Capability: lifecycle.Capability})
+	check("LifecycleEnroll", err)
+	// Simulate the paired state without allowing the endpoint to consume a nonce.
+	tx := db.Exec("UPDATE replica_fence SET pairing_state='enrolled',boot_id='b' WHERE pairing_state='prepaired' AND nonce_hash=?", wirecodec.Sha256Hex([]byte("nonce")))
+	if tx.Error != nil || tx.RowsAffected != 1 {
+		t.Fatalf("passive reader consumed nonce: %v", tx.Error)
+	}
+	p := lifecycle.LifecyclePeer{V: 1, AuthorityID: "M", TargetID: "B", Epoch: "4", BootID: "b"}
+	_, err = remote.LifecycleSnapshot(ctx, p, "")
+	check("LifecycleSnapshot", err)
+	b := masterInbound("passive", false)
+	a := lifecycle.LifecycleApply{
+		Inbound:   lifecycle.LifecycleInbound{Total: "0", ExpiryTime: "0", Port: b.Port, Protocol: string(b.Protocol), Tag: b.Tag, Settings: b.Settings, StreamSettings: b.StreamSettings, Sniffing: b.Sniffing, ShareAddrStrategy: "node", TrafficReset: "never"},
+		Lifecycle: lifecycle.LifecycleConfig{LifecyclePeer: p, InboundID: "i", Generation: "1", Operation: "replace", EnableEpoch: "1", Members: []lifecycle.LifecycleMember{}, Removed: []lifecycle.LifecycleRemoval{}, InitialLeases: []lifecycle.LifecycleGrant{}},
+	}
+	a.Digest, err = a.ConfigDigest()
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = remote.LifecycleApply(ctx, a)
+	check("LifecycleApply", err)
+	_, err = remote.LifecycleChunk(ctx, lifecycle.LifecycleChunk{LifecyclePeer: p, InboundID: "i", Generation: "1", Digest: a.Digest, TransferID: "x", TransferHash: wirecodec.Sha256Hex([]byte("abc")), Count: 1, TotalLength: 3, Data: "YWJj"})
+	check("LifecycleChunk", err)
+	_, err = remote.LifecycleLease(ctx, lifecycle.LifecycleLease{LifecyclePeer: p, InboundID: "i", Grants: []lifecycle.LifecycleGrant{{ClientID: "c", Membership: "1", MemberRevision: "1", EnableEpoch: "1", Window: "0", LeaseSeq: "1", MeasurementID: "m", OffsetMinMS: "-2", OffsetMaxMS: "2", IssuedMS: "1", UntilMS: "30001"}}})
+	check("LifecycleLease", err)
+	_, err = remote.LifecycleReceipts(ctx, lifecycle.LifecycleReceipts{LifecyclePeer: p, Receipts: []lifecycle.LifecycleReceipt{{ClientID: "c", SourceID: "B", StreamID: "s", Window: "0", Seq: "1"}}})
+	check("LifecycleReceipts", err)
+	if _, found := nodeRow(t, b.Tag); found {
+		t.Fatal("passive apply entered legacy inbound storage")
 	}
 }

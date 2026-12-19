@@ -10,8 +10,10 @@ import (
 	"time"
 
 	"github.com/TingChieh/FluxPanel/internal/database/model"
+	"github.com/TingChieh/FluxPanel/internal/lifecycle"
 	"github.com/TingChieh/FluxPanel/internal/logger"
 	"github.com/TingChieh/FluxPanel/internal/util/netsafe"
+	"github.com/TingChieh/FluxPanel/internal/util/wirecodec"
 	"github.com/TingChieh/FluxPanel/internal/web/entity"
 	"github.com/TingChieh/FluxPanel/internal/web/global"
 	"github.com/TingChieh/FluxPanel/internal/web/service"
@@ -107,7 +109,10 @@ func (a *ServerController) startTask() {
 }
 
 // status returns the current server status information.
-func (a *ServerController) status(c *gin.Context) { jsonObj(c, a.serverService.CurrentStatus(), nil) }
+func (a *ServerController) status(c *gin.Context) {
+	c.Header(wirecodec.CapsHeader, wirecodec.NodeCaps+","+lifecycle.Capability)
+	jsonObj(c, a.serverService.CurrentStatus(), nil)
+}
 
 func (a *ServerController) getFail2banStatus(c *gin.Context) {
 	jsonObj(c, a.serverService.GetFail2banStatus(), nil)

@@ -27,6 +27,7 @@ type recordingRuntimeOp struct {
 }
 
 type recordingLocalRuntime struct {
+	runtime.DisabledLifecycle
 	mu           sync.Mutex
 	ops          []recordingRuntimeOp
 	failAddEmail string

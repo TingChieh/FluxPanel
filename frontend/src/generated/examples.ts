@@ -1253,6 +1253,503 @@ export const EXAMPLES: Record<string, unknown> = {
       }
     ]
   },
+  "LifecycleApplied": {
+    "digest": "",
+    "generation": "",
+    "inboundId": "",
+    "runtime": "pending"
+  },
+  "LifecycleApply": {
+    "digest": "",
+    "inbound": {
+      "disableFlow": false,
+      "enable": false,
+      "excludeFromSub": false,
+      "expiryTime": "",
+      "listen": "",
+      "port": 0,
+      "preserveClientTraffic": false,
+      "protocol": "vless",
+      "remark": "",
+      "settings": "",
+      "shareAddr": "",
+      "shareAddrStrategy": "node",
+      "sniffing": "",
+      "streamSettings": "",
+      "subSortIndex": 0,
+      "tag": "",
+      "total": "",
+      "trafficReset": "never",
+      "trafficResetDay": 0
+    },
+    "lifecycle": {
+      "authorityId": "",
+      "bootId": "",
+      "enableEpoch": "",
+      "enabled": false,
+      "epoch": "",
+      "generation": "",
+      "inboundId": "",
+      "initialLeases": [
+        {
+          "clientId": "",
+          "enableEpoch": "",
+          "issuedMs": "",
+          "leaseSeq": "",
+          "measurementId": "",
+          "memberRevision": "",
+          "membership": "",
+          "offsetMaxMs": "",
+          "offsetMinMs": "",
+          "untilMs": "",
+          "window": ""
+        }
+      ],
+      "members": [
+        {
+          "activationPeriod": null,
+          "activationVersion": "",
+          "allow": false,
+          "armed": false,
+          "child": null,
+          "clientId": "",
+          "contractId": "",
+          "delayedMs": "",
+          "email": "",
+          "endMs": "",
+          "kind": "standalone",
+          "memberRevision": "",
+          "membership": "",
+          "owner": "master",
+          "period": "",
+          "policy": {
+            "cap": "",
+            "mode": "none",
+            "quotaBytes": "",
+            "spent": "",
+            "value": 0,
+            "zone": ""
+          },
+          "revision": "",
+          "stops": [
+            {
+              "period": "",
+              "reason": "migration_legacy",
+              "scope": "contract",
+              "since": "",
+              "window": ""
+            }
+          ],
+          "window": ""
+        }
+      ],
+      "operation": "replace",
+      "removed": [
+        {
+          "clientId": "",
+          "removedAtGeneration": ""
+        }
+      ],
+      "targetId": "",
+      "v": 1
+    }
+  },
+  "LifecycleChild": {
+    "activationPeriod": null,
+    "activationVersion": "",
+    "delayedMs": "",
+    "endMs": "",
+    "quotaBytes": "",
+    "spent": ""
+  },
+  "LifecycleChunk": {
+    "authorityId": "",
+    "bootId": "",
+    "count": 0,
+    "data": "",
+    "digest": "",
+    "epoch": "",
+    "generation": "",
+    "inboundId": "",
+    "index": 0,
+    "targetId": "",
+    "totalLength": 0,
+    "transferHash": "",
+    "transferId": "",
+    "v": 1
+  },
+  "LifecycleConfig": {
+    "authorityId": "",
+    "bootId": "",
+    "enableEpoch": "",
+    "enabled": false,
+    "epoch": "",
+    "generation": "",
+    "inboundId": "",
+    "initialLeases": [
+      {
+        "clientId": "",
+        "enableEpoch": "",
+        "issuedMs": "",
+        "leaseSeq": "",
+        "measurementId": "",
+        "memberRevision": "",
+        "membership": "",
+        "offsetMaxMs": "",
+        "offsetMinMs": "",
+        "untilMs": "",
+        "window": ""
+      }
+    ],
+    "members": [
+      {
+        "activationPeriod": null,
+        "activationVersion": "",
+        "allow": false,
+        "armed": false,
+        "child": null,
+        "clientId": "",
+        "contractId": "",
+        "delayedMs": "",
+        "email": "",
+        "endMs": "",
+        "kind": "standalone",
+        "memberRevision": "",
+        "membership": "",
+        "owner": "master",
+        "period": "",
+        "policy": {
+          "cap": "",
+          "mode": "none",
+          "quotaBytes": "",
+          "spent": "",
+          "value": 0,
+          "zone": ""
+        },
+        "revision": "",
+        "stops": [
+          {
+            "period": "",
+            "reason": "migration_legacy",
+            "scope": "contract",
+            "since": "",
+            "window": ""
+          }
+        ],
+        "window": ""
+      }
+    ],
+    "operation": "replace",
+    "removed": [
+      {
+        "clientId": "",
+        "removedAtGeneration": ""
+      }
+    ],
+    "targetId": "",
+    "v": 1
+  },
+  "LifecycleConflict": {
+    "authorityId": "",
+    "bootId": "",
+    "clientId": "",
+    "epoch": "",
+    "generation": "",
+    "inboundId": "",
+    "memberRevision": "",
+    "targetId": "",
+    "v": 1
+  },
+  "LifecycleEnroll": {
+    "authorityId": "",
+    "capability": "client-lifecycle-v1",
+    "epoch": "",
+    "nonce": "",
+    "requestId": "",
+    "targetId": "",
+    "v": 1
+  },
+  "LifecycleEnrollment": {
+    "authorityId": "",
+    "bootId": "",
+    "capability": "client-lifecycle-v1",
+    "epoch": "",
+    "measurementId": "",
+    "receiveMs": "",
+    "replyMs": "",
+    "requestId": "",
+    "targetId": "",
+    "v": 1
+  },
+  "LifecycleFinalAck": {
+    "clientId": "",
+    "committedFinalSeq": "",
+    "sourceId": "",
+    "streamId": "",
+    "window": ""
+  },
+  "LifecycleGrant": {
+    "clientId": "",
+    "enableEpoch": "",
+    "issuedMs": "",
+    "leaseSeq": "",
+    "measurementId": "",
+    "memberRevision": "",
+    "membership": "",
+    "offsetMaxMs": "",
+    "offsetMinMs": "",
+    "untilMs": "",
+    "window": ""
+  },
+  "LifecycleHour": {
+    "down": "",
+    "inboundId": null,
+    "landingTag": "",
+    "startMs": "",
+    "up": ""
+  },
+  "LifecycleInbound": {
+    "disableFlow": false,
+    "enable": false,
+    "excludeFromSub": false,
+    "expiryTime": "",
+    "listen": "",
+    "port": 0,
+    "preserveClientTraffic": false,
+    "protocol": "vless",
+    "remark": "",
+    "settings": "",
+    "shareAddr": "",
+    "shareAddrStrategy": "node",
+    "sniffing": "",
+    "streamSettings": "",
+    "subSortIndex": 0,
+    "tag": "",
+    "total": "",
+    "trafficReset": "never",
+    "trafficResetDay": 0
+  },
+  "LifecycleLease": {
+    "authorityId": "",
+    "bootId": "",
+    "epoch": "",
+    "grants": [
+      {
+        "clientId": "",
+        "enableEpoch": "",
+        "issuedMs": "",
+        "leaseSeq": "",
+        "measurementId": "",
+        "memberRevision": "",
+        "membership": "",
+        "offsetMaxMs": "",
+        "offsetMinMs": "",
+        "untilMs": "",
+        "window": ""
+      }
+    ],
+    "inboundId": "",
+    "targetId": "",
+    "v": 1
+  },
+  "LifecycleMember": {
+    "activationPeriod": null,
+    "activationVersion": "",
+    "allow": false,
+    "armed": false,
+    "child": null,
+    "clientId": "",
+    "contractId": "",
+    "delayedMs": "",
+    "email": "",
+    "endMs": "",
+    "kind": "standalone",
+    "memberRevision": "",
+    "membership": "",
+    "owner": "master",
+    "period": "",
+    "policy": {
+      "cap": "",
+      "mode": "none",
+      "quotaBytes": "",
+      "spent": "",
+      "value": 0,
+      "zone": ""
+    },
+    "revision": "",
+    "stops": [
+      {
+        "period": "",
+        "reason": "migration_legacy",
+        "scope": "contract",
+        "since": "",
+        "window": ""
+      }
+    ],
+    "window": ""
+  },
+  "LifecycleMissing": {
+    "authorityId": "",
+    "bootId": "",
+    "epoch": "",
+    "missing": [
+      0
+    ],
+    "targetId": "",
+    "transferId": "",
+    "v": 1
+  },
+  "LifecyclePeer": {
+    "authorityId": "",
+    "bootId": "",
+    "epoch": "",
+    "targetId": "",
+    "v": 1
+  },
+  "LifecyclePolicy": {
+    "cap": "",
+    "mode": "none",
+    "quotaBytes": "",
+    "spent": "",
+    "value": 0,
+    "zone": ""
+  },
+  "LifecycleReceipt": {
+    "clientId": "",
+    "seq": "",
+    "sourceId": "",
+    "streamId": "",
+    "window": ""
+  },
+  "LifecycleReceipts": {
+    "authorityId": "",
+    "bootId": "",
+    "epoch": "",
+    "receipts": [
+      {
+        "clientId": "",
+        "seq": "",
+        "sourceId": "",
+        "streamId": "",
+        "window": ""
+      }
+    ],
+    "targetId": "",
+    "v": 1
+  },
+  "LifecycleRemoval": {
+    "clientId": "",
+    "removedAtGeneration": ""
+  },
+  "LifecycleSnapshot": {
+    "applied": [
+      {
+        "digest": "",
+        "generation": "",
+        "inboundId": "",
+        "runtime": "pending"
+      }
+    ],
+    "authorityId": "",
+    "bootId": "",
+    "epoch": "",
+    "finalAcks": [
+      {
+        "clientId": "",
+        "committedFinalSeq": "",
+        "sourceId": "",
+        "streamId": "",
+        "window": ""
+      }
+    ],
+    "measurementId": "",
+    "next": "",
+    "receiveMs": "",
+    "replyMs": "",
+    "statuses": [
+      {
+        "clientId": "",
+        "credentialRemoved": false,
+        "drainDueMs": "",
+        "drainState": "pending",
+        "inboundId": "",
+        "memberRevision": "",
+        "reason": ""
+      }
+    ],
+    "targetId": "",
+    "usage": [
+      {
+        "activationPeriod": null,
+        "activationVersion": "",
+        "baseSeq": "",
+        "clientId": "",
+        "collectedMs": "",
+        "down": "",
+        "final": false,
+        "firstUseMs": "",
+        "hours": [
+          {
+            "down": "",
+            "inboundId": null,
+            "landingTag": "",
+            "startMs": "",
+            "up": ""
+          }
+        ],
+        "membership": "",
+        "noUseThroughMs": "",
+        "seq": "",
+        "sourceId": "",
+        "streamId": "",
+        "up": "",
+        "window": ""
+      }
+    ],
+    "v": 1
+  },
+  "LifecycleStatus": {
+    "clientId": "",
+    "credentialRemoved": false,
+    "drainDueMs": "",
+    "drainState": "pending",
+    "inboundId": "",
+    "memberRevision": "",
+    "reason": ""
+  },
+  "LifecycleStop": {
+    "period": "",
+    "reason": "migration_legacy",
+    "scope": "contract",
+    "since": "",
+    "window": ""
+  },
+  "LifecycleUsage": {
+    "activationPeriod": null,
+    "activationVersion": "",
+    "baseSeq": "",
+    "clientId": "",
+    "collectedMs": "",
+    "down": "",
+    "final": false,
+    "firstUseMs": "",
+    "hours": [
+      {
+        "down": "",
+        "inboundId": null,
+        "landingTag": "",
+        "startMs": "",
+        "up": ""
+      }
+    ],
+    "membership": "",
+    "noUseThroughMs": "",
+    "seq": "",
+    "sourceId": "",
+    "streamId": "",
+    "up": "",
+    "window": ""
+  },
   "LiveSpeed": {
     "down": 1048576,
     "up": 131072

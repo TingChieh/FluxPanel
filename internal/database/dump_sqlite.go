@@ -7,7 +7,6 @@ import (
 	"os"
 	"strconv"
 	"strings"
-	"unicode/utf8"
 
 	"github.com/mattn/go-sqlite3"
 	"gorm.io/driver/sqlite"
@@ -154,6 +153,9 @@ func PrepareSQLiteForMigration(dbPath string) error {
 			return fmt.Errorf("not a 3x-ui panel database: required table %q is missing", table)
 		}
 	}
+	if _, err := prepareLifecycle(gdb); err != nil {
+		return err
+	}
 	for _, m := range allModels() {
 		if err := gdb.AutoMigrate(m); err != nil && !isIgnorableDuplicateColumnErr(gdb, err, m) {
 			return fmt.Errorf("upgrade panel schema for %T: %w", m, err)
@@ -240,9 +242,6 @@ func sqliteLiteral(v any) string {
 	case string:
 		return quoteSQLiteText(x)
 	case []byte:
-		if utf8.Valid(x) {
-			return quoteSQLiteText(string(x))
-		}
 		var sb strings.Builder
 		sb.WriteString("X'")
 		for _, c := range x {

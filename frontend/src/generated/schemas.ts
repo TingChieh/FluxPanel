@@ -4275,6 +4275,1243 @@ export const SCHEMAS: Record<string, unknown> = {
     ],
     "type": "object"
   },
+  "LifecycleApplied": {
+    "additionalProperties": false,
+    "properties": {
+      "digest": {
+        "pattern": "^[a-f0-9]{64}$",
+        "type": "string"
+      },
+      "generation": {
+        "pattern": "^[1-9][0-9]{0,18}$",
+        "type": "string"
+      },
+      "inboundId": {
+        "type": "string"
+      },
+      "runtime": {
+        "enum": [
+          "pending",
+          "ready",
+          "serving",
+          "denied"
+        ],
+        "example": "pending",
+        "type": "string"
+      }
+    },
+    "required": [
+      "digest",
+      "generation",
+      "inboundId",
+      "runtime"
+    ],
+    "type": "object"
+  },
+  "LifecycleApply": {
+    "additionalProperties": false,
+    "properties": {
+      "digest": {
+        "pattern": "^[a-f0-9]{64}$",
+        "type": "string"
+      },
+      "inbound": {
+        "$ref": "#/components/schemas/LifecycleInbound"
+      },
+      "lifecycle": {
+        "$ref": "#/components/schemas/LifecycleConfig"
+      }
+    },
+    "required": [
+      "digest",
+      "inbound",
+      "lifecycle"
+    ],
+    "type": "object"
+  },
+  "LifecycleChild": {
+    "additionalProperties": false,
+    "properties": {
+      "activationPeriod": {
+        "nullable": true,
+        "pattern": "^[1-9][0-9]{0,18}$",
+        "type": "string"
+      },
+      "activationVersion": {
+        "pattern": "^(0|[1-9][0-9]{0,18})$",
+        "type": "string"
+      },
+      "delayedMs": {
+        "pattern": "^(0|[1-9][0-9]{0,18})$",
+        "type": "string"
+      },
+      "endMs": {
+        "pattern": "^(0|[1-9][0-9]{0,18})$",
+        "type": "string"
+      },
+      "quotaBytes": {
+        "pattern": "^(0|[1-9][0-9]{0,18})$",
+        "type": "string"
+      },
+      "spent": {
+        "pattern": "^(0|[1-9][0-9]{0,18})$",
+        "type": "string"
+      }
+    },
+    "required": [
+      "activationPeriod",
+      "activationVersion",
+      "delayedMs",
+      "endMs",
+      "quotaBytes",
+      "spent"
+    ],
+    "type": "object"
+  },
+  "LifecycleChunk": {
+    "additionalProperties": false,
+    "properties": {
+      "authorityId": {
+        "type": "string"
+      },
+      "bootId": {
+        "type": "string"
+      },
+      "count": {
+        "type": "integer"
+      },
+      "data": {
+        "type": "string"
+      },
+      "digest": {
+        "pattern": "^[a-f0-9]{64}$",
+        "type": "string"
+      },
+      "epoch": {
+        "pattern": "^[1-9][0-9]{0,18}$",
+        "type": "string"
+      },
+      "generation": {
+        "pattern": "^[1-9][0-9]{0,18}$",
+        "type": "string"
+      },
+      "inboundId": {
+        "type": "string"
+      },
+      "index": {
+        "type": "integer"
+      },
+      "targetId": {
+        "type": "string"
+      },
+      "totalLength": {
+        "type": "integer"
+      },
+      "transferHash": {
+        "pattern": "^[a-f0-9]{64}$",
+        "type": "string"
+      },
+      "transferId": {
+        "type": "string"
+      },
+      "v": {
+        "example": 1,
+        "maximum": 1,
+        "minimum": 1,
+        "type": "integer"
+      }
+    },
+    "required": [
+      "authorityId",
+      "bootId",
+      "count",
+      "data",
+      "digest",
+      "epoch",
+      "generation",
+      "inboundId",
+      "index",
+      "targetId",
+      "totalLength",
+      "transferHash",
+      "transferId",
+      "v"
+    ],
+    "type": "object"
+  },
+  "LifecycleConfig": {
+    "additionalProperties": false,
+    "properties": {
+      "authorityId": {
+        "type": "string"
+      },
+      "bootId": {
+        "type": "string"
+      },
+      "enableEpoch": {
+        "pattern": "^[1-9][0-9]{0,18}$",
+        "type": "string"
+      },
+      "enabled": {
+        "type": "boolean"
+      },
+      "epoch": {
+        "pattern": "^[1-9][0-9]{0,18}$",
+        "type": "string"
+      },
+      "generation": {
+        "pattern": "^[1-9][0-9]{0,18}$",
+        "type": "string"
+      },
+      "inboundId": {
+        "type": "string"
+      },
+      "initialLeases": {
+        "items": {
+          "$ref": "#/components/schemas/LifecycleGrant"
+        },
+        "type": "array"
+      },
+      "members": {
+        "items": {
+          "$ref": "#/components/schemas/LifecycleMember"
+        },
+        "type": "array"
+      },
+      "operation": {
+        "enum": [
+          "replace",
+          "delete"
+        ],
+        "example": "replace",
+        "type": "string"
+      },
+      "removed": {
+        "items": {
+          "$ref": "#/components/schemas/LifecycleRemoval"
+        },
+        "type": "array"
+      },
+      "targetId": {
+        "type": "string"
+      },
+      "v": {
+        "example": 1,
+        "maximum": 1,
+        "minimum": 1,
+        "type": "integer"
+      }
+    },
+    "required": [
+      "authorityId",
+      "bootId",
+      "enableEpoch",
+      "enabled",
+      "epoch",
+      "generation",
+      "inboundId",
+      "initialLeases",
+      "members",
+      "operation",
+      "removed",
+      "targetId",
+      "v"
+    ],
+    "type": "object"
+  },
+  "LifecycleConflict": {
+    "additionalProperties": false,
+    "properties": {
+      "authorityId": {
+        "type": "string"
+      },
+      "bootId": {
+        "type": "string"
+      },
+      "clientId": {
+        "type": "string"
+      },
+      "epoch": {
+        "pattern": "^[1-9][0-9]{0,18}$",
+        "type": "string"
+      },
+      "generation": {
+        "pattern": "^[1-9][0-9]{0,18}$",
+        "type": "string"
+      },
+      "inboundId": {
+        "type": "string"
+      },
+      "memberRevision": {
+        "pattern": "^[1-9][0-9]{0,18}$",
+        "type": "string"
+      },
+      "targetId": {
+        "type": "string"
+      },
+      "v": {
+        "example": 1,
+        "maximum": 1,
+        "minimum": 1,
+        "type": "integer"
+      }
+    },
+    "required": [
+      "authorityId",
+      "bootId",
+      "clientId",
+      "epoch",
+      "generation",
+      "inboundId",
+      "memberRevision",
+      "targetId",
+      "v"
+    ],
+    "type": "object"
+  },
+  "LifecycleEnroll": {
+    "additionalProperties": false,
+    "properties": {
+      "authorityId": {
+        "type": "string"
+      },
+      "capability": {
+        "enum": [
+          "client-lifecycle-v1"
+        ],
+        "example": "client-lifecycle-v1",
+        "type": "string"
+      },
+      "epoch": {
+        "pattern": "^[1-9][0-9]{0,18}$",
+        "type": "string"
+      },
+      "nonce": {
+        "type": "string"
+      },
+      "requestId": {
+        "type": "string"
+      },
+      "targetId": {
+        "type": "string"
+      },
+      "v": {
+        "example": 1,
+        "maximum": 1,
+        "minimum": 1,
+        "type": "integer"
+      }
+    },
+    "required": [
+      "authorityId",
+      "capability",
+      "epoch",
+      "nonce",
+      "requestId",
+      "targetId",
+      "v"
+    ],
+    "type": "object"
+  },
+  "LifecycleEnrollment": {
+    "additionalProperties": false,
+    "properties": {
+      "authorityId": {
+        "type": "string"
+      },
+      "bootId": {
+        "type": "string"
+      },
+      "capability": {
+        "enum": [
+          "client-lifecycle-v1"
+        ],
+        "example": "client-lifecycle-v1",
+        "type": "string"
+      },
+      "epoch": {
+        "pattern": "^[1-9][0-9]{0,18}$",
+        "type": "string"
+      },
+      "measurementId": {
+        "type": "string"
+      },
+      "receiveMs": {
+        "pattern": "^[1-9][0-9]{0,18}$",
+        "type": "string"
+      },
+      "replyMs": {
+        "pattern": "^[1-9][0-9]{0,18}$",
+        "type": "string"
+      },
+      "requestId": {
+        "type": "string"
+      },
+      "targetId": {
+        "type": "string"
+      },
+      "v": {
+        "example": 1,
+        "maximum": 1,
+        "minimum": 1,
+        "type": "integer"
+      }
+    },
+    "required": [
+      "authorityId",
+      "bootId",
+      "capability",
+      "epoch",
+      "measurementId",
+      "receiveMs",
+      "replyMs",
+      "requestId",
+      "targetId",
+      "v"
+    ],
+    "type": "object"
+  },
+  "LifecycleFinalAck": {
+    "additionalProperties": false,
+    "properties": {
+      "clientId": {
+        "type": "string"
+      },
+      "committedFinalSeq": {
+        "pattern": "^[1-9][0-9]{0,18}$",
+        "type": "string"
+      },
+      "sourceId": {
+        "type": "string"
+      },
+      "streamId": {
+        "type": "string"
+      },
+      "window": {
+        "pattern": "^(0|[1-9][0-9]{0,18})$",
+        "type": "string"
+      }
+    },
+    "required": [
+      "clientId",
+      "committedFinalSeq",
+      "sourceId",
+      "streamId",
+      "window"
+    ],
+    "type": "object"
+  },
+  "LifecycleGrant": {
+    "additionalProperties": false,
+    "properties": {
+      "clientId": {
+        "type": "string"
+      },
+      "enableEpoch": {
+        "pattern": "^[1-9][0-9]{0,18}$",
+        "type": "string"
+      },
+      "issuedMs": {
+        "pattern": "^[1-9][0-9]{0,18}$",
+        "type": "string"
+      },
+      "leaseSeq": {
+        "pattern": "^[1-9][0-9]{0,18}$",
+        "type": "string"
+      },
+      "measurementId": {
+        "type": "string"
+      },
+      "memberRevision": {
+        "pattern": "^[1-9][0-9]{0,18}$",
+        "type": "string"
+      },
+      "membership": {
+        "pattern": "^[1-9][0-9]{0,18}$",
+        "type": "string"
+      },
+      "offsetMaxMs": {
+        "pattern": "^(0|-?([1-9][0-9]{0,2}|1[0-9]{3}|2000))$",
+        "type": "string"
+      },
+      "offsetMinMs": {
+        "pattern": "^(0|-?([1-9][0-9]{0,2}|1[0-9]{3}|2000))$",
+        "type": "string"
+      },
+      "untilMs": {
+        "pattern": "^[1-9][0-9]{0,18}$",
+        "type": "string"
+      },
+      "window": {
+        "pattern": "^(0|[1-9][0-9]{0,18})$",
+        "type": "string"
+      }
+    },
+    "required": [
+      "clientId",
+      "enableEpoch",
+      "issuedMs",
+      "leaseSeq",
+      "measurementId",
+      "memberRevision",
+      "membership",
+      "offsetMaxMs",
+      "offsetMinMs",
+      "untilMs",
+      "window"
+    ],
+    "type": "object"
+  },
+  "LifecycleHour": {
+    "additionalProperties": false,
+    "properties": {
+      "down": {
+        "pattern": "^(0|[1-9][0-9]{0,18})$",
+        "type": "string"
+      },
+      "inboundId": {
+        "nullable": true,
+        "type": "string"
+      },
+      "landingTag": {
+        "type": "string"
+      },
+      "startMs": {
+        "pattern": "^(0|[1-9][0-9]{0,18})$",
+        "type": "string"
+      },
+      "up": {
+        "pattern": "^(0|[1-9][0-9]{0,18})$",
+        "type": "string"
+      }
+    },
+    "required": [
+      "down",
+      "inboundId",
+      "landingTag",
+      "startMs",
+      "up"
+    ],
+    "type": "object"
+  },
+  "LifecycleInbound": {
+    "additionalProperties": false,
+    "properties": {
+      "disableFlow": {
+        "type": "boolean"
+      },
+      "enable": {
+        "type": "boolean"
+      },
+      "excludeFromSub": {
+        "type": "boolean"
+      },
+      "expiryTime": {
+        "pattern": "^(0|[1-9][0-9]{0,18})$",
+        "type": "string"
+      },
+      "listen": {
+        "type": "string"
+      },
+      "port": {
+        "type": "integer"
+      },
+      "preserveClientTraffic": {
+        "type": "boolean"
+      },
+      "protocol": {
+        "enum": [
+          "vless",
+          "vmess",
+          "trojan",
+          "shadowsocks",
+          "hysteria",
+          "wireguard",
+          "masque"
+        ],
+        "example": "vless",
+        "type": "string"
+      },
+      "remark": {
+        "type": "string"
+      },
+      "settings": {
+        "type": "string"
+      },
+      "shareAddr": {
+        "type": "string"
+      },
+      "shareAddrStrategy": {
+        "enum": [
+          "node",
+          "listen",
+          "custom"
+        ],
+        "example": "node",
+        "type": "string"
+      },
+      "sniffing": {
+        "type": "string"
+      },
+      "streamSettings": {
+        "type": "string"
+      },
+      "subSortIndex": {
+        "type": "integer"
+      },
+      "tag": {
+        "type": "string"
+      },
+      "total": {
+        "pattern": "^(0|[1-9][0-9]{0,18})$",
+        "type": "string"
+      },
+      "trafficReset": {
+        "enum": [
+          "never",
+          "hourly",
+          "daily",
+          "weekly",
+          "monthly"
+        ],
+        "example": "never",
+        "type": "string"
+      },
+      "trafficResetDay": {
+        "type": "integer"
+      }
+    },
+    "required": [
+      "disableFlow",
+      "enable",
+      "excludeFromSub",
+      "expiryTime",
+      "listen",
+      "port",
+      "preserveClientTraffic",
+      "protocol",
+      "remark",
+      "settings",
+      "shareAddr",
+      "shareAddrStrategy",
+      "sniffing",
+      "streamSettings",
+      "subSortIndex",
+      "tag",
+      "total",
+      "trafficReset",
+      "trafficResetDay"
+    ],
+    "type": "object"
+  },
+  "LifecycleLease": {
+    "additionalProperties": false,
+    "properties": {
+      "authorityId": {
+        "type": "string"
+      },
+      "bootId": {
+        "type": "string"
+      },
+      "epoch": {
+        "pattern": "^[1-9][0-9]{0,18}$",
+        "type": "string"
+      },
+      "grants": {
+        "items": {
+          "$ref": "#/components/schemas/LifecycleGrant"
+        },
+        "type": "array"
+      },
+      "inboundId": {
+        "type": "string"
+      },
+      "targetId": {
+        "type": "string"
+      },
+      "v": {
+        "example": 1,
+        "maximum": 1,
+        "minimum": 1,
+        "type": "integer"
+      }
+    },
+    "required": [
+      "authorityId",
+      "bootId",
+      "epoch",
+      "grants",
+      "inboundId",
+      "targetId",
+      "v"
+    ],
+    "type": "object"
+  },
+  "LifecycleMember": {
+    "additionalProperties": false,
+    "properties": {
+      "activationPeriod": {
+        "nullable": true,
+        "pattern": "^[1-9][0-9]{0,18}$",
+        "type": "string"
+      },
+      "activationVersion": {
+        "pattern": "^(0|[1-9][0-9]{0,18})$",
+        "type": "string"
+      },
+      "allow": {
+        "type": "boolean"
+      },
+      "armed": {
+        "type": "boolean"
+      },
+      "child": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/LifecycleChild"
+          }
+        ],
+        "nullable": true
+      },
+      "clientId": {
+        "type": "string"
+      },
+      "contractId": {
+        "type": "string"
+      },
+      "delayedMs": {
+        "pattern": "^(0|[1-9][0-9]{0,18})$",
+        "type": "string"
+      },
+      "email": {
+        "type": "string"
+      },
+      "endMs": {
+        "pattern": "^(0|[1-9][0-9]{0,18})$",
+        "type": "string"
+      },
+      "kind": {
+        "enum": [
+          "standalone",
+          "account"
+        ],
+        "example": "standalone",
+        "type": "string"
+      },
+      "memberRevision": {
+        "pattern": "^[1-9][0-9]{0,18}$",
+        "type": "string"
+      },
+      "membership": {
+        "pattern": "^[1-9][0-9]{0,18}$",
+        "type": "string"
+      },
+      "owner": {
+        "enum": [
+          "master"
+        ],
+        "example": "master",
+        "type": "string"
+      },
+      "period": {
+        "pattern": "^[1-9][0-9]{0,18}$",
+        "type": "string"
+      },
+      "policy": {
+        "$ref": "#/components/schemas/LifecyclePolicy"
+      },
+      "revision": {
+        "pattern": "^[1-9][0-9]{0,18}$",
+        "type": "string"
+      },
+      "stops": {
+        "items": {
+          "$ref": "#/components/schemas/LifecycleStop"
+        },
+        "type": "array"
+      },
+      "window": {
+        "pattern": "^(0|[1-9][0-9]{0,18})$",
+        "type": "string"
+      }
+    },
+    "required": [
+      "activationPeriod",
+      "activationVersion",
+      "allow",
+      "armed",
+      "child",
+      "clientId",
+      "contractId",
+      "delayedMs",
+      "email",
+      "endMs",
+      "kind",
+      "memberRevision",
+      "membership",
+      "owner",
+      "period",
+      "policy",
+      "revision",
+      "stops",
+      "window"
+    ],
+    "type": "object"
+  },
+  "LifecycleMissing": {
+    "additionalProperties": false,
+    "properties": {
+      "authorityId": {
+        "type": "string"
+      },
+      "bootId": {
+        "type": "string"
+      },
+      "epoch": {
+        "pattern": "^[1-9][0-9]{0,18}$",
+        "type": "string"
+      },
+      "missing": {
+        "items": {
+          "type": "integer"
+        },
+        "type": "array"
+      },
+      "targetId": {
+        "type": "string"
+      },
+      "transferId": {
+        "type": "string"
+      },
+      "v": {
+        "example": 1,
+        "maximum": 1,
+        "minimum": 1,
+        "type": "integer"
+      }
+    },
+    "required": [
+      "authorityId",
+      "bootId",
+      "epoch",
+      "missing",
+      "targetId",
+      "transferId",
+      "v"
+    ],
+    "type": "object"
+  },
+  "LifecyclePeer": {
+    "additionalProperties": false,
+    "properties": {
+      "authorityId": {
+        "type": "string"
+      },
+      "bootId": {
+        "type": "string"
+      },
+      "epoch": {
+        "pattern": "^[1-9][0-9]{0,18}$",
+        "type": "string"
+      },
+      "targetId": {
+        "type": "string"
+      },
+      "v": {
+        "example": 1,
+        "maximum": 1,
+        "minimum": 1,
+        "type": "integer"
+      }
+    },
+    "required": [
+      "authorityId",
+      "bootId",
+      "epoch",
+      "targetId",
+      "v"
+    ],
+    "type": "object"
+  },
+  "LifecyclePolicy": {
+    "additionalProperties": false,
+    "properties": {
+      "cap": {
+        "pattern": "^(0|[1-9][0-9]{0,18})$",
+        "type": "string"
+      },
+      "mode": {
+        "enum": [
+          "none",
+          "interval",
+          "week",
+          "month"
+        ],
+        "example": "none",
+        "type": "string"
+      },
+      "quotaBytes": {
+        "pattern": "^(0|[1-9][0-9]{0,18})$",
+        "type": "string"
+      },
+      "spent": {
+        "pattern": "^(0|[1-9][0-9]{0,18})$",
+        "type": "string"
+      },
+      "value": {
+        "type": "integer"
+      },
+      "zone": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "cap",
+      "mode",
+      "quotaBytes",
+      "spent",
+      "value",
+      "zone"
+    ],
+    "type": "object"
+  },
+  "LifecycleReceipt": {
+    "additionalProperties": false,
+    "properties": {
+      "clientId": {
+        "type": "string"
+      },
+      "seq": {
+        "pattern": "^[1-9][0-9]{0,18}$",
+        "type": "string"
+      },
+      "sourceId": {
+        "type": "string"
+      },
+      "streamId": {
+        "type": "string"
+      },
+      "window": {
+        "pattern": "^(0|[1-9][0-9]{0,18})$",
+        "type": "string"
+      }
+    },
+    "required": [
+      "clientId",
+      "seq",
+      "sourceId",
+      "streamId",
+      "window"
+    ],
+    "type": "object"
+  },
+  "LifecycleReceipts": {
+    "additionalProperties": false,
+    "properties": {
+      "authorityId": {
+        "type": "string"
+      },
+      "bootId": {
+        "type": "string"
+      },
+      "epoch": {
+        "pattern": "^[1-9][0-9]{0,18}$",
+        "type": "string"
+      },
+      "receipts": {
+        "items": {
+          "$ref": "#/components/schemas/LifecycleReceipt"
+        },
+        "type": "array"
+      },
+      "targetId": {
+        "type": "string"
+      },
+      "v": {
+        "example": 1,
+        "maximum": 1,
+        "minimum": 1,
+        "type": "integer"
+      }
+    },
+    "required": [
+      "authorityId",
+      "bootId",
+      "epoch",
+      "receipts",
+      "targetId",
+      "v"
+    ],
+    "type": "object"
+  },
+  "LifecycleRemoval": {
+    "additionalProperties": false,
+    "properties": {
+      "clientId": {
+        "type": "string"
+      },
+      "removedAtGeneration": {
+        "pattern": "^[1-9][0-9]{0,18}$",
+        "type": "string"
+      }
+    },
+    "required": [
+      "clientId",
+      "removedAtGeneration"
+    ],
+    "type": "object"
+  },
+  "LifecycleSnapshot": {
+    "additionalProperties": false,
+    "properties": {
+      "applied": {
+        "items": {
+          "$ref": "#/components/schemas/LifecycleApplied"
+        },
+        "type": "array"
+      },
+      "authorityId": {
+        "type": "string"
+      },
+      "bootId": {
+        "type": "string"
+      },
+      "epoch": {
+        "pattern": "^[1-9][0-9]{0,18}$",
+        "type": "string"
+      },
+      "finalAcks": {
+        "items": {
+          "$ref": "#/components/schemas/LifecycleFinalAck"
+        },
+        "type": "array"
+      },
+      "measurementId": {
+        "type": "string"
+      },
+      "next": {
+        "type": "string"
+      },
+      "receiveMs": {
+        "pattern": "^[1-9][0-9]{0,18}$",
+        "type": "string"
+      },
+      "replyMs": {
+        "pattern": "^[1-9][0-9]{0,18}$",
+        "type": "string"
+      },
+      "statuses": {
+        "items": {
+          "$ref": "#/components/schemas/LifecycleStatus"
+        },
+        "type": "array"
+      },
+      "targetId": {
+        "type": "string"
+      },
+      "usage": {
+        "items": {
+          "$ref": "#/components/schemas/LifecycleUsage"
+        },
+        "type": "array"
+      },
+      "v": {
+        "example": 1,
+        "maximum": 1,
+        "minimum": 1,
+        "type": "integer"
+      }
+    },
+    "required": [
+      "applied",
+      "authorityId",
+      "bootId",
+      "epoch",
+      "finalAcks",
+      "measurementId",
+      "receiveMs",
+      "replyMs",
+      "targetId",
+      "usage",
+      "v"
+    ],
+    "type": "object"
+  },
+  "LifecycleStatus": {
+    "additionalProperties": false,
+    "properties": {
+      "clientId": {
+        "type": "string"
+      },
+      "credentialRemoved": {
+        "type": "boolean"
+      },
+      "drainDueMs": {
+        "pattern": "^(0|[1-9][0-9]{0,18})$",
+        "type": "string"
+      },
+      "drainState": {
+        "enum": [
+          "pending",
+          "complete",
+          "unknown"
+        ],
+        "example": "pending",
+        "type": "string"
+      },
+      "inboundId": {
+        "type": "string"
+      },
+      "memberRevision": {
+        "pattern": "^[1-9][0-9]{0,18}$",
+        "type": "string"
+      },
+      "reason": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "clientId",
+      "credentialRemoved",
+      "drainDueMs",
+      "drainState",
+      "inboundId",
+      "memberRevision",
+      "reason"
+    ],
+    "type": "object"
+  },
+  "LifecycleStop": {
+    "additionalProperties": false,
+    "properties": {
+      "period": {
+        "pattern": "^[1-9][0-9]{0,18}$",
+        "type": "string"
+      },
+      "reason": {
+        "enum": [
+          "migration_legacy",
+          "manual",
+          "account",
+          "truncated_catch_up",
+          "cap_exhausted",
+          "expiry",
+          "quota"
+        ],
+        "type": "string"
+      },
+      "scope": {
+        "enum": [
+          "contract",
+          "member",
+          "parent"
+        ],
+        "example": "contract",
+        "type": "string"
+      },
+      "since": {
+        "pattern": "^[1-9][0-9]{0,18}$",
+        "type": "string"
+      },
+      "window": {
+        "pattern": "^(0|[1-9][0-9]{0,18})$",
+        "type": "string"
+      }
+    },
+    "required": [
+      "reason",
+      "scope",
+      "since"
+    ],
+    "type": "object"
+  },
+  "LifecycleUsage": {
+    "additionalProperties": false,
+    "properties": {
+      "activationPeriod": {
+        "nullable": true,
+        "pattern": "^[1-9][0-9]{0,18}$",
+        "type": "string"
+      },
+      "activationVersion": {
+        "pattern": "^(0|[1-9][0-9]{0,18})$",
+        "type": "string"
+      },
+      "baseSeq": {
+        "pattern": "^(0|[1-9][0-9]{0,18})$",
+        "type": "string"
+      },
+      "clientId": {
+        "type": "string"
+      },
+      "collectedMs": {
+        "pattern": "^[1-9][0-9]{0,18}$",
+        "type": "string"
+      },
+      "down": {
+        "pattern": "^(0|[1-9][0-9]{0,18})$",
+        "type": "string"
+      },
+      "final": {
+        "type": "boolean"
+      },
+      "firstUseMs": {
+        "pattern": "^(0|[1-9][0-9]{0,18})$",
+        "type": "string"
+      },
+      "hours": {
+        "items": {
+          "$ref": "#/components/schemas/LifecycleHour"
+        },
+        "type": "array"
+      },
+      "membership": {
+        "pattern": "^[1-9][0-9]{0,18}$",
+        "type": "string"
+      },
+      "noUseThroughMs": {
+        "pattern": "^(0|[1-9][0-9]{0,18})$",
+        "type": "string"
+      },
+      "seq": {
+        "pattern": "^[1-9][0-9]{0,18}$",
+        "type": "string"
+      },
+      "sourceId": {
+        "type": "string"
+      },
+      "streamId": {
+        "type": "string"
+      },
+      "up": {
+        "pattern": "^(0|[1-9][0-9]{0,18})$",
+        "type": "string"
+      },
+      "window": {
+        "pattern": "^(0|[1-9][0-9]{0,18})$",
+        "type": "string"
+      }
+    },
+    "required": [
+      "activationPeriod",
+      "activationVersion",
+      "baseSeq",
+      "clientId",
+      "collectedMs",
+      "down",
+      "final",
+      "firstUseMs",
+      "hours",
+      "membership",
+      "noUseThroughMs",
+      "seq",
+      "sourceId",
+      "streamId",
+      "up",
+      "window"
+    ],
+    "type": "object"
+  },
   "LiveSpeed": {
     "description": "LiveSpeed holds instantaneous upload and download rates in bytes per second.",
     "properties": {

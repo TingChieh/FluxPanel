@@ -22,6 +22,37 @@ func main() {
 func run(root, outDir string) error {
 	requests := []packageRequest{
 		{
+			Path:   resolveRel(root, "internal/lifecycle"),
+			Strict: true,
+			StructAllow: setOf(
+				"LifecyclePeer",
+				"LifecycleEnroll",
+				"LifecycleEnrollment",
+				"LifecyclePolicy",
+				"LifecycleStop",
+				"LifecycleChild",
+				"LifecycleMember",
+				"LifecycleRemoval",
+				"LifecycleGrant",
+				"LifecycleConfig",
+				"LifecycleInbound",
+				"LifecycleApply",
+				"LifecycleChunk",
+				"LifecycleMissing",
+				"LifecycleLease",
+				"LifecycleApplied",
+				"LifecycleStatus",
+				"LifecycleFinalAck",
+				"LifecycleReceipt",
+				"LifecycleReceipts",
+				"LifecycleHour",
+				"LifecycleUsage",
+				"LifecycleSnapshot",
+				"LifecycleConflict",
+			),
+			AliasAllow: setOf("StopReason"),
+		},
+		{
 			Path: resolveRel(root, "internal/database/model"),
 			StructAllow: setOf(
 				"User",

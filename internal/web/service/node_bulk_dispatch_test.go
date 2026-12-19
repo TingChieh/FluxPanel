@@ -18,6 +18,7 @@ import (
 // fakeNodeRuntime is a runtime.Runtime stub that counts the per-client dispatch
 // calls so a test can assert a bulk op does NOT stream one RPC per client.
 type fakeNodeRuntime struct {
+	runtime.DisabledLifecycle
 	addInbound    atomic.Int32
 	delInbound    atomic.Int32
 	addClient     atomic.Int32

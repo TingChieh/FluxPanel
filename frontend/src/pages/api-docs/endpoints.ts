@@ -191,6 +191,29 @@ const subscriptionHeadResponses = {
   '500': { description: 'Subscription generation failed.' },
 };
 
+const lifecycleHeaders: EndpointParam[] = [
+  { name: 'X-3x-Node-Caps', in: 'header', type: 'string', enum: ['client-lifecycle-v1'] },
+  { name: 'X-Lifecycle-Authority', in: 'header', type: 'string' },
+  { name: 'X-Lifecycle-Target', in: 'header', type: 'string' },
+  { name: 'X-Lifecycle-Epoch', in: 'header', type: 'string', pattern: '^[1-9][0-9]*$' },
+];
+const enrolledHeaders: EndpointParam[] = [
+  ...lifecycleHeaders,
+  { name: 'X-Lifecycle-Boot', in: 'header', type: 'string' },
+];
+const lifecycleResponses = {
+  400: { description: 'Malformed JSON, checksum or query.' },
+  401: { description: 'Invalid or expired bearer.' },
+  403: { description: 'Unpaired peer, wrong principal, transport or capability.' },
+  409: { description: 'Conflicting peer tuple.' },
+  413: { description: 'Payload exceeds V1 limits.' },
+  415: { description: 'Unsupported content encoding.' },
+  422: { description: 'Invalid content or unsupported V1 schema.' },
+  503: { description: 'Passive reader. No state changed and no acknowledgement issued.' },
+};
+const lifecycleDescription =
+  'Reserved node RPC. Requires verified HTTPS and exactly one preconfigured node-sync or node-admin bearer or verified mTLS leaf. Probe server/status first. Session cookies are refused. V1 counters are canonical decimal strings. Enrollment and grant issuance are disabled in this build.';
+
 export const sections: readonly Section[] = [
   {
     id: 'authentication',
@@ -1771,6 +1794,67 @@ export const sections: readonly Section[] = [
     ],
   },
 
+  {
+    id: 'lifecycle',
+    title: 'Node lifecycle V1',
+    description: lifecycleDescription,
+    endpoints: [
+      {
+        method: 'POST',
+        path: '/panel/api/node/lifecycle/v1/enroll',
+        summary: 'Validate an enrollment request',
+        description: lifecycleDescription,
+        params: lifecycleHeaders,
+        security: [{ bearerAuth: [] }],
+        requestSchema: { $ref: '#/components/schemas/LifecycleEnroll' },
+        responses: lifecycleResponses,
+      },
+      {
+        method: 'POST',
+        path: '/panel/api/node/lifecycle/v1/apply',
+        summary: 'Validate a complete inbound decision or chunk',
+        description: lifecycleDescription,
+        params: enrolledHeaders,
+        security: [{ bearerAuth: [] }],
+        requestSchema: {
+          oneOf: [
+            { $ref: '#/components/schemas/LifecycleApply' },
+            { $ref: '#/components/schemas/LifecycleChunk' },
+          ],
+        },
+        responses: lifecycleResponses,
+      },
+      {
+        method: 'POST',
+        path: '/panel/api/node/lifecycle/v1/lease',
+        summary: 'Validate a batch of link grants',
+        description: lifecycleDescription,
+        params: enrolledHeaders,
+        security: [{ bearerAuth: [] }],
+        requestSchema: { $ref: '#/components/schemas/LifecycleLease' },
+        responses: lifecycleResponses,
+      },
+      {
+        method: 'GET',
+        path: '/panel/api/node/lifecycle/v1/snapshot',
+        summary: 'Request a lifecycle snapshot',
+        description: lifecycleDescription,
+        params: enrolledHeaders,
+        security: [{ bearerAuth: [] }],
+        responses: lifecycleResponses,
+      },
+      {
+        method: 'POST',
+        path: '/panel/api/node/lifecycle/v1/receipts',
+        summary: 'Validate usage receipts',
+        description: lifecycleDescription,
+        params: enrolledHeaders,
+        security: [{ bearerAuth: [] }],
+        requestSchema: { $ref: '#/components/schemas/LifecycleReceipts' },
+        responses: lifecycleResponses,
+      },
+    ],
+  },
   {
     id: 'nodes',
     title: 'Nodes',

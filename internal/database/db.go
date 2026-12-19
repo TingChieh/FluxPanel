@@ -1419,6 +1419,10 @@ func seedRandomSubscriptionPaths() error {
 }
 
 func runSeeders(isUsersEmpty bool) error {
+	return seedPanel(isUsersEmpty, false)
+}
+
+func seedPanel(isUsersEmpty, verifiedFresh bool) error {
 	empty, err := isTableEmpty("history_of_seeders")
 	if err != nil {
 		log.Printf("Error checking if users table is empty: %v", err)
@@ -1427,6 +1431,9 @@ func runSeeders(isUsersEmpty bool) error {
 
 	if empty && isUsersEmpty {
 		seeders := []string{"UserPasswordHash", "ClientsTable", "InboundClientsArrayFix", "InboundClientTgIdFix2", "InboundClientSubIdFix", "FreedomFinalRulesReverseFix", "FreedomFinalRulesPrivateEgressBlock", "UppercaseFreedomFinalRulesFix", "FreedomFinalRuleDelayFix", "InboundRealityFinalmaskTcpStrip", "ApiTokensHash", "LegacyProxySettingsCleanup", "SessionSecretRotation", "OutboundRemovedKeysFix", "FreedomDomainStrategyFix", "DNSOutboundLegacyKeysFix", "DNSOutboundQTypeZeroFix", "WireguardDomainStrategyFix", "XdnsFinalmaskNamesAddrsFix", "UDPHopClientMaskFix", "HostVerifyPeerCertByNameBoolFix", "HostMihomoX25519Reset", "WireguardPeersToClients", "MtprotoSecretsToClients", "NodeInboundsAdopted", "NodeDownNotified", "ResetIpLimitNoFail2ban", "ClientGroupNameTrim", "OwnerlessClientHwidPurge", "ClientForwardedPortsBackfill"}
+		if verifiedFresh {
+			seeders = append(seeders, "ClientLifecycleV1")
+		}
 		for _, name := range seeders {
 			if err := db.Create(&model.HistoryOfSeeders{SeederName: name}).Error; err != nil {
 				return err
@@ -3319,6 +3326,11 @@ func InitDB(dbPath string) error {
 	sqlDB.SetConnMaxLifetime(time.Hour)
 	sqlDB.SetConnMaxIdleTime(30 * time.Minute)
 
+	fresh, err := prepareLifecycle(db)
+	if err != nil {
+		_ = sqlDB.Close()
+		return err
+	}
 	if err := initModels(); err != nil {
 		return err
 	}
@@ -3332,7 +3344,7 @@ func InitDB(dbPath string) error {
 			return err
 		}
 	}
-	return runSeeders(isUsersEmpty)
+	return seedPanel(isUsersEmpty, fresh)
 }
 
 func normalizeApiTokenCreatedAtSeconds() error {

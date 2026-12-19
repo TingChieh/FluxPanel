@@ -61,6 +61,46 @@ function responseObjectSchema(path: string, method = 'get'): OpenApiSchema {
 }
 
 describe('generated OpenAPI runtime contracts', () => {
+  it('keeps the V1 peer fields flat and nullable decisions mandatory on the wire', () => {
+    const { LifecycleConfig, LifecycleMember, LifecycleStop } = spec.components.schemas;
+    expect(LifecycleConfig.required).toEqual(
+      expect.arrayContaining(['authorityId', 'epoch', 'v', 'bootId', 'targetId', 'initialLeases']),
+    );
+    expect(LifecycleConfig.properties?.v).toMatchObject({
+      type: 'integer',
+      minimum: 1,
+      maximum: 1,
+    });
+    expect(LifecycleMember.required).toEqual(
+      expect.arrayContaining(['child', 'activationPeriod', 'stops']),
+    );
+    expect(LifecycleMember.properties?.activationPeriod).toMatchObject({
+      nullable: true,
+      type: 'string',
+    });
+    expect(LifecycleStop.properties?.reason.enum).toEqual([
+      'migration_legacy',
+      'manual',
+      'account',
+      'truncated_catch_up',
+      'cap_exhausted',
+      'expiry',
+      'quota',
+    ]);
+    const apply = operation('/panel/api/node/lifecycle/v1/apply', 'post');
+    expect(apply.requestBody?.content['application/json'].schema).toEqual({
+      oneOf: [
+        { $ref: '#/components/schemas/LifecycleApply' },
+        { $ref: '#/components/schemas/LifecycleChunk' },
+      ],
+    });
+    expect(apply.responses['422']).toBeDefined();
+    expect(apply.responses['503']).toMatchObject({
+      description: expect.stringContaining('Passive reader'),
+    });
+    expect(apply.responses['200']).toBeUndefined();
+  });
+
   it('allows an omitted admin test list only on audit config writes', () => {
     const path = '/panel/api/audit/config';
     const body = operation(path, 'post').requestBody?.content['application/json'].schema;
