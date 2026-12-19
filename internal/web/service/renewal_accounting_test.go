@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"testing"
 	"time"
 
@@ -287,14 +288,15 @@ func TestRenewalAccountingManualStop(t *testing.T) {
 	syncNodeWithSettings(t, svc, 1, "cycle-0", clientsSettings(t, []model.Client{renewed}), next)
 	next.Up, next.Down = 17, 15
 	syncNodeWithSettings(t, svc, 1, "cycle-0", clientsSettings(t, []model.Client{renewed}), next)
-	// The node's own period is not adopted, but what it carried is still usage.
+	// A stopped client still rolls its period, as a local one does, but stays off.
 	got := readClientTraffic(t, c.Email)
-	if got.Enable || got.ExpiryTime != old.ExpiryTime || got.ResetCount != 0 || got.Up != 90 || got.Down != 30 {
-		t.Fatalf("manual stop renewed or usage dropped: %+v", got)
+	if got.Enable || got.ExpiryTime != renewed.ExpiryTime || got.ResetCount != 1 || got.Up != 17 || got.Down != 15 {
+		t.Fatalf("manual stop lifted or its period diverged: %+v", got)
 	}
-	if rec := lookupClientRecord(t, c.Email); rec.Enable {
+	if rec := lookupClientRecord(t, c.Email); rec.Enable || rec.AutoDisabled {
 		t.Fatalf("manual stop lifted on the record: %+v", rec)
 	}
+	assertCycleGroup(t, 132)
 }
 
 func TestRenewalAccountingNodeSidePush(t *testing.T) {
@@ -350,5 +352,365 @@ func TestRenewalAccountingNodeBehindLiveDeadline(t *testing.T) {
 	syncNodeWithSettings(t, &InboundService{}, 1, "cycle-0", clientsSettings(t, []model.Client{c}), old)
 	if got := readClientTraffic(t, c.Email); got.Up != 90 || got.Down != 25 {
 		t.Fatalf("usage under a live node deadline was dropped: %+v", got)
+	}
+}
+
+type renewalNode struct {
+	deployed model.Inbound
+	pushed   chan url.Values
+	node     *model.Node
+}
+
+func newRenewalNode(t *testing.T, name string) *renewalNode {
+	t.Helper()
+	n := &renewalNode{pushed: make(chan url.Values, 8)}
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var obj any
+		if r.Method == http.MethodGet {
+			obj = []model.Inbound{n.deployed}
+		} else {
+			_ = r.ParseForm()
+			n.pushed <- r.PostForm
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"success": true, "obj": obj})
+	}))
+	t.Cleanup(ts.Close)
+	n.node = reconcileTestNode(t, ts, name, "all", nil)
+	return n
+}
+
+func (n *renewalNode) reconcile(t *testing.T) url.Values {
+	t.Helper()
+	if err := (&InboundService{}).ReconcileNode(context.Background(), runtime.NewRemote(n.node, nil), n.node); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case form := <-n.pushed:
+		return form
+	default:
+		t.Fatal("reconcile pushed nothing")
+		return nil
+	}
+}
+
+func pushedClient(t *testing.T, form url.Values, email string) model.Client {
+	t.Helper()
+	clients, err := ParseInboundSettingsClients(form.Get("settings"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range clients {
+		if c.Email == email {
+			return c
+		}
+	}
+	t.Fatalf("%s missing from push %s", email, form.Get("settings"))
+	return model.Client{}
+}
+
+func TestRenewalAccountingReconcileKeepsRealStops(t *testing.T) {
+	for _, tc := range []struct{ name, sql string }{
+		{"global quota", "INSERT INTO client_global_traffics(master_guid,email,up,down,updated_at) VALUES('parent','cycle',1000,0,9999999999999)"},
+		{"truncated catch-up", "UPDATE client_traffics SET expiry_time=expiry_time-2592000000"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db := initTrafficTestDB(t)
+			n := newRenewalNode(t, "stop")
+			c, stats := renewalFixture(t, 1, time.Minute, n.node.Id)
+			if err := db.Exec(tc.sql).Error; err != nil {
+				t.Fatal(err)
+			}
+			cur := readClientTraffic(t, c.Email)
+			c.ExpiryTime, stats.ExpiryTime = cur.ExpiryTime, cur.ExpiryTime
+			if err := db.Model(&model.Inbound{}).Where("id = ?", cur.InboundId).Update("settings", clientsSettings(t, []model.Client{c})).Error; err != nil {
+				t.Fatal(err)
+			}
+			n.deployed = model.Inbound{Id: 8, Tag: "cycle-0", Settings: clientsSettings(t, []model.Client{c}), ClientStats: []xray.ClientTraffic{stats}}
+			if plans := renewalTick(t); len(plans) != 1 {
+				t.Fatalf("real stop not queued, plans=%d", len(plans))
+			}
+			// The immediate push failed: the reconcile retry must still carry the stop.
+			if got := pushedClient(t, n.reconcile(t), c.Email); got.Enable {
+				t.Fatalf("reconcile lifted a real stop: %+v", got)
+			}
+		})
+	}
+}
+
+func TestRenewalAccountingTruncatedCatchUp(t *testing.T) {
+	for _, mixed := range []bool{false, true} {
+		t.Run(fmt.Sprintf("mixed=%v", mixed), func(t *testing.T) {
+			db := initTrafficTestDB(t)
+			nodes := []int{1}
+			if mixed {
+				nodes = append(nodes, 0)
+			}
+			c, old := renewalFixture(t, 1, 60*24*time.Hour, nodes...)
+			if err := db.Create(&model.NodeClientTraffic{NodeId: 1, Email: c.Email, Up: 80, Down: 20, AccUp: 80, AccDown: 20}).Error; err != nil {
+				t.Fatal(err)
+			}
+			// The cap ran out mid-catch-up: count and deadline moved, the counters did not.
+			c.ExpiryTime += renewalMonth
+			c.Enable = false
+			stats := old
+			stats.ExpiryTime, stats.ResetCount, stats.Enable = c.ExpiryTime, 1, false
+			syncNodeWithSettings(t, &InboundService{}, 1, "cycle-0", clientsSettings(t, []model.Client{c}), stats)
+			got := readClientTraffic(t, c.Email)
+			if got.Up != 80 || got.Down != 20 || got.QuotaRevision != 0 || got.ExpiryTime != c.ExpiryTime || got.ResetCount != 1 {
+				t.Fatalf("truncated catch-up opened or double-charged a window: %+v", got)
+			}
+			assertCycleGroup(t, 100)
+		})
+	}
+}
+
+func TestRenewalAccountingManualStopConverges(t *testing.T) {
+	db := initTrafficTestDB(t)
+	n := newRenewalNode(t, "stopped")
+	c, old := renewalFixture(t, 2, time.Minute, n.node.Id)
+	off := c
+	off.Enable = false
+	if err := db.Model(&model.Inbound{}).Where("id = ?", old.InboundId).Update("settings", clientsSettings(t, []model.Client{off})).Error; err != nil {
+		t.Fatal(err)
+	}
+	for _, sql := range []string{"UPDATE clients SET enable = 0, auto_disabled = 0", "UPDATE client_traffics SET enable = 0"} {
+		if err := db.Exec(sql).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	// The node renewed before the stop reached it.
+	c.ExpiryTime += renewalMonth
+	stats := old
+	stats.ExpiryTime, stats.ResetCount = c.ExpiryTime, 1
+	n.deployed = model.Inbound{Id: 8, Tag: "cycle-0", Settings: clientsSettings(t, []model.Client{c}), ClientStats: []xray.ClientTraffic{stats}}
+	form := n.reconcile(t)
+	if got := pushedClient(t, form, c.Email); got.Enable {
+		t.Fatalf("reconcile lifted a manual stop: %+v", got)
+	}
+	stats.Enable = false
+	if err := db.Model(&model.Node{}).Where("id = ?", n.node.Id).Update("config_dirty", false).Error; err != nil {
+		t.Fatal(err)
+	}
+	syncNodeWithSettings(t, &InboundService{}, n.node.Id, "cycle-0", form.Get("settings"), stats)
+	var after model.Node
+	if err := db.First(&after, n.node.Id).Error; err != nil || after.ConfigDirty {
+		t.Fatalf("manual stop keeps the node dirty: %v", err)
+	}
+	if got := readClientTraffic(t, c.Email); got.Enable || got.ExpiryTime != c.ExpiryTime {
+		t.Fatalf("manual stop diverged from the node: %+v", got)
+	}
+}
+
+func TestRenewalAccountingRemotePeerSettings(t *testing.T) {
+	db := initTrafficTestDB(t)
+	seedNodeRow(t, db, &model.Node{Id: 1, Name: "n1", Address: "127.0.0.1", Port: 2097, Enable: true, Status: "online"})
+	peer := newRenewalNode(t, "peer")
+	c, old := renewalFixture(t, 1, 3*time.Minute, 1, peer.node.Id)
+	// Past the hold, the master retired its own listing on both inbounds.
+	renewalTick(t)
+	c.ExpiryTime += renewalMonth
+	stats := old
+	stats.ExpiryTime, stats.ResetCount, stats.Up, stats.Down = c.ExpiryTime, 1, 9, 3
+	peer.deployed = model.Inbound{Id: 9, Tag: "cycle-1", Settings: clientsSettings(t, []model.Client{c}), ClientStats: []xray.ClientTraffic{stats}}
+	syncNodeWithSettings(t, &InboundService{}, 1, "cycle-0", clientsSettings(t, []model.Client{c}), stats)
+	var stored model.Inbound
+	if err := db.Where("tag = ?", "cycle-1").First(&stored).Error; err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := settingsClient(t, stored.Id, c.Email); !got.Enable || got.ExpiryTime != c.ExpiryTime {
+		t.Fatalf("peer inbound kept the closed period: %+v", got)
+	}
+	if got := pushedClient(t, peer.reconcile(t), c.Email); !got.Enable || got.ExpiryTime != c.ExpiryTime {
+		t.Fatalf("peer reconcile pushed the closed period: %+v", got)
+	}
+	// Settings an earlier build left on the closed period are corrected on the way out.
+	closed := c
+	closed.Enable, closed.ExpiryTime = false, old.ExpiryTime
+	if err := db.Model(&model.Inbound{}).Where("id = ?", stored.Id).Update("settings", clientsSettings(t, []model.Client{closed})).Error; err != nil {
+		t.Fatal(err)
+	}
+	if got := pushedClient(t, peer.reconcile(t), c.Email); !got.Enable || got.ExpiryTime != c.ExpiryTime {
+		t.Fatalf("peer reconcile pushed stale stored settings: %+v", got)
+	}
+}
+
+func TestRenewalAccountingSiblingStopKeepsHold(t *testing.T) {
+	db := initTrafficTestDB(t)
+	node := 1
+	held := model.Client{Email: "held", ID: "11111111-1111-1111-1111-111111111111", Enable: true, ExpiryTime: time.Now().Add(-3 * time.Minute).UnixMilli(), TotalGB: 1000, Reset: 30, ResetMax: 1}
+	spent := model.Client{Email: "spent", ID: "22222222-2222-2222-2222-222222222222", Enable: true, ExpiryTime: time.Now().Add(24 * time.Hour).UnixMilli(), TotalGB: 100}
+	ib := model.Inbound{UserId: 1, NodeID: &node, Tag: "shared", Enable: true, Port: 36010, Protocol: model.VLESS, Settings: clientsSettings(t, []model.Client{held, spent}), StreamSettings: `{"network":"tcp","security":"none"}`}
+	if err := db.Create(&ib).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := (&ClientService{}).SyncInbound(db, ib.Id, []model.Client{held, spent}); err != nil {
+		t.Fatal(err)
+	}
+	for _, row := range []xray.ClientTraffic{
+		{InboundId: ib.Id, Email: held.Email, Enable: true, Up: 10, Down: 10, Total: 1000, ExpiryTime: held.ExpiryTime, Reset: 30, ResetMax: 1},
+		{InboundId: ib.Id, Email: spent.Email, Enable: true, Up: 100, Total: 100, ExpiryTime: spent.ExpiryTime},
+	} {
+		if err := db.Create(&row).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	plans := renewalTick(t)
+	if len(plans) != 1 {
+		t.Fatalf("plans=%d, want the sibling's stop", len(plans))
+	}
+	clients, err := ParseInboundSettingsClients(plans[0].newInbound.Settings)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range clients {
+		if c.Enable != (c.Email == held.Email) {
+			t.Fatalf("push carried %s enable=%v", c.Email, c.Enable)
+		}
+	}
+}
+
+func TestRenewalAccountingManualPathsClearAutoStop(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		run  func(t *testing.T, inboundID int, email string)
+	}{
+		{"reset traffic", func(t *testing.T, inboundID int, email string) {
+			if _, err := (&InboundService{}).ResetClientTraffic(inboundID, email); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{"set enable", func(t *testing.T, _ int, email string) {
+			if _, _, err := (&ClientService{}).SetClientEnableByEmail(&InboundService{}, email, true); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{"toggle", func(t *testing.T, _ int, email string) {
+			if _, _, err := (&ClientService{}).ToggleClientEnableByEmail(&InboundService{}, email); err != nil {
+				t.Fatal(err)
+			}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db := initTrafficTestDB(t)
+			useTestRuntimeManager(t).SetLocalRuntimeOverride(&fakeNodeRuntime{})
+			c, old := renewalFixture(t, 2, -time.Hour, 0)
+			if err := db.Exec("UPDATE client_traffics SET up = 1000").Error; err != nil {
+				t.Fatal(err)
+			}
+			renewalTick(t)
+			if rec := lookupClientRecord(t, c.Email); rec.Enable || !rec.AutoDisabled {
+				t.Fatalf("quota stop not marked automatic: %+v", rec)
+			}
+			tc.run(t, old.InboundId, c.Email)
+			if rec := lookupClientRecord(t, c.Email); rec.AutoDisabled {
+				t.Fatalf("operator action left the automatic mark: %+v", rec)
+			}
+		})
+	}
+}
+
+func TestRenewalAccountingReconcileWithoutRecord(t *testing.T) {
+	db := initTrafficTestDB(t)
+	n := newRenewalNode(t, "orphan")
+	c, stats := renewalFixture(t, 1, time.Minute, n.node.Id)
+	if err := db.Exec("DELETE FROM clients").Error; err != nil {
+		t.Fatal(err)
+	}
+	stats.ExpiryTime += renewalMonth
+	stats.ResetCount = 1
+	n.deployed = model.Inbound{Id: 8, Tag: "cycle-0", Settings: clientsSettings(t, []model.Client{c}), ClientStats: []xray.ClientTraffic{stats}}
+	pushedClient(t, n.reconcile(t), c.Email)
+}
+
+func TestRenewalAccountingNodeHonorsStops(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		holds      map[string]bool
+		backdate   bool
+		wantEnable bool
+		wantExpiry func(renewed, pushed int64) int64
+	}{
+		{"old master revocation", nil, true, false, func(_, pushed int64) int64 { return pushed }},
+		{"new master stop", map[string]bool{}, false, false, func(renewed, _ int64) int64 { return renewed }},
+		{"new master held expiry", map[string]bool{"cycle": true}, false, true, func(renewed, _ int64) int64 { return renewed }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db := initTrafficTestDB(t)
+			c, old := renewalFixture(t, 2, time.Minute, 0)
+			renewalTick(t)
+			renewed := readClientTraffic(t, c.Email)
+			var push model.Inbound
+			if err := db.First(&push, old.InboundId).Error; err != nil {
+				t.Fatal(err)
+			}
+			pushed := c
+			pushed.Enable = false
+			if tc.backdate {
+				pushed.ExpiryTime = time.Now().Add(-24 * time.Hour).UnixMilli()
+			}
+			push.Settings = clientsSettings(t, []model.Client{pushed})
+			svc := &InboundService{FromNodeSync: true, MasterRenewalHolds: tc.holds}
+			if _, _, err := svc.UpdateInbound(&push); err != nil {
+				t.Fatal(err)
+			}
+			got := readClientTraffic(t, c.Email)
+			if got.Enable != tc.wantEnable || got.ExpiryTime != tc.wantExpiry(renewed.ExpiryTime, pushed.ExpiryTime) || got.ResetCount != 1 {
+				t.Fatalf("push lifecycle: %+v", got)
+			}
+		})
+	}
+}
+
+func TestRenewalAccountingPushCarriesHolds(t *testing.T) {
+	initTrafficTestDB(t)
+	n := newRenewalNode(t, "holds")
+	c, stats := renewalFixture(t, 1, time.Minute, n.node.Id)
+	n.deployed = model.Inbound{Id: 8, Tag: "cycle-0", Settings: clientsSettings(t, []model.Client{c}), ClientStats: []xray.ClientTraffic{stats}}
+	if err := database.GetDB().Model(&model.Inbound{}).Where("id = ?", stats.InboundId).Update("remark", "edited").Error; err != nil {
+		t.Fatal(err)
+	}
+	form := n.reconcile(t)
+	if got := form.Get("renewalHeld"); got != `["cycle"]` {
+		t.Fatalf("renewalHeld=%q", got)
+	}
+}
+
+// A stop the node's own lifecycle made is automatic, so its next renewal lifts it again.
+func TestRenewalAccountingNodeStopIsAutomatic(t *testing.T) {
+	db := initTrafficTestDB(t)
+	c, old := renewalFixture(t, 0, -time.Hour, 1)
+	if err := db.Create(&model.NodeClientTraffic{NodeId: 1, Email: c.Email, Up: 80, Down: 20}).Error; err != nil {
+		t.Fatal(err)
+	}
+	svc := &InboundService{}
+	spent := old
+	spent.Up, spent.Enable = 980, false
+	off := c
+	off.Enable = false
+	syncNodeWithSettings(t, svc, 1, "cycle-0", clientsSettings(t, []model.Client{off}), spent)
+	if rec := lookupClientRecord(t, c.Email); rec.Enable || !rec.AutoDisabled {
+		t.Fatalf("node quota stop recorded as manual: %+v", rec)
+	}
+	c.ExpiryTime += renewalMonth
+	next := old
+	next.ExpiryTime, next.ResetCount, next.Up, next.Down = c.ExpiryTime, 1, 4, 2
+	syncNodeWithSettings(t, svc, 1, "cycle-0", clientsSettings(t, []model.Client{c}), next)
+	if got := readClientTraffic(t, c.Email); !got.Enable || got.ExpiryTime != c.ExpiryTime {
+		t.Fatalf("renewal after a node stop stayed off: %+v", got)
+	}
+}
+
+// A node count beyond the master's prepaid cap is not a period the reconcile may keep.
+func TestRenewalAccountingReconcileBoundsNodeCount(t *testing.T) {
+	initTrafficTestDB(t)
+	n := newRenewalNode(t, "capped")
+	c, stats := renewalFixture(t, 1, time.Minute, n.node.Id)
+	stats.ExpiryTime += 2 * renewalMonth
+	stats.ResetCount = 2
+	ahead := c
+	ahead.ExpiryTime = stats.ExpiryTime
+	n.deployed = model.Inbound{Id: 8, Tag: "cycle-0", Settings: clientsSettings(t, []model.Client{ahead}), ClientStats: []xray.ClientTraffic{stats}}
+	if got := pushedClient(t, n.reconcile(t), c.Email); got.ExpiryTime != c.ExpiryTime {
+		t.Fatalf("reconcile kept a period past the cap: %+v", got)
 	}
 }

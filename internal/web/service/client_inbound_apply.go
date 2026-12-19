@@ -1254,6 +1254,9 @@ func (s *ClientService) ToggleClientEnableByEmail(inboundSvc *InboundService, cl
 	needRestart, err := s.applyClientFieldByEmail(inboundSvc, clientEmail, func(c map[string]any) {
 		c["enable"] = target
 	})
+	if err == nil {
+		err = clearAutoStop(clientEmail)
+	}
 	if err != nil {
 		return false, needRestart, err
 	}
@@ -1271,10 +1274,18 @@ func (s *ClientService) SetClientEnableByEmail(inboundSvc *InboundService, clien
 	needRestart, err := s.applyClientFieldByEmail(inboundSvc, clientEmail, func(c map[string]any) {
 		c["enable"] = enable
 	})
+	if err == nil {
+		err = clearAutoStop(clientEmail)
+	}
 	if err != nil {
 		return false, needRestart, err
 	}
 	return true, needRestart, nil
+}
+
+// clearAutoStop marks an operator's enable or disable as deliberate, as Update does.
+func clearAutoStop(email string) error {
+	return database.GetDB().Model(&model.ClientRecord{}).Where("email = ?", email).Update("auto_disabled", false).Error
 }
 
 // applyClientFieldByEmail loads the inbound currently hosting clientEmail,

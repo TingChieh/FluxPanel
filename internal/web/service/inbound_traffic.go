@@ -859,7 +859,7 @@ func (s *InboundService) resetClientTrafficLocked(id int, clientEmail string) (b
 				return err
 			}
 			if err := tx.Model(&model.ClientRecord{}).Where("email = ?", clientEmail).
-				Updates(map[string]any{"enable": true, "updated_at": now}).Error; err != nil {
+				Updates(map[string]any{"enable": true, "auto_disabled": false, "updated_at": now}).Error; err != nil {
 				return err
 			}
 		}

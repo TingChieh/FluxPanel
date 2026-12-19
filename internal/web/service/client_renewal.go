@@ -1,10 +1,13 @@
 package service
 
 import (
+	"encoding/json"
 	"errors"
 	"time"
 
+	"github.com/TingChieh/FluxPanel/internal/database"
 	"github.com/TingChieh/FluxPanel/internal/database/model"
+	"github.com/TingChieh/FluxPanel/internal/web/runtime"
 	"github.com/TingChieh/FluxPanel/internal/xray"
 
 	"gorm.io/gorm"
@@ -13,37 +16,72 @@ import (
 type nodeRenewalOwner uint8
 
 const (
-	// renewalRefused: an account or a manual stop. The node's period is not adopted.
+	// renewalRefused: an account. The node's period is not adopted.
 	renewalRefused nodeRenewalOwner = iota
 	renewalByNode
+	// renewalStopped: a manual stop rolls its period, as a local one does, and stays off.
+	renewalStopped
 	// renewalByLocal: a mixed client rolls through the local writer, even if the node
 	// reports first, or its local settings and runtime would stay behind.
 	renewalByLocal
 )
 
-func (s *InboundService) prepareNodeRenewal(tx *gorm.DB, batch *trafficMutationBatch, row *xray.ClientTraffic, now int64) (nodeRenewalOwner, error) {
+// opened reports whether this call opened the local window; a truncated catch-up does not.
+func (s *InboundService) prepareNodeRenewal(tx *gorm.DB, batch *trafficMutationBatch, row *xray.ClientTraffic, now int64) (owner nodeRenewalOwner, opened bool, err error) {
 	var rec model.ClientRecord
-	err := tx.Where("email = ?", row.Email).First(&rec).Error
+	err = tx.Where("email = ?", row.Email).First(&rec).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
-		return renewalByNode, nil
+		return renewalByNode, false, nil
 	}
-	if err != nil {
-		return renewalRefused, err
-	}
-	if rec.AccountID != nil || (!rec.Enable && !rec.AutoDisabled) {
-		return renewalRefused, nil
+	if err != nil || rec.AccountID != nil {
+		return renewalRefused, false, err
 	}
 	var local int64
 	if err := tx.Table("client_inbounds ci").Joins("JOIN inbounds i ON i.id=ci.inbound_id").Where("ci.client_id=? AND i.node_id IS NULL", rec.Id).Count(&local).Error; err != nil {
-		return renewalRefused, err
+		return renewalRefused, false, err
 	}
-	if local == 0 {
-		return renewalByNode, nil
+	if local > 0 {
+		if row.ExpiryTime < now {
+			var count int64
+			_, count, err = s.renewLocalPeriods(tx, batch, []*xray.ClientTraffic{row}, now)
+			opened = count > 0
+		}
+		return renewalByLocal, opened, err
 	}
-	if row.ExpiryTime < now {
-		_, _, err = s.renewLocalPeriods(tx, batch, []*xray.ClientTraffic{row}, now)
+	if !rec.Enable && !rec.AutoDisabled {
+		return renewalStopped, false, nil
 	}
-	return renewalByLocal, err
+	return renewalByNode, false, nil
+}
+
+// liftRenewedClientInbounds writes an adopted period into every inbound of the client, so a
+// sibling node's reconcile and the subscriptions stop serving the closed one.
+func liftRenewedClientInbounds(tx *gorm.DB, row *xray.ClientTraffic) error {
+	var ids []int
+	if err := tx.Table("client_inbounds ci").Joins("JOIN clients c ON c.id = ci.client_id").
+		Where("c.email = ?", row.Email).Pluck("ci.inbound_id", &ids).Error; err != nil {
+		return err
+	}
+	lift := map[string]*xray.ClientTraffic{row.Email: row}
+	for _, id := range ids {
+		var ib model.Inbound
+		if err := tx.Where("id = ?", id).First(&ib).Error; err != nil {
+			return err
+		}
+		lifted, changed := liftClientLifecycleInSettings(ib.Settings, lift)
+		if !changed {
+			continue
+		}
+		stored, err := model.EncryptInboundSettings(lifted)
+		if err != nil {
+			return err
+		}
+		if err := tx.Model(&model.Inbound{}).Where("id = ?", id).Update("settings", stored).Error; err != nil {
+			return err
+		}
+	}
+	InvalidateSubData()
+	return nil
 }
 
 func deployedClientPeriods(inbounds []*model.Inbound) map[string]*xray.ClientTraffic {
@@ -81,29 +119,40 @@ func protectRenewalPush(tx *gorm.DB, ib *model.Inbound, deployed map[string]*xra
 			continue
 		}
 		var master xray.ClientTraffic
+		var rec model.ClientRecord
 		err := tx.Where("email = ?", c.Email).First(&master).Error
+		if err == nil {
+			err = tx.Where("email = ?", c.Email).First(&rec).Error
+		}
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			continue
 		}
 		if err != nil {
 			return err
 		}
-		var rec model.ClientRecord
-		if err := tx.Where("email = ?", c.Email).First(&rec).Error; err != nil {
-			return err
-		}
 		if rec.AccountID != nil {
 			continue
 		}
+		keep := *node
 		switch {
-		case node.ExpiryTime > master.ExpiryTime && node.ResetCount > master.ResetCount && validRenewal(&master):
+		case node.ExpiryTime > master.ExpiryTime && node.ResetCount > master.ResetCount && validRenewal(&master) &&
+			(master.ResetMax == 0 || node.ResetCount <= master.ResetMax):
+			keep.Enable = node.Enable && (rec.Enable || rec.AutoDisabled)
 		case node.ExpiryTime < master.ExpiryTime && node.ResetCount < master.ResetCount && validRenewal(node):
-		case node.ExpiryTime == master.ExpiryTime && validRenewal(&master) && rec.AutoDisabled && (master.Total <= 0 || master.Up+master.Down < master.Total):
+		case node.ExpiryTime == master.ExpiryTime && c.ExpiryTime < master.ExpiryTime:
+			// Settings written before an adopted renewal reached this inbound.
+			keep = master
+		case node.ExpiryTime == master.ExpiryTime && !rec.Enable && rec.AutoDisabled:
+			held, err := renewalHolds(tx, []xray.ClientTraffic{master}, now)
+			if err != nil {
+				return err
+			}
+			if !held[c.Email] {
+				continue
+			}
 		default:
 			continue
 		}
-		keep := *node
-		keep.Enable = node.Enable && (rec.Enable || rec.AutoDisabled)
 		overrides[c.Email] = &keep
 	}
 	ib.Settings, _ = liftClientLifecycleInSettings(ib.Settings, overrides)
@@ -112,7 +161,7 @@ func protectRenewalPush(tx *gorm.DB, ib *model.Inbound, deployed map[string]*xra
 
 // A master push cannot roll this panel's periods: it may carry one already renewed
 // past, or the master's next one before this writer reset the counters for it.
-func keepRenewedClientPeriods(tx *gorm.DB, ib *model.Inbound) error {
+func (s *InboundService) keepRenewedClientPeriods(tx *gorm.DB, ib *model.Inbound) error {
 	clients, err := ParseInboundSettingsClients(ib.Settings)
 	if err != nil {
 		return nil
@@ -143,8 +192,12 @@ func keepRenewedClientPeriods(tx *gorm.DB, ib *model.Inbound) error {
 				continue
 			}
 			switch {
-			case c.ExpiryTime <= now && row.ResetCount > 0 && row.ExpiryTime > c.ExpiryTime:
-				// Its enable belonged to the closed period; this panel's own still holds.
+			case c.ExpiryTime <= now && row.ResetCount > 0 && row.ExpiryTime > c.ExpiryTime && renewedFrom(row, c.ExpiryTime, loc):
+				// An older master cannot tell its stale expiry disable from a stop; a newer one
+				// lists the placeholders, and its other stops hold without re-renewing here.
+				if s.MasterRenewalHolds != nil && !s.MasterRenewalHolds[c.Email] {
+					row.Enable = c.Enable
+				}
 			case c.ExpiryTime > now && row.ExpiryTime <= now && validRenewal(row) && renewedExpiry(row, now, loc) == c.ExpiryTime:
 				row.Enable = c.Enable
 			default:
@@ -161,6 +214,24 @@ func renewedExpiry(row *xray.ClientTraffic, now int64, loc *time.Location) int64
 	expiry, _ := catchUpClientRenewal(row, now+1, loc)
 	return expiry
 }
+
+// renewedFrom reports whether row's deadline follows from closed by its own renewals,
+// so closed is a period this panel already rolled rather than an operator's new date.
+func renewedFrom(row *xray.ClientTraffic, closed int64, loc *time.Location) bool {
+	expiry := canonicalRenewalExpiry(closed, row.Reset, row.ResetDay, row.ResetWeekday, loc)
+	for range min(row.ResetCount, maxRenewedFromSteps) {
+		next := nextClientRenewal(expiry, row.Reset, row.ResetDay, row.ResetWeekday, loc)
+		if next <= expiry || next > row.ExpiryTime {
+			return false
+		}
+		if expiry = next; expiry == row.ExpiryTime {
+			return true
+		}
+	}
+	return false
+}
+
+const maxRenewedFromSteps = 10000
 
 // The node advances its own expiry, count and counters in one transaction.
 // Zero cursors count its first new-period snapshot even after a long outage.
@@ -214,7 +285,9 @@ func validRenewal(t *xray.ClientTraffic) bool {
 // retire the local listing too, without sending the expired lifecycle to the node.
 const renewalSyncWait = 2 * time.Minute
 
-func pendingRemoteExpiries(tx *gorm.DB, rows []xray.ClientTraffic, now int64) (map[string]bool, error) {
+// renewalHolds picks the expired rows whose stop waits on a node's own renewal: node-only,
+// no account, no manual stop, a schedule that reaches past now, and quota left everywhere.
+func renewalHolds(tx *gorm.DB, rows []xray.ClientTraffic, now int64) (map[string]bool, error) {
 	var candidates []string
 	for i := range rows {
 		r := &rows[i]
@@ -225,19 +298,19 @@ func pendingRemoteExpiries(tx *gorm.DB, rows []xray.ClientTraffic, now int64) (m
 	if len(candidates) == 0 {
 		return nil, nil
 	}
-	pending := make(map[string]bool)
+	held := make(map[string]bool)
 	for _, batch := range chunkStrings(candidates, sqlInChunk) {
 		var eligible []string
 		err := tx.Raw(`SELECT c.email FROM clients c JOIN client_traffics t ON t.email=c.email
  JOIN client_inbounds ci ON ci.client_id=c.id JOIN inbounds i ON i.id=ci.inbound_id
- WHERE c.email IN ? AND c.account_id IS NULL AND c.enable
+ WHERE c.email IN ? AND c.account_id IS NULL AND (c.enable OR c.auto_disabled)
  AND NOT EXISTS (SELECT 1 FROM client_global_traffics g WHERE g.email=t.email AND t.total>0 AND g.updated_at>=? AND g.up+g.down>=t.total)
  GROUP BY c.email HAVING COUNT(*)=COUNT(i.node_id)`, batch, globalTrafficFreshSince(tx.NowFunc())).Scan(&eligible).Error
 		if err != nil {
 			return nil, err
 		}
 		for _, e := range eligible {
-			pending[e] = true
+			held[e] = true
 		}
 	}
 	loc, err := (&SettingService{}).GetTimeLocation()
@@ -246,9 +319,58 @@ func pendingRemoteExpiries(tx *gorm.DB, rows []xray.ClientTraffic, now int64) (m
 	}
 	for i := range rows {
 		r := &rows[i]
-		if pending[r.Email] && renewedExpiry(r, now, loc) <= now {
-			delete(pending, r.Email)
+		if held[r.Email] && renewedExpiry(r, now, loc) <= now {
+			delete(held, r.Email)
 		}
 	}
-	return pending, nil
+	return held, nil
+}
+
+// RenewalHeldEmails lists the clients of a node push whose lifecycle is a renewal placeholder.
+func RenewalHeldEmails(ib *model.Inbound) ([]string, error) {
+	clients, err := ParseInboundSettingsClients(ib.Settings)
+	if err != nil || len(clients) == 0 {
+		return []string{}, nil
+	}
+	emails := make([]string, 0, len(clients))
+	for _, c := range clients {
+		emails = append(emails, c.Email)
+	}
+	db := database.GetDB()
+	var rows []xray.ClientTraffic
+	for _, batch := range chunkStrings(emails, sqlInChunk) {
+		var page []xray.ClientTraffic
+		if err := db.Where("email IN ?", batch).Find(&page).Error; err != nil {
+			return nil, err
+		}
+		rows = append(rows, page...)
+	}
+	held, err := renewalHolds(db, rows, time.Now().UnixMilli())
+	if err != nil {
+		return nil, err
+	}
+	out := make([]string, 0, len(held))
+	for _, c := range clients {
+		if held[c.Email] {
+			out = append(out, c.Email)
+		}
+	}
+	return out, nil
+}
+
+func init() {
+	runtime.SetRenewalHoldsProvider(RenewalHeldEmails)
+}
+
+// ParseRenewalHolds reads a master's held list; one that does not parse counts as absent.
+func ParseRenewalHolds(raw string) map[string]bool {
+	var emails []string
+	if json.Unmarshal([]byte(raw), &emails) != nil {
+		return nil
+	}
+	held := make(map[string]bool, len(emails))
+	for _, e := range emails {
+		held[e] = true
+	}
+	return held
 }

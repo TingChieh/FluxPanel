@@ -896,6 +896,7 @@ func (s *InboundService) setRemoteTrafficLocked(nodeID int, snap *runtime.Traffi
 	ledgerClientDeltas := make(map[string]TrafficDelta)
 	renewals := newTrafficMutationBatch()
 	waiting := make(map[string]*xray.ClientTraffic)
+	var nodeStopped []string
 	var remoteActiveAccountEmails []string
 	var ledgerInboundUp, ledgerInboundDown int64
 
@@ -1367,6 +1368,7 @@ func (s *InboundService) setRemoteTrafficLocked(nodeID int, snap *runtime.Traffi
 				}
 			}
 
+			stopped := false
 			renewed := !onlyUsage && validRenewal(existing) && nodeClientRenewed(existing, cs, dippedNow || owedDip)
 			if renewed {
 				// Reject when the node's own settings still carry the old absolute:
@@ -1388,21 +1390,34 @@ func (s *InboundService) setRemoteTrafficLocked(nodeID int, snap *runtime.Traffi
 				renewed = false
 			}
 			if renewed {
-				owner, err := s.prepareNodeRenewal(tx, renewals, existing, now)
+				owner, opened, err := s.prepareNodeRenewal(tx, renewals, existing, now)
 				if err != nil {
 					return false, err
 				}
-				renewed = owner == renewalByNode
+				renewed = owner == renewalByNode || owner == renewalStopped
+				stopped = owner == renewalStopped
 				if owner == renewalByLocal {
 					if existing.ExpiryTime != cs.ExpiryTime {
 						waiting[cs.Email] = existing
 						continue
 					}
-					seen = true
-					base = nodeTrafficCounter{}
-					deltaUp, deltaDown = canon.Up, canon.Down
-					dippedNow, owedDip = false, false
+					if opened {
+						seen = true
+						base = nodeTrafficCounter{}
+						deltaUp, deltaDown = canon.Up, canon.Down
+						dippedNow, owedDip = false, false
+					}
 				}
+			}
+			if renewed && cs.ExpiryTime <= now {
+				// The cap ran out mid-catch-up: the node spent the count without opening
+				// a window, so its counters still belong to the period already charged.
+				if err := tx.Model(&xray.ClientTraffic{}).Where("email = ?", cs.Email).
+					Updates(map[string]any{"expiry_time": cs.ExpiryTime, "reset_count": cs.ResetCount}).Error; err != nil {
+					return false, err
+				}
+				existing.ExpiryTime, existing.ResetCount = cs.ExpiryTime, cs.ResetCount
+				renewed = false
 			}
 			if renewed {
 				// A renewal starts a fresh quota window: adopt the node's counters
@@ -1410,6 +1425,7 @@ func (s *InboundService) setRemoteTrafficLocked(nodeID int, snap *runtime.Traffi
 				if err := startRenewalWindow(tx, []string{cs.Email}, renewals, nodeID); err != nil {
 					return false, err
 				}
+				enable := cs.Enable && !stopped
 				if err := tx.Exec(
 					fmt.Sprintf(
 						`UPDATE client_traffics
@@ -1418,7 +1434,7 @@ func (s *InboundService) setRemoteTrafficLocked(nodeID int, snap *runtime.Traffi
 						 WHERE email = ?`,
 						database.GreatestExpr("last_online", "?"),
 					),
-					canon.Up, canon.Down, cs.Enable, cs.Total,
+					canon.Up, canon.Down, enable, cs.Total,
 					cs.ExpiryTime, cs.Reset, cs.ResetDay, cs.ResetWeekday, cs.ResetCount,
 					cs.LastOnline, cs.Email,
 				).Error; err != nil {
@@ -1427,7 +1443,7 @@ func (s *InboundService) setRemoteTrafficLocked(nodeID int, snap *runtime.Traffi
 				existing.QuotaRevision++
 				existing.Up = canon.Up
 				existing.Down = canon.Down
-				existing.Enable = cs.Enable
+				existing.Enable = enable
 				existing.Total = cs.Total
 				existing.ExpiryTime = cs.ExpiryTime
 				existing.Reset = cs.Reset
@@ -1435,6 +1451,9 @@ func (s *InboundService) setRemoteTrafficLocked(nodeID int, snap *runtime.Traffi
 				existing.ResetWeekday = cs.ResetWeekday
 				existing.ResetCount = cs.ResetCount
 				existing.LastOnline = max(existing.LastOnline, cs.LastOnline)
+				if err := liftRenewedClientInbounds(tx, existing); err != nil {
+					return false, err
+				}
 				structuralChange = true
 			} else {
 				// The row as the UPDATE below would leave it, computed from its
@@ -1447,6 +1466,9 @@ func (s *InboundService) setRemoteTrafficLocked(nodeID int, snap *runtime.Traffi
 				if !clientFrozen {
 					if !cs.Enable && !nodeDisableIsStale(row, canon.Up+canon.Down, now, deltaUp, deltaDown) {
 						next.Enable = false
+						if row.Enable {
+							nodeStopped = append(nodeStopped, cs.Email)
+						}
 					}
 					next.ExpiryTime = mergeActivationExpiry(row.ExpiryTime, cs.ExpiryTime)
 					next.Total = cs.Total
@@ -1730,6 +1752,12 @@ func (s *InboundService) setRemoteTrafficLocked(nodeID int, snap *runtime.Traffi
 		logger.Warning("setRemoteTraffic: activate delayed account expiries failed:", err)
 	}
 
+	// The node's own lifecycle stopped these, so a later renewal there may lift them.
+	for _, batch := range chunkStrings(nodeStopped, sqlInChunk) {
+		if err := tx.Model(&model.ClientRecord{}).Where("email IN ?", batch).Update("auto_disabled", true).Error; err != nil {
+			return false, err
+		}
+	}
 	if err := renewals.markNodesTx(tx); err != nil {
 		return false, err
 	}

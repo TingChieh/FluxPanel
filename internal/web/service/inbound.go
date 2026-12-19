@@ -36,6 +36,9 @@ type InboundService struct {
 	// FromNodeSync marks a master push: the row was validated where the operator
 	// acted, and a node that refuses it only falls out of sync.
 	FromNodeSync bool
+	// MasterRenewalHolds lists the pushed clients whose expired lifecycle is only a placeholder
+	// while this node's own renewal is awaited; nil means a master that predates the list.
+	MasterRenewalHolds map[string]bool
 }
 
 func normalizeTrafficResetDay(day int) int {
@@ -1851,7 +1854,7 @@ func (s *InboundService) UpdateInbound(inbound *model.Inbound) (*model.Inbound, 
 		if !s.FromNodeSync {
 			inbound.Settings = keepStoredClients(inbound.Settings, stored.Settings)
 			inbound.Enable = stored.Enable
-		} else if err := keepRenewedClientPeriods(tx, inbound); err != nil {
+		} else if err := s.keepRenewedClientPeriods(tx, inbound); err != nil {
 			return err
 		}
 		// On the clients actually saved: a protocol switch keeps the stored ones.

@@ -114,7 +114,7 @@ func (s *InboundService) disableInvalidClients(tx *gorm.DB, mutationBatch *traff
 		return false, 0, nil, err
 	}
 
-	pending, err := pendingRemoteExpiries(tx, depletedRows, now)
+	pending, err := renewalHolds(tx, depletedRows, now)
 	if err != nil {
 		return false, 0, nil, err
 	}
@@ -196,11 +196,20 @@ func (s *InboundService) disableInvalidClients(tx *gorm.DB, mutationBatch *traff
 			return false, 0, nil, mErr
 		}
 		if inbound.NodeID != nil {
-			if !slices.ContainsFunc(group, func(t target) bool { return !pending[t.Email] }) {
+			stops := make(map[string]struct{}, len(emails))
+			for email := range emails {
+				if !pending[email] {
+					stops[email] = struct{}{}
+				}
+			}
+			if len(stops) == 0 {
 				continue
 			}
+			// The node only hears the real stops; a held expiry stays its own to renew.
+			pushed := *oldInbound
+			pushed.Settings, _ = disableSettingsClients(oldInbound.Settings, stops, now/1000*1000)
 			mutationBatch.remotePlans = append(mutationBatch.remotePlans, trafficInboundUpdatePlan{
-				oldInbound: *oldInbound, newInbound: *inbound,
+				oldInbound: *oldInbound, newInbound: pushed,
 			})
 			mutationBatch.addNode(*inbound.NodeID)
 			disabledNodeIDs[*inbound.NodeID] = struct{}{}
@@ -259,12 +268,33 @@ func (s *InboundService) markClientsDisabledInSettings(tx *gorm.DB, inboundID in
 
 	// A blob that does not parse (a node can send one) leaves the settings as they are: the
 	// stats and client rows still disable the client, and one inbound must not stop the tick.
-	members, entries, ok := splitSettingsClients(ib.Settings)
-	if !ok {
+	if _, _, ok := splitSettingsClients(ib.Settings); !ok {
 		logger.Warningf("disable clients: inbound %d settings do not parse; leaving them unchanged", inboundID)
 		return &snapshot, &ib, nil
 	}
-	now := time.Now().Unix() * 1000
+	joined, mutated := disableSettingsClients(ib.Settings, emails, time.Now().Unix()*1000)
+	if !mutated {
+		return &snapshot, &ib, nil
+	}
+	ib.Settings = joined
+	storedSettings, encErr := model.EncryptInboundSettings(ib.Settings)
+	if encErr != nil {
+		return nil, nil, encErr
+	}
+	if err := tx.Model(&model.Inbound{}).Where("id = ?", inboundID).
+		Update("settings", storedSettings).Error; err != nil {
+		return nil, nil, err
+	}
+	// A just-disabled client must leave subscriptions within this tick.
+	InvalidateSubData()
+	return &snapshot, &ib, nil
+}
+
+func disableSettingsClients(settings string, emails map[string]struct{}, now int64) (string, bool) {
+	members, entries, ok := splitSettingsClients(settings)
+	if !ok {
+		return settings, false
+	}
 	mutated := false
 	for i, entry := range entries {
 		c, ok := readSettingsClient(entry)
@@ -292,24 +322,9 @@ func (s *InboundService) markClientsDisabledInSettings(tx *gorm.DB, inboundID in
 		mutated = true
 	}
 	if !mutated {
-		return &snapshot, &ib, nil
+		return settings, false
 	}
-	joined, ok := joinSettingsClients(ib.Settings, members, entries)
-	if !ok {
-		return &snapshot, &ib, nil
-	}
-	ib.Settings = joined
-	storedSettings, encErr := model.EncryptInboundSettings(ib.Settings)
-	if encErr != nil {
-		return nil, nil, encErr
-	}
-	if err := tx.Model(&model.Inbound{}).Where("id = ?", inboundID).
-		Update("settings", storedSettings).Error; err != nil {
-		return nil, nil, err
-	}
-	// A just-disabled client must leave subscriptions within this tick.
-	InvalidateSubData()
-	return &snapshot, &ib, nil
+	return joinSettingsClients(settings, members, entries)
 }
 
 // markClientEnabledInSettings is the re-enable twin of
