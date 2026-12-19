@@ -412,7 +412,7 @@ func (s *InboundService) DepletedClientEmails(emails []string) (map[string]struc
 }
 
 // lifecycleDisabledEmails picks, out of switched-off stats rows, the ones a renewal may lift:
-// spent, or stopped by a lifecycle (auto_disabled). An operator's stop clears that mark.
+// those stopped automatically (auto_disabled). An operator's stop clears that mark.
 func lifecycleDisabledEmails(tx *gorm.DB, rows []xray.ClientTraffic) (map[string]struct{}, error) {
 	emails := make([]string, 0, len(rows))
 	for i := range rows {
@@ -429,8 +429,8 @@ func lifecycleDisabledEmails(tx *gorm.DB, rows []xray.ClientTraffic) (map[string
 	for i := range rows {
 		r := &rows[i]
 		depleted := r.Total > 0 && r.Up+r.Down >= r.Total
-		record := records[r.Email]
-		if depleted || record != nil && record.AutoDisabled {
+		// Spent only explains a stop nobody recorded; a record says whose it was.
+		if record := records[r.Email]; record != nil && record.AutoDisabled || record == nil && depleted {
 			disabled[r.Email] = struct{}{}
 		}
 	}

@@ -14,7 +14,7 @@ import (
 	"github.com/TingChieh/FluxPanel/internal/web/runtime"
 )
 
-// The held list must survive the body bind; lost, every new-master stop is read as an old one.
+// The lists must survive the body bind; lost, a new master's stops are misread on the node.
 func TestInboundUpdateReadsRenewalHolds(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	for _, tc := range []struct {
@@ -22,11 +22,12 @@ func TestInboundUpdateReadsRenewalHolds(t *testing.T) {
 		master bool
 		form   url.Values
 		want   map[string]bool
+		auto   map[string]bool
 	}{
-		{"new master", true, url.Values{"remark": {"r"}, runtime.RenewalHoldsField: {`["held"]`}}, map[string]bool{"held": true}},
-		{"new master, none held", true, url.Values{"remark": {"r"}, runtime.RenewalHoldsField: {`[]`}}, map[string]bool{}},
-		{"old master", true, url.Values{"remark": {"r"}}, nil},
-		{"operator request", false, url.Values{"remark": {"r"}, runtime.RenewalHoldsField: {`["held"]`}}, nil},
+		{"new master", true, url.Values{"remark": {"r"}, runtime.RenewalHoldsField: {`["held"]`}, runtime.RenewalAutoStopsField: {`["spent"]`}}, map[string]bool{"held": true}, map[string]bool{"spent": true}},
+		{"new master, none listed", true, url.Values{"remark": {"r"}, runtime.RenewalHoldsField: {`[]`}, runtime.RenewalAutoStopsField: {`[]`}}, map[string]bool{}, map[string]bool{}},
+		{"old master", true, url.Values{"remark": {"r"}}, nil, nil},
+		{"operator request", false, url.Values{"remark": {"r"}, runtime.RenewalHoldsField: {`["held"]`}, runtime.RenewalAutoStopsField: {`["spent"]`}}, nil, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			w := httptest.NewRecorder()
@@ -40,9 +41,12 @@ func TestInboundUpdateReadsRenewalHolds(t *testing.T) {
 			if err := c.ShouldBind(&ib); err != nil {
 				t.Fatal(err)
 			}
-			got := (&InboundController{}).inboundServiceFor(c).MasterRenewalHolds
-			if (got == nil) != (tc.want == nil) || len(got) != len(tc.want) || got["held"] != tc.want["held"] {
+			svc := (&InboundController{}).inboundServiceFor(c)
+			if got := svc.MasterRenewalHolds; (got == nil) != (tc.want == nil) || len(got) != len(tc.want) || got["held"] != tc.want["held"] {
 				t.Fatalf("holds=%v want %v", got, tc.want)
+			}
+			if got := svc.MasterAutoStops; (got == nil) != (tc.auto == nil) || len(got) != len(tc.auto) || got["spent"] != tc.auto["spent"] {
+				t.Fatalf("auto stops=%v want %v", got, tc.auto)
 			}
 		})
 	}

@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strings"
 	"testing"
 	"time"
 
@@ -667,16 +668,34 @@ func TestRenewalAccountingNodeHonorsStops(t *testing.T) {
 }
 
 func TestRenewalAccountingPushCarriesHolds(t *testing.T) {
-	initTrafficTestDB(t)
-	n := newRenewalNode(t, "holds")
-	c, stats := renewalFixture(t, 1, time.Minute, n.node.Id)
-	n.deployed = model.Inbound{Id: 8, Tag: "cycle-0", Settings: clientsSettings(t, []model.Client{c}), ClientStats: []xray.ClientTraffic{stats}}
-	if err := database.GetDB().Model(&model.Inbound{}).Where("id = ?", stats.InboundId).Update("remark", "edited").Error; err != nil {
-		t.Fatal(err)
-	}
-	form := n.reconcile(t)
-	if got := form.Get("renewalHeld"); got != `["cycle"]` {
-		t.Fatalf("renewalHeld=%q", got)
+	for _, tc := range []struct {
+		name, sql, held, auto string
+	}{
+		{"expiry awaiting the node", "", `["cycle"]`, `[]`},
+		{"quota stop", "UPDATE clients SET enable = 0, auto_disabled = 1; UPDATE client_traffics SET up = 1000", `[]`, `["cycle"]`},
+		{"manual stop", "UPDATE clients SET enable = 0, auto_disabled = 0", `[]`, `[]`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			initTrafficTestDB(t)
+			n := newRenewalNode(t, "holds")
+			c, stats := renewalFixture(t, 1, time.Minute, n.node.Id)
+			n.deployed = model.Inbound{Id: 8, Tag: "cycle-0", Settings: clientsSettings(t, []model.Client{c}), ClientStats: []xray.ClientTraffic{stats}}
+			db := database.GetDB()
+			if err := db.Model(&model.Inbound{}).Where("id = ?", stats.InboundId).Update("remark", "edited").Error; err != nil {
+				t.Fatal(err)
+			}
+			if tc.sql != "" {
+				for _, sql := range strings.Split(tc.sql, "; ") {
+					if err := db.Exec(sql).Error; err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			form := n.reconcile(t)
+			if held, auto := form.Get("renewalHeld"), form.Get("renewalAutoStopped"); held != tc.held || auto != tc.auto {
+				t.Fatalf("renewalHeld=%q renewalAutoStopped=%q, want %q %q", held, auto, tc.held, tc.auto)
+			}
+		})
 	}
 }
 
@@ -962,5 +981,94 @@ func TestRenewalAccountingLaggingNodeUnderHold(t *testing.T) {
 	lagging.deployed = model.Inbound{Id: 8, Tag: "cycle-0", Settings: clientsSettings(t, []model.Client{c}), ClientStats: []xray.ClientTraffic{old}}
 	if got := pushedClient(t, lagging.reconcile(t), c.Email); got.ExpiryTime != old.ExpiryTime || !got.Enable {
 		t.Fatalf("reconcile moved a lagging node off its own period under a hold: %+v", got)
+	}
+}
+
+// A spent quota only explains a stop nobody recorded: a deliberate one stays off.
+func TestRenewalAccountingSpentStopOwner(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		claim      bool
+		wantEnable bool
+	}{
+		{"quota stop lifts", false, true},
+		{"operator claims the stop", true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db := initTrafficTestDB(t)
+			useTestRuntimeManager(t).SetLocalRuntimeOverride(&fakeNodeRuntime{})
+			c, _ := renewalFixture(t, 2, -time.Hour, 0)
+			if err := db.Exec("UPDATE client_traffics SET up = 1000").Error; err != nil {
+				t.Fatal(err)
+			}
+			renewalTick(t)
+			if tc.claim {
+				if _, _, err := (&ClientService{}).SetClientEnableByEmail(&InboundService{}, c.Email, false); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := db.Exec("UPDATE client_traffics SET expiry_time = ?", time.Now().Add(-time.Minute).UnixMilli()).Error; err != nil {
+				t.Fatal(err)
+			}
+			renewalTick(t)
+			if got := readClientTraffic(t, c.Email); got.Enable != tc.wantEnable || got.ResetCount != 1 {
+				t.Fatalf("after renewal %+v, want enable=%v", got, tc.wantEnable)
+			}
+		})
+	}
+}
+
+// A node spent in its closed period gets the master's stop of the next one: its renewal
+// into that period must not lift it. Only an automatic stop of its own period lifts.
+func TestRenewalAccountingNodeSpentPeriodStops(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		holds      map[string]bool
+		autoStops  map[string]bool
+		nextPeriod bool
+		wantEnable bool
+	}{
+		{"new master manual stop of next period", map[string]bool{}, map[string]bool{}, true, false},
+		{"new master quota stop of next period", map[string]bool{}, map[string]bool{"cycle": true}, true, false},
+		{"old master stop of next period", nil, nil, true, false},
+		{"new master manual stop of this period", map[string]bool{}, map[string]bool{}, false, false},
+		{"new master quota stop of this period", map[string]bool{}, map[string]bool{"cycle": true}, false, true},
+		{"old master stop of this spent period", nil, nil, false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db := initTrafficTestDB(t)
+			age := -time.Hour
+			if tc.nextPeriod {
+				age = time.Minute
+			}
+			c, old := renewalFixture(t, 2, age, 0)
+			if err := db.Exec("UPDATE client_traffics SET up = 1000").Error; err != nil {
+				t.Fatal(err)
+			}
+			stopped := c
+			stopped.Enable, stopped.UpdatedAt = false, time.Now().UnixMilli()
+			if tc.nextPeriod {
+				stopped.ExpiryTime += renewalMonth
+			}
+			var push model.Inbound
+			if err := db.First(&push, old.InboundId).Error; err != nil {
+				t.Fatal(err)
+			}
+			push.Settings = clientsSettings(t, []model.Client{stopped})
+			svc := &InboundService{FromNodeSync: true, MasterRenewalHolds: tc.holds, MasterAutoStops: tc.autoStops}
+			if _, _, err := svc.UpdateInbound(&push); err != nil {
+				t.Fatal(err)
+			}
+			if !tc.nextPeriod {
+				// The node's own period then closes.
+				if err := db.Exec("UPDATE client_traffics SET expiry_time = ?", time.Now().Add(-time.Minute).UnixMilli()).Error; err != nil {
+					t.Fatal(err)
+				}
+			}
+			renewalTick(t)
+			if got := readClientTraffic(t, c.Email); got.Enable != tc.wantEnable || got.ResetCount != 1 {
+				t.Fatalf("after the node's renewal %+v, want enable=%v", got, tc.wantEnable)
+			}
+		})
 	}
 }

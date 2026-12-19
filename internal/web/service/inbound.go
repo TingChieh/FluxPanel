@@ -39,6 +39,9 @@ type InboundService struct {
 	// MasterRenewalHolds lists the pushed clients whose expired lifecycle is only a placeholder
 	// while this node's own renewal is awaited; nil means a master that predates the list.
 	MasterRenewalHolds map[string]bool
+	// MasterAutoStops lists the pushed clients the master stopped automatically (quota or
+	// lifecycle), which a renewal of the same period may lift; nil from an older master.
+	MasterAutoStops map[string]bool
 }
 
 func normalizeTrafficResetDay(day int) int {

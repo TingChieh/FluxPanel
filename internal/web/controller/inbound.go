@@ -74,6 +74,8 @@ func (a *InboundController) inboundServiceFor(c *gin.Context) *service.InboundSe
 	svc.FromNodeSync = model.IsNodeSyncApiScope(scope) || c.GetHeader(wirecodec.MasterPushHeader) != ""
 	if raw, ok := c.GetPostForm(runtime.RenewalHoldsField); ok && svc.FromNodeSync {
 		svc.MasterRenewalHolds = service.ParseRenewalHolds(raw)
+		auto, _ := c.GetPostForm(runtime.RenewalAutoStopsField)
+		svc.MasterAutoStops = service.ParseRenewalHolds(auto)
 	}
 	return &svc
 }

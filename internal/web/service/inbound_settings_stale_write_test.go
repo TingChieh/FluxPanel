@@ -71,6 +71,7 @@ func seedRenewableNeighbour(t *testing.T, port int, nodeID *int) *model.Inbound 
 	if err := (&ClientService{}).SyncInbound(nil, ib.Id, clients); err != nil {
 		t.Fatalf("SyncInbound: %v", err)
 	}
+	markLifecycleStopped(t, "y@stale")
 	rows := []xray.ClientTraffic{
 		{InboundId: ib.Id, Email: "x@stale", Enable: true, ExpiryTime: future},
 		{InboundId: ib.Id, Email: "y@stale", Enable: false, Up: 600, Down: 400, Total: 1000, Reset: 30, ExpiryTime: past},

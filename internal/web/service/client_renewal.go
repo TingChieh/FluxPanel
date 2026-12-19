@@ -226,8 +226,8 @@ func (s *InboundService) keepRenewedClientPeriods(tx *gorm.DB, ib *model.Inbound
 	return nil
 }
 
-// markPushedStops records which of a master push's stopped clients a renewal here may lift
-// again. A newer master names them; for an older one the stop is judged in the period it pushed.
+// markPushedStops records which of a master push's stopped clients a renewal here may lift:
+// only an automatic stop of the period this panel is in, never one of a period still ahead.
 func (s *InboundService) markPushedStops(tx *gorm.DB, pushed, saved string) error {
 	sent, err := ParseInboundSettingsClients(pushed)
 	if err != nil {
@@ -237,18 +237,38 @@ func (s *InboundService) markPushedStops(tx *gorm.DB, pushed, saved string) erro
 	if err != nil {
 		return nil
 	}
-	stopped := make(map[string]bool, len(stored))
+	kept := make(map[string]model.Client, len(stored))
 	for _, c := range stored {
-		stopped[c.Email] = !c.Enable
+		kept[c.Email] = c
+	}
+	var stops []model.Client
+	var emails []string
+	for _, c := range sent {
+		if k, ok := kept[c.Email]; ok && !k.Enable && (c.Reset > 0 || c.ResetDay > 0 || c.ResetWeekday > 0) {
+			stops = append(stops, c)
+			emails = append(emails, c.Email)
+		}
+	}
+	spent := map[string]bool{}
+	if s.MasterRenewalHolds == nil {
+		for _, batch := range chunkStrings(emails, sqlInChunk) {
+			var page []string
+			if err := tx.Model(&xray.ClientTraffic{}).Where("email IN ? AND total > 0 AND up + down >= total", batch).
+				Pluck("email", &page).Error; err != nil {
+				return err
+			}
+			for _, e := range page {
+				spent[e] = true
+			}
+		}
 	}
 	var auto, deliberate []string
-	for _, c := range sent {
-		if !stopped[c.Email] || c.Reset <= 0 && c.ResetDay <= 0 && c.ResetWeekday <= 0 {
-			continue
-		}
-		lifted := s.MasterRenewalHolds[c.Email]
+	for _, c := range stops {
+		samePeriod := kept[c.Email].ExpiryTime == c.ExpiryTime
+		lifted := s.MasterRenewalHolds[c.Email] || samePeriod && s.MasterAutoStops[c.Email]
 		if s.MasterRenewalHolds == nil {
-			lifted = c.ExpiryTime > 0 && c.UpdatedAt >= c.ExpiryTime/1000*1000
+			// An older master names neither: judge as renewal did before, in the pushed period.
+			lifted = samePeriod && (spent[c.Email] || c.ExpiryTime > 0 && c.UpdatedAt >= c.ExpiryTime/1000*1000)
 		}
 		if lifted {
 			auto = append(auto, c.Email)
@@ -387,11 +407,12 @@ func renewalHolds(tx *gorm.DB, rows []xray.ClientTraffic, now int64) (map[string
 	return held, nil
 }
 
-// RenewalHeldEmails lists the clients of a node push whose lifecycle is a renewal placeholder.
-func RenewalHeldEmails(ib *model.Inbound) ([]string, error) {
+// RenewalHeldEmails lists the clients of a node push whose lifecycle is a renewal placeholder,
+// and those the master stopped automatically.
+func RenewalHeldEmails(ib *model.Inbound) (held, autoStopped []string, err error) {
 	clients, err := ParseInboundSettingsClients(ib.Settings)
 	if err != nil || len(clients) == 0 {
-		return []string{}, nil
+		return []string{}, []string{}, nil
 	}
 	emails := make([]string, 0, len(clients))
 	for _, c := range clients {
@@ -399,31 +420,43 @@ func RenewalHeldEmails(ib *model.Inbound) ([]string, error) {
 	}
 	db := database.GetDB()
 	var rows []xray.ClientTraffic
+	auto := map[string]bool{}
 	for _, batch := range chunkStrings(emails, sqlInChunk) {
 		var page []xray.ClientTraffic
 		if err := db.Where("email IN ?", batch).Find(&page).Error; err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		rows = append(rows, page...)
-	}
-	held, err := renewalHolds(db, rows, time.Now().UnixMilli())
-	if err != nil {
-		return nil, err
-	}
-	out := make([]string, 0, len(held))
-	for _, c := range clients {
-		if held[c.Email] {
-			out = append(out, c.Email)
+		var stopped []string
+		if err := db.Model(&model.ClientRecord{}).Where("email IN ? AND enable = ? AND auto_disabled = ?", batch, false, true).
+			Pluck("email", &stopped).Error; err != nil {
+			return nil, nil, err
+		}
+		for _, e := range stopped {
+			auto[e] = true
 		}
 	}
-	return out, nil
+	holds, err := renewalHolds(db, rows, time.Now().UnixMilli())
+	if err != nil {
+		return nil, nil, err
+	}
+	held, autoStopped = make([]string, 0, len(holds)), make([]string, 0, len(auto))
+	for _, c := range clients {
+		if holds[c.Email] {
+			held = append(held, c.Email)
+		}
+		if auto[c.Email] {
+			autoStopped = append(autoStopped, c.Email)
+		}
+	}
+	return held, autoStopped, nil
 }
 
 func init() {
 	runtime.SetRenewalHoldsProvider(RenewalHeldEmails)
 }
 
-// ParseRenewalHolds reads a master's held list; one that does not parse counts as absent.
+// ParseRenewalHolds reads one of a master's email lists; one that does not parse counts as absent.
 func ParseRenewalHolds(raw string) map[string]bool {
 	var emails []string
 	if json.Unmarshal([]byte(raw), &emails) != nil {
