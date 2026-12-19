@@ -14,12 +14,15 @@ import (
 const RenewalHoldsField = "renewalHeld"
 
 // RenewalAutoStopsField names, next to it, the clients the master stopped automatically,
-// which a node's renewal of the same period may lift; any other stop is the operator's.
+// which a node's renewal of the same period may lift.
 const RenewalAutoStopsField = "renewalAutoStopped"
 
-// RenewalHoldsProvider lists both for a pushed inbound. The service installs it, so this
+// RenewalBlockedField names stops for which even advancing the period is forbidden.
+const RenewalBlockedField = "renewalBlocked"
+
+// RenewalHoldsProvider lists renewal decisions for a pushed inbound. The service installs it, so this
 // package need not import service.
-type RenewalHoldsProvider func(ib *model.Inbound) (held, autoStopped []string, err error)
+type RenewalHoldsProvider func(ib *model.Inbound) (held, autoStopped, blocked []string, err error)
 
 var renewalHolds atomic.Pointer[RenewalHoldsProvider]
 
@@ -34,7 +37,7 @@ func addRenewalHolds(payload url.Values, ib *model.Inbound) {
 	if p == nil || *p == nil {
 		return
 	}
-	held, autoStopped, err := (*p)(ib)
+	held, autoStopped, blocked, err := (*p)(ib)
 	if err != nil {
 		logger.Warning("renewal holds for", ib.Tag, "unavailable:", err)
 		return
@@ -47,6 +50,11 @@ func addRenewalHolds(payload url.Values, ib *model.Inbound) {
 	if err != nil {
 		return
 	}
+	rawBlocked, err := json.Marshal(blocked)
+	if err != nil {
+		return
+	}
 	payload.Set(RenewalHoldsField, string(rawHeld))
 	payload.Set(RenewalAutoStopsField, string(rawAuto))
+	payload.Set(RenewalBlockedField, string(rawBlocked))
 }

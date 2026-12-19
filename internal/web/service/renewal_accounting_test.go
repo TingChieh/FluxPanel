@@ -673,6 +673,8 @@ func TestRenewalAccountingPushCarriesHolds(t *testing.T) {
 	}{
 		{"expiry awaiting the node", "", `["cycle"]`, `[]`},
 		{"quota stop", "UPDATE clients SET enable = 0, auto_disabled = 1; UPDATE client_traffics SET up = 1000", `[]`, `["cycle"]`},
+		{"no allowance before expiry", "UPDATE clients SET enable = 0, auto_disabled = 1; UPDATE client_traffics SET reset_count = 1, expiry_time = expiry_time + 3600000", `[]`, `[]`},
+		{"invalid plan", "UPDATE clients SET enable = 0, auto_disabled = 1; UPDATE client_traffics SET reset = 36501, expiry_time = expiry_time + 3600000", `[]`, `[]`},
 		{"manual stop", "UPDATE clients SET enable = 0, auto_disabled = 0", `[]`, `[]`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

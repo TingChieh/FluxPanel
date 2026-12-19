@@ -3,6 +3,7 @@ package service
 import (
 	"encoding/json"
 	"errors"
+	"sync"
 	"time"
 
 	"github.com/TingChieh/FluxPanel/internal/database"
@@ -113,6 +114,7 @@ func protectRenewalPush(tx *gorm.DB, ib *model.Inbound, deployed map[string]*xra
 	}
 	now := time.Now().UnixMilli()
 	overrides := make(map[string]*xray.ClientTraffic)
+	location := sync.OnceValue(renewalLocation)
 	for _, c := range clients {
 		node := deployed[c.Email]
 		if node == nil || !sameRenewalPlan(c, node) || c.ExpiryTime <= 0 || min(node.ExpiryTime, c.ExpiryTime) > now {
@@ -141,6 +143,11 @@ func protectRenewalPush(tx *gorm.DB, ib *model.Inbound, deployed map[string]*xra
 		switch {
 		case node.ExpiryTime > master.ExpiryTime && node.ResetCount > master.ResetCount && validRenewal(&master) &&
 			(master.ResetMax == 0 || node.ResetCount <= master.ResetMax):
+			// A new node may have counted from zero. Its live deadline cannot override
+			// a stop when the master's remaining allowance runs out during catch-up.
+			if !rec.Enable && rec.AutoDisabled && node.ExpiryTime > now && !renewsPastNow(&master, now, location()) {
+				continue
+			}
 			keep.Enable = node.Enable && (rec.Enable || rec.AutoDisabled)
 		case node.ExpiryTime < master.ExpiryTime && node.ResetCount < master.ResetCount && validRenewal(node):
 			// A lagging node rolls its own period, unless the master stopped the client in its
@@ -190,10 +197,7 @@ func (s *InboundService) keepRenewedClientPeriods(tx *gorm.DB, ib *model.Inbound
 			pushed[c.Email] = c
 		}
 	}
-	loc, err := (&SettingService{}).GetTimeLocation()
-	if err != nil || loc == nil {
-		loc = time.UTC
-	}
+	loc := renewalLocation()
 	keep := map[string]*xray.ClientTraffic{}
 	for _, batch := range chunkStrings(emails, sqlInChunk) {
 		var rows []xray.ClientTraffic
@@ -203,7 +207,7 @@ func (s *InboundService) keepRenewedClientPeriods(tx *gorm.DB, ib *model.Inbound
 		for i := range rows {
 			row := &rows[i]
 			c := pushed[row.Email]
-			if !sameRenewalPlan(c, row) {
+			if !sameRenewalPlan(c, row) || !c.Enable && s.MasterRenewalBlocks[c.Email] {
 				continue
 			}
 			switch {
@@ -243,10 +247,32 @@ func (s *InboundService) markPushedStops(tx *gorm.DB, pushed, saved string) erro
 	}
 	var stops []model.Client
 	var emails []string
+	var blocked, unblocked []string
 	for _, c := range sent {
-		if k, ok := kept[c.Email]; ok && !k.Enable && (c.Reset > 0 || c.ResetDay > 0 || c.ResetWeekday > 0) {
+		k, ok := kept[c.Email]
+		if !ok {
+			continue
+		}
+		if !c.Enable && !k.Enable && s.MasterRenewalBlocks[c.Email] {
+			blocked = append(blocked, c.Email)
+			continue
+		}
+		unblocked = append(unblocked, c.Email)
+		if !k.Enable && (c.Reset > 0 || c.ResetDay > 0 || c.ResetWeekday > 0) {
 			stops = append(stops, c)
 			emails = append(emails, c.Email)
+		}
+	}
+	for _, batch := range chunkStrings(blocked, sqlInChunk) {
+		if err := tx.Model(&model.ClientRecord{}).Where("email IN ? AND account_id IS NULL", batch).
+			UpdateColumns(map[string]any{"auto_disabled": false, "master_renewal_blocked": true}).Error; err != nil {
+			return err
+		}
+	}
+	for _, batch := range chunkStrings(unblocked, sqlInChunk) {
+		if err := tx.Model(&model.ClientRecord{}).Where("email IN ? AND master_renewal_blocked", batch).
+			UpdateColumn("master_renewal_blocked", false).Error; err != nil {
+			return err
 		}
 	}
 	spent := map[string]bool{}
@@ -394,25 +420,36 @@ func renewalHolds(tx *gorm.DB, rows []xray.ClientTraffic, now int64) (map[string
 			held[e] = true
 		}
 	}
-	loc, err := (&SettingService{}).GetTimeLocation()
-	if err != nil || loc == nil {
-		loc = time.UTC
-	}
+	loc := renewalLocation()
 	for i := range rows {
 		r := &rows[i]
-		if held[r.Email] && renewedExpiry(r, now, loc) <= now {
+		if held[r.Email] && !renewsPastNow(r, now, loc) {
 			delete(held, r.Email)
 		}
 	}
 	return held, nil
 }
 
-// RenewalHeldEmails lists the clients of a node push whose lifecycle is a renewal placeholder,
-// and those the master stopped automatically.
-func RenewalHeldEmails(ib *model.Inbound) (held, autoStopped []string, err error) {
+// renewsPastNow reports whether row's own schedule, within its prepaid cap, has a period
+// that reaches past now: only such a client can come back through a renewal.
+func renewsPastNow(row *xray.ClientTraffic, now int64, loc *time.Location) bool {
+	return validRenewal(row) && (row.ExpiryTime > now || renewedExpiry(row, now, loc) > now)
+}
+
+func renewalLocation() *time.Location {
+	loc, err := (&SettingService{}).GetTimeLocation()
+	if err != nil || loc == nil {
+		return time.UTC
+	}
+	return loc
+}
+
+// RenewalHeldEmails distinguishes placeholders, liftable automatic stops and stops
+// that must not roll forward even when the node has no history of the client's plan.
+func RenewalHeldEmails(ib *model.Inbound) (held, autoStopped, blocked []string, err error) {
 	clients, err := ParseInboundSettingsClients(ib.Settings)
 	if err != nil || len(clients) == 0 {
-		return []string{}, []string{}, nil
+		return []string{}, []string{}, []string{}, nil
 	}
 	emails := make([]string, 0, len(clients))
 	for _, c := range clients {
@@ -420,36 +457,56 @@ func RenewalHeldEmails(ib *model.Inbound) (held, autoStopped []string, err error
 	}
 	db := database.GetDB()
 	var rows []xray.ClientTraffic
-	auto := map[string]bool{}
+	standalone := map[string]bool{}
 	for _, batch := range chunkStrings(emails, sqlInChunk) {
 		var page []xray.ClientTraffic
 		if err := db.Where("email IN ?", batch).Find(&page).Error; err != nil {
-			return nil, nil, err
+			return nil, nil, nil, err
 		}
 		rows = append(rows, page...)
-		var stopped []string
-		if err := db.Model(&model.ClientRecord{}).Where("email IN ? AND enable = ? AND auto_disabled = ?", batch, false, true).
-			Pluck("email", &stopped).Error; err != nil {
-			return nil, nil, err
+		var stopped []struct {
+			Email      string
+			Standalone bool
 		}
-		for _, e := range stopped {
-			auto[e] = true
+		err := db.Model(&model.ClientRecord{}).Select("email, account_id IS NULL AS standalone").
+			Where("email IN ? AND enable = ? AND (auto_disabled OR account_id IS NOT NULL)", batch, false).
+			Scan(&stopped).Error
+		if err != nil {
+			return nil, nil, nil, err
+		}
+		for _, stop := range stopped {
+			standalone[stop.Email] = stop.Standalone
 		}
 	}
-	holds, err := renewalHolds(db, rows, time.Now().UnixMilli())
+	now := time.Now().UnixMilli()
+	holds, err := renewalHolds(db, rows, now)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
+	}
+	// A node renewal lifts a listed stop, so list only what the master would renew too.
+	auto := map[string]bool{}
+	if len(standalone) > 0 {
+		loc := renewalLocation()
+		for i := range rows {
+			r := &rows[i]
+			if standalone[r.Email] && renewsPastNow(r, now, loc) {
+				auto[r.Email] = true
+			}
+		}
 	}
 	held, autoStopped = make([]string, 0, len(holds)), make([]string, 0, len(auto))
+	blocked = []string{}
 	for _, c := range clients {
 		if holds[c.Email] {
 			held = append(held, c.Email)
 		}
 		if auto[c.Email] {
 			autoStopped = append(autoStopped, c.Email)
+		} else if _, stopped := standalone[c.Email]; stopped && !c.Enable && (c.Reset > 0 || c.ResetDay > 0 || c.ResetWeekday > 0) {
+			blocked = append(blocked, c.Email)
 		}
 	}
-	return held, autoStopped, nil
+	return held, autoStopped, blocked, nil
 }
 
 func init() {

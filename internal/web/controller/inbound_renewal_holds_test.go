@@ -27,11 +27,13 @@ func TestInboundUpdateReadsRenewalHolds(t *testing.T) {
 		{"new master", true, url.Values{"remark": {"r"}, runtime.RenewalHoldsField: {`["held"]`}, runtime.RenewalAutoStopsField: {`["spent"]`}}, map[string]bool{"held": true}, map[string]bool{"spent": true}},
 		{"new master, none listed", true, url.Values{"remark": {"r"}, runtime.RenewalHoldsField: {`[]`}, runtime.RenewalAutoStopsField: {`[]`}}, map[string]bool{}, map[string]bool{}},
 		{"old master", true, url.Values{"remark": {"r"}}, nil, nil},
+		{"malformed holds", true, url.Values{runtime.RenewalHoldsField: {"invalid"}}, nil, nil},
 		{"operator request", false, url.Values{"remark": {"r"}, runtime.RenewalHoldsField: {`["held"]`}, runtime.RenewalAutoStopsField: {`["spent"]`}}, nil, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			w := httptest.NewRecorder()
 			c, _ := gin.CreateTestContext(w)
+			tc.form.Set(runtime.RenewalBlockedField, `["capped"]`)
 			c.Request = httptest.NewRequest(http.MethodPost, "/panel/api/inbounds/update/1", strings.NewReader(tc.form.Encode()))
 			c.Request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 			if tc.master {
@@ -47,6 +49,9 @@ func TestInboundUpdateReadsRenewalHolds(t *testing.T) {
 			}
 			if got := svc.MasterAutoStops; (got == nil) != (tc.auto == nil) || len(got) != len(tc.auto) || got["spent"] != tc.auto["spent"] {
 				t.Fatalf("auto stops=%v want %v", got, tc.auto)
+			}
+			if got := svc.MasterRenewalBlocks; got["capped"] != (tc.want != nil) {
+				t.Fatalf("renewal blocks=%v, master=%v holds=%v", got, tc.master, tc.want)
 			}
 		})
 	}

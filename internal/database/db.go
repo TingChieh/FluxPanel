@@ -162,6 +162,11 @@ func migrateClientAccountColumns() error {
 			return err
 		}
 	}
+	if !migrator.HasColumn(&model.ClientRecord{}, "master_renewal_blocked") {
+		if err := migrator.AddColumn(&model.ClientRecord{}, "MasterRenewalBlocked"); err != nil {
+			return err
+		}
+	}
 	if !migrator.HasIndex(&model.ClientRecord{}, "idx_clients_account_id") {
 		if err := migrator.CreateIndex(&model.ClientRecord{}, "idx_clients_account_id"); err != nil {
 			return err

@@ -42,6 +42,8 @@ type InboundService struct {
 	// MasterAutoStops lists the pushed clients the master stopped automatically (quota or
 	// lifecycle), which a renewal of the same period may lift; nil from an older master.
 	MasterAutoStops map[string]bool
+	// MasterRenewalBlocks names stopped periods the node must leave unchanged.
+	MasterRenewalBlocks map[string]bool
 }
 
 func normalizeTrafficResetDay(day int) int {
