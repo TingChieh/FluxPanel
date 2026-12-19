@@ -1269,7 +1269,8 @@ func (s *ClientService) SetClientEnableByEmail(inboundSvc *InboundService, clien
 		return false, false, err
 	}
 	if current == enable {
-		return false, false, nil
+		// Unchanged, but now the operator's: a renewal must not lift the stop.
+		return false, false, clearAutoStop(clientEmail)
 	}
 	needRestart, err := s.applyClientFieldByEmail(inboundSvc, clientEmail, func(c map[string]any) {
 		c["enable"] = enable

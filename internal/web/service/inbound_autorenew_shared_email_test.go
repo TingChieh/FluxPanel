@@ -26,6 +26,7 @@ func TestAutoRenewClients_UpdatesEveryInboundForSharedEmail(t *testing.T) {
 			t.Fatalf("SyncInbound %d: %v", ib.Id, err)
 		}
 	}
+	markLifecycleStopped(t, shared.Email)
 	if err := db.Create(&xray.ClientTraffic{
 		InboundId: ib1.Id, Email: shared.Email, Enable: false,
 		Up: 100, Down: 200, Reset: 30, ExpiryTime: past,

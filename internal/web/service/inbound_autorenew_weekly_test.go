@@ -48,6 +48,9 @@ func TestAutoRenewClients_WeeklyMode(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
+			if !tt.manual {
+				markLifecycleStopped(t, client.Email)
+			}
 			traffic := xray.ClientTraffic{
 				Email: client.Email, ResetWeekday: tt.weekday, ResetMax: tt.max, ResetCount: tt.count,
 				ExpiryTime: past.UnixMilli(), Up: 111, Down: 222, Enable: tt.manual,

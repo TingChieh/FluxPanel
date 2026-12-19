@@ -411,8 +411,8 @@ func (s *InboundService) DepletedClientEmails(emails []string) (map[string]struc
 	return depleted, nil
 }
 
-// lifecycleDisabledEmails picks, out of switched-off stats rows, the ones that
-// disableInvalidClients cleared; an operator's disable clears the flag as well.
+// lifecycleDisabledEmails picks, out of switched-off stats rows, the ones a renewal may lift:
+// spent, or stopped by a lifecycle (auto_disabled). An operator's stop clears that mark.
 func lifecycleDisabledEmails(tx *gorm.DB, rows []xray.ClientTraffic) (map[string]struct{}, error) {
 	emails := make([]string, 0, len(rows))
 	for i := range rows {
@@ -429,11 +429,8 @@ func lifecycleDisabledEmails(tx *gorm.DB, rows []xray.ClientTraffic) (map[string
 	for i := range rows {
 		r := &rows[i]
 		depleted := r.Total > 0 && r.Up+r.Down >= r.Total
-		// The job stamps the record once the deadline has passed (whole seconds
-		// is all a stamp pushed to a node keeps); an operator's disable came earlier.
 		record := records[r.Email]
-		expired := record != nil && r.ExpiryTime > 0 && record.UpdatedAt >= r.ExpiryTime/1000*1000
-		if depleted || expired {
+		if depleted || record != nil && record.AutoDisabled {
 			disabled[r.Email] = struct{}{}
 		}
 	}

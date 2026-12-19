@@ -589,6 +589,11 @@ func TestRenewalAccountingManualPathsClearAutoStop(t *testing.T) {
 				t.Fatal(err)
 			}
 		}},
+		{"set disable while off", func(t *testing.T, _ int, email string) {
+			if _, _, err := (&ClientService{}).SetClientEnableByEmail(&InboundService{}, email, false); err != nil {
+				t.Fatal(err)
+			}
+		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			db := initTrafficTestDB(t)
@@ -712,5 +717,250 @@ func TestRenewalAccountingReconcileBoundsNodeCount(t *testing.T) {
 	n.deployed = model.Inbound{Id: 8, Tag: "cycle-0", Settings: clientsSettings(t, []model.Client{ahead}), ClientStats: []xray.ClientTraffic{stats}}
 	if got := pushedClient(t, n.reconcile(t), c.Email); got.ExpiryTime != c.ExpiryTime {
 		t.Fatalf("reconcile kept a period past the cap: %+v", got)
+	}
+}
+
+// calendarRenewal rolls a node-local day or weekday plan once from offset past the boundary
+// before now, returning the client as it stood and the renewed row.
+func calendarRenewal(t *testing.T, weekly bool, offset time.Duration) (model.Client, xray.ClientTraffic) {
+	t.Helper()
+	db := database.GetDB()
+	loc, err := (&SettingService{}).GetTimeLocation()
+	if err != nil || loc == nil {
+		loc = time.UTC
+	}
+	past := time.Now().Add(-72 * time.Hour).In(loc)
+	c := model.Client{Email: "cycle", ID: "11111111-1111-1111-1111-111111111111", Group: "paid", Enable: true, TotalGB: 1000, ResetMax: 2}
+	if weekly {
+		c.ResetWeekday = int(past.Weekday())
+		if c.ResetWeekday == 0 {
+			c.ResetWeekday = 7
+		}
+	} else {
+		c.ResetDay = past.Day()
+	}
+	next := nextClientRenewal(time.Now().UnixMilli(), 0, c.ResetDay, c.ResetWeekday, loc)
+	c.ExpiryTime = nextClientRenewal(next-40*86400000, 0, c.ResetDay, c.ResetWeekday, loc)
+	for n := nextClientRenewal(c.ExpiryTime, 0, c.ResetDay, c.ResetWeekday, loc); n < next; n = nextClientRenewal(n, 0, c.ResetDay, c.ResetWeekday, loc) {
+		c.ExpiryTime = n
+	}
+	c.ExpiryTime += offset.Milliseconds()
+	ib := model.Inbound{UserId: 1, Tag: "cycle-0", Enable: true, Port: 36001, Protocol: model.VLESS, Settings: clientsSettings(t, []model.Client{c}), StreamSettings: `{"network":"tcp","security":"none"}`}
+	if err := db.Create(&ib).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := (&ClientService{}).SyncInbound(db, ib.Id, []model.Client{c}); err != nil {
+		t.Fatal(err)
+	}
+	row := xray.ClientTraffic{InboundId: ib.Id, Email: c.Email, Enable: true, ExpiryTime: c.ExpiryTime, Total: c.TotalGB, ResetDay: c.ResetDay, ResetWeekday: c.ResetWeekday, ResetMax: c.ResetMax}
+	if err := db.Create(&row).Error; err != nil {
+		t.Fatal(err)
+	}
+	renewalTick(t)
+	renewed := readClientTraffic(t, c.Email)
+	if renewed.ExpiryTime != next || renewed.ResetCount != 1 || !renewed.Enable {
+		t.Fatalf("setup: node did not roll %d to %d: %+v", c.ExpiryTime, next, renewed)
+	}
+	return c, renewed
+}
+
+func TestRenewalAccountingCalendarStops(t *testing.T) {
+	for _, weekly := range []bool{false, true} {
+		for _, tc := range []struct {
+			name        string
+			holds       map[string]bool
+			backdate    bool
+			offset      time.Duration
+			wantEnable  bool
+			wantRenewed bool
+		}{
+			{"old master revocation", nil, true, 0, false, false},
+			{"new master revocation", map[string]bool{}, true, 0, false, false},
+			{"old master stale expiry stop", nil, false, 0, true, true},
+			{"new master stop", map[string]bool{}, false, 0, false, true},
+			{"new master held expiry", map[string]bool{"cycle": true}, false, 0, true, true},
+			// A first period the operator ended mid-cycle: only the held list vouches for it.
+			{"new master held unaligned first period", map[string]bool{"cycle": true}, false, time.Hour, true, true},
+		} {
+			t.Run(fmt.Sprintf("weekly=%v/%s", weekly, tc.name), func(t *testing.T) {
+				db := initTrafficTestDB(t)
+				c, renewed := calendarRenewal(t, weekly, tc.offset)
+				now := time.Now().UnixMilli()
+				pushed := c
+				pushed.Enable, pushed.UpdatedAt = false, now
+				if tc.backdate {
+					// Mid-cycle: the next calendar boundary after it is the node's own deadline.
+					pushed.ExpiryTime = c.ExpiryTime + (now-c.ExpiryTime)/2
+				}
+				var push model.Inbound
+				if err := db.First(&push, renewed.InboundId).Error; err != nil {
+					t.Fatal(err)
+				}
+				push.Settings = clientsSettings(t, []model.Client{pushed})
+				if _, _, err := (&InboundService{FromNodeSync: true, MasterRenewalHolds: tc.holds}).UpdateInbound(&push); err != nil {
+					t.Fatal(err)
+				}
+				wantExpiry := pushed.ExpiryTime
+				if tc.wantRenewed {
+					wantExpiry = renewed.ExpiryTime
+				}
+				got := readClientTraffic(t, c.Email)
+				if got.Enable != tc.wantEnable || got.ExpiryTime != wantExpiry || got.ResetCount != 1 {
+					t.Fatalf("push lifecycle %+v, want enable=%v expiry=%d", got, tc.wantEnable, wantExpiry)
+				}
+				if tc.holds == nil {
+					return
+				}
+				// A newer master's stop survives the node's own next renewal.
+				renewalTick(t)
+				if got := readClientTraffic(t, c.Email); got.Enable != tc.wantEnable || got.ExpiryTime <= now {
+					t.Fatalf("next tick: %+v, want enable=%v on a live period", got, tc.wantEnable)
+				}
+			})
+		}
+	}
+}
+
+func TestRenewalAccountingLaggingNodeStops(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		mixed bool
+		quota bool
+	}{
+		{"mixed manual stop", true, false},
+		{"mixed quota stop", true, true},
+		{"peer manual stop", false, false},
+		{"peer quota stop", false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db := initTrafficTestDB(t)
+			lagging := newRenewalNode(t, "lagging")
+			var c model.Client
+			var old xray.ClientTraffic
+			if tc.mixed {
+				c, old = renewalFixture(t, 2, time.Minute, lagging.node.Id, 0)
+				renewalTick(t)
+			} else {
+				renewer := lagging.node.Id + 1
+				seedNodeRow(t, db, &model.Node{Id: renewer, Name: "n1", Address: "127.0.0.1", Port: 2097, Enable: true, Status: "online"})
+				c, old = renewalFixture(t, 2, time.Minute, lagging.node.Id, renewer)
+				next := old
+				next.ExpiryTime, next.ResetCount, next.Up, next.Down = c.ExpiryTime+renewalMonth, 1, 0, 0
+				renewedClient := c
+				renewedClient.ExpiryTime = next.ExpiryTime
+				syncNodeWithSettings(t, &InboundService{}, renewer, "cycle-1", clientsSettings(t, []model.Client{renewedClient}), next)
+			}
+			master := readClientTraffic(t, c.Email)
+			if master.ResetCount != 1 || master.ExpiryTime <= time.Now().UnixMilli() {
+				t.Fatalf("setup: master did not take the new period: %+v", master)
+			}
+			if tc.quota {
+				if err := db.Exec("UPDATE client_traffics SET up = 1000").Error; err != nil {
+					t.Fatal(err)
+				}
+				renewalTick(t)
+			} else {
+				off := c
+				off.Enable, off.ExpiryTime = false, master.ExpiryTime
+				if err := db.Model(&model.Inbound{}).Where("1 = 1").Update("settings", clientsSettings(t, []model.Client{off})).Error; err != nil {
+					t.Fatal(err)
+				}
+				for _, sql := range []string{"UPDATE clients SET enable = 0, auto_disabled = 0", "UPDATE client_traffics SET enable = 0"} {
+					if err := db.Exec(sql).Error; err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			if readClientTraffic(t, c.Email).Enable {
+				t.Fatal("setup: client not stopped")
+			}
+			lagging.deployed = model.Inbound{Id: 8, Tag: "cycle-0", Settings: clientsSettings(t, []model.Client{c}), ClientStats: []xray.ClientTraffic{old}}
+			if got := pushedClient(t, lagging.reconcile(t), c.Email); got.Enable {
+				t.Fatalf("reconcile put a lagging node's closed period live over a stop: %+v", got)
+			}
+		})
+	}
+}
+
+func TestRenewalAccountingLaggingNodeKeepsStop(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		holds map[string]bool
+	}{
+		{"old master", nil},
+		{"new master", map[string]bool{}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db := initTrafficTestDB(t)
+			c, old := renewalFixture(t, 2, time.Minute, 0)
+			var push model.Inbound
+			if err := db.First(&push, old.InboundId).Error; err != nil {
+				t.Fatal(err)
+			}
+			// The master already rolled the period and was stopped inside it.
+			stopped := c
+			stopped.Enable, stopped.ExpiryTime, stopped.UpdatedAt = false, c.ExpiryTime+renewalMonth, time.Now().UnixMilli()
+			push.Settings = clientsSettings(t, []model.Client{stopped})
+			if _, _, err := (&InboundService{FromNodeSync: true, MasterRenewalHolds: tc.holds}).UpdateInbound(&push); err != nil {
+				t.Fatal(err)
+			}
+			renewalTick(t)
+			if got := readClientTraffic(t, c.Email); got.Enable || got.ExpiryTime != stopped.ExpiryTime || got.ResetCount != 1 {
+				t.Fatalf("node renewal lifted the master's stop: %+v", got)
+			}
+		})
+	}
+}
+
+// A master's expiry stop is only a placeholder: the node's own renewal must lift it.
+func TestRenewalAccountingPushedExpiryStopLifts(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		holds map[string]bool
+	}{
+		{"old master stamped after the deadline", nil},
+		{"new master held", map[string]bool{"cycle": true}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db := initTrafficTestDB(t)
+			c, old := renewalFixture(t, 2, time.Minute, 0)
+			var push model.Inbound
+			if err := db.First(&push, old.InboundId).Error; err != nil {
+				t.Fatal(err)
+			}
+			stopped := c
+			stopped.Enable, stopped.UpdatedAt = false, time.Now().UnixMilli()
+			push.Settings = clientsSettings(t, []model.Client{stopped})
+			if _, _, err := (&InboundService{FromNodeSync: true, MasterRenewalHolds: tc.holds}).UpdateInbound(&push); err != nil {
+				t.Fatal(err)
+			}
+			renewalTick(t)
+			if got := readClientTraffic(t, c.Email); !got.Enable || got.ExpiryTime <= time.Now().UnixMilli() || got.ResetCount != 1 {
+				t.Fatalf("node renewal left the placeholder stop: %+v", got)
+			}
+		})
+	}
+}
+
+// A held expiry is no stop: a node behind it still rolls its own periods from where it is.
+func TestRenewalAccountingLaggingNodeUnderHold(t *testing.T) {
+	db := initTrafficTestDB(t)
+	lagging := newRenewalNode(t, "lagging")
+	renewer := lagging.node.Id + 1
+	seedNodeRow(t, db, &model.Node{Id: renewer, Name: "n1", Address: "127.0.0.1", Port: 2097, Enable: true, Status: "online"})
+	c, old := renewalFixture(t, 3, 3*time.Minute+time.Duration(renewalMonth)*time.Millisecond, lagging.node.Id, renewer)
+	// The renewer rolled one period that has itself run out since.
+	next := old
+	next.ExpiryTime, next.ResetCount = c.ExpiryTime+renewalMonth, 1
+	rolled := c
+	rolled.ExpiryTime = next.ExpiryTime
+	syncNodeWithSettings(t, &InboundService{}, renewer, "cycle-1", clientsSettings(t, []model.Client{rolled}), next)
+	renewalTick(t)
+	if got := readClientTraffic(t, c.Email); got.Enable || got.ResetCount != 1 || got.ExpiryTime != next.ExpiryTime {
+		t.Fatalf("setup: master not holding the rolled period: %+v", got)
+	}
+	lagging.deployed = model.Inbound{Id: 8, Tag: "cycle-0", Settings: clientsSettings(t, []model.Client{c}), ClientStats: []xray.ClientTraffic{old}}
+	if got := pushedClient(t, lagging.reconcile(t), c.Email); got.ExpiryTime != old.ExpiryTime || !got.Enable {
+		t.Fatalf("reconcile moved a lagging node off its own period under a hold: %+v", got)
 	}
 }

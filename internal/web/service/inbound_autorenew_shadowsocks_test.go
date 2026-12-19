@@ -71,6 +71,7 @@ func TestAutoRenewShadowsocksKeepsSettingsClean(t *testing.T) {
 	if err := svc.clientService.SyncInbound(nil, ib.Id, clients); err != nil {
 		t.Fatalf("SyncInbound: %v", err)
 	}
+	markLifecycleStopped(t, "ss@x")
 	if err := db.Create(&[]xray.ClientTraffic{
 		{InboundId: ib.Id, Email: "ss@x", Enable: false, Up: 10, Down: 20, Reset: 30, ExpiryTime: past},
 	}).Error; err != nil {

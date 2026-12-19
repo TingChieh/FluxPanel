@@ -1615,6 +1615,12 @@ func runSeeders(isUsersEmpty bool) error {
 		}
 	}
 
+	if !slices.Contains(seedersHistory, "ClientAutoStopBackfill") {
+		if err := backfillClientAutoStops(); err != nil {
+			return err
+		}
+	}
+
 	if !slices.Contains(seedersHistory, "ClientGroupNameTrim") {
 		if err := trimClientGroupNames(); err != nil {
 			return err
@@ -1662,6 +1668,21 @@ func seedNodeDownNotified() error {
 		return err
 	}
 	return db.Create(&model.HistoryOfSeeders{SeederName: "NodeDownNotified"}).Error
+}
+
+// backfillClientAutoStops marks the lifecycle stops made before auto_disabled covered them,
+// judged as renewal did then: spent, or stamped at or after the deadline (whole seconds).
+func backfillClientAutoStops() error {
+	return db.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Exec(`UPDATE clients SET auto_disabled = 1
+ WHERE enable = 0 AND auto_disabled = 0 AND account_id IS NULL AND EXISTS (
+ SELECT 1 FROM client_traffics t WHERE t.email = clients.email AND (
+ (t.total > 0 AND t.up + t.down >= t.total) OR
+ (t.expiry_time > 0 AND clients.updated_at >= (t.expiry_time / 1000) * 1000)))`).Error; err != nil {
+			return err
+		}
+		return tx.Create(&model.HistoryOfSeeders{SeederName: "ClientAutoStopBackfill"}).Error
+	})
 }
 
 // backfillEmptyHostGroupIds is idempotent and not seeder-gated: builds that

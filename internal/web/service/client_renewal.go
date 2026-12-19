@@ -133,21 +133,36 @@ func protectRenewalPush(tx *gorm.DB, ib *model.Inbound, deployed map[string]*xra
 		if rec.AccountID != nil {
 			continue
 		}
+		held := func() (bool, error) {
+			holds, err := renewalHolds(tx, []xray.ClientTraffic{master}, now)
+			return holds[c.Email], err
+		}
 		keep := *node
 		switch {
 		case node.ExpiryTime > master.ExpiryTime && node.ResetCount > master.ResetCount && validRenewal(&master) &&
 			(master.ResetMax == 0 || node.ResetCount <= master.ResetMax):
 			keep.Enable = node.Enable && (rec.Enable || rec.AutoDisabled)
 		case node.ExpiryTime < master.ExpiryTime && node.ResetCount < master.ResetCount && validRenewal(node):
+			// A lagging node rolls its own period, unless the master stopped the client in its
+			// newer one: that stop goes out with the newer period, which the node keeps through.
+			if !master.Enable || !rec.Enable {
+				ok, err := held()
+				if err != nil {
+					return err
+				}
+				if !ok {
+					continue
+				}
+			}
 		case node.ExpiryTime == master.ExpiryTime && c.ExpiryTime < master.ExpiryTime:
 			// Settings written before an adopted renewal reached this inbound.
 			keep = master
 		case node.ExpiryTime == master.ExpiryTime && !rec.Enable && rec.AutoDisabled:
-			held, err := renewalHolds(tx, []xray.ClientTraffic{master}, now)
+			ok, err := held()
 			if err != nil {
 				return err
 			}
-			if !held[c.Email] {
+			if !ok {
 				continue
 			}
 		default:
@@ -192,7 +207,8 @@ func (s *InboundService) keepRenewedClientPeriods(tx *gorm.DB, ib *model.Inbound
 				continue
 			}
 			switch {
-			case c.ExpiryTime <= now && row.ResetCount > 0 && row.ExpiryTime > c.ExpiryTime && renewedFrom(row, c.ExpiryTime, loc):
+			case c.ExpiryTime <= now && row.ResetCount > 0 && row.ExpiryTime > c.ExpiryTime &&
+				renewedFrom(row, c.ExpiryTime, loc, !s.MasterRenewalHolds[c.Email]):
 				// An older master cannot tell its stale expiry disable from a stop; a newer one
 				// lists the placeholders, and its other stops hold without re-renewing here.
 				if s.MasterRenewalHolds != nil && !s.MasterRenewalHolds[c.Email] {
@@ -210,15 +226,60 @@ func (s *InboundService) keepRenewedClientPeriods(tx *gorm.DB, ib *model.Inbound
 	return nil
 }
 
+// markPushedStops records which of a master push's stopped clients a renewal here may lift
+// again. A newer master names them; for an older one the stop is judged in the period it pushed.
+func (s *InboundService) markPushedStops(tx *gorm.DB, pushed, saved string) error {
+	sent, err := ParseInboundSettingsClients(pushed)
+	if err != nil {
+		return nil
+	}
+	stored, err := ParseInboundSettingsClients(saved)
+	if err != nil {
+		return nil
+	}
+	stopped := make(map[string]bool, len(stored))
+	for _, c := range stored {
+		stopped[c.Email] = !c.Enable
+	}
+	var auto, deliberate []string
+	for _, c := range sent {
+		if !stopped[c.Email] || c.Reset <= 0 && c.ResetDay <= 0 && c.ResetWeekday <= 0 {
+			continue
+		}
+		lifted := s.MasterRenewalHolds[c.Email]
+		if s.MasterRenewalHolds == nil {
+			lifted = c.ExpiryTime > 0 && c.UpdatedAt >= c.ExpiryTime/1000*1000
+		}
+		if lifted {
+			auto = append(auto, c.Email)
+		} else {
+			deliberate = append(deliberate, c.Email)
+		}
+	}
+	for value, emails := range map[bool][]string{true: auto, false: deliberate} {
+		for _, batch := range chunkStrings(emails, sqlInChunk) {
+			if err := tx.Model(&model.ClientRecord{}).Where("email IN ? AND account_id IS NULL", batch).
+				UpdateColumn("auto_disabled", value).Error; err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
 func renewedExpiry(row *xray.ClientTraffic, now int64, loc *time.Location) int64 {
 	expiry, _ := catchUpClientRenewal(row, now+1, loc)
 	return expiry
 }
 
-// renewedFrom reports whether row's deadline follows from closed by its own renewals,
-// so closed is a period this panel already rolled rather than an operator's new date.
-func renewedFrom(row *xray.ClientTraffic, closed int64, loc *time.Location) bool {
+// renewedFrom reports whether row's deadline follows from closed by its own renewals.
+// Aligned also requires closed to sit on a day or weekday boundary, which no mid-cycle date does.
+func renewedFrom(row *xray.ClientTraffic, closed int64, loc *time.Location, aligned bool) bool {
 	expiry := canonicalRenewalExpiry(closed, row.Reset, row.ResetDay, row.ResetWeekday, loc)
+	if aligned && (row.ResetDay > 0 || row.ResetWeekday > 0) &&
+		nextClientRenewal(expiry-1, row.Reset, row.ResetDay, row.ResetWeekday, loc) != expiry {
+		return false
+	}
 	for range min(row.ResetCount, maxRenewedFromSteps) {
 		next := nextClientRenewal(expiry, row.Reset, row.ResetDay, row.ResetWeekday, loc)
 		if next <= expiry || next > row.ExpiryTime {

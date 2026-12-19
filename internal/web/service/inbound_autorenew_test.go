@@ -39,6 +39,7 @@ func TestAutoRenewClients_MultiInbound(t *testing.T) {
 	if err := svc.clientService.SyncInbound(nil, ib2.Id, ib2Clients); err != nil {
 		t.Fatalf("SyncInbound ib2: %v", err)
 	}
+	markLifecycleStopped(t, "a@x", "b@x", "c@x")
 
 	// Seed traffic rows: expired+depleted for the three renewable clients, and a
 	// healthy row for keep@x.
@@ -190,5 +191,14 @@ func TestAutoRenewClients_RestoresOnlyWhatTheLifecycleJobDisabled(t *testing.T) 
 		if traffic.Enable != want {
 			t.Errorf("%s client_traffics.enable after the renewal = %v, want %v", email, traffic.Enable, want)
 		}
+	}
+}
+
+// markLifecycleStopped marks seeded stops as the lifecycle job's, as disableInvalidClients
+// does; renewal lifts only those, never an operator's.
+func markLifecycleStopped(t *testing.T, emails ...string) {
+	t.Helper()
+	if err := database.GetDB().Model(&model.ClientRecord{}).Where("email IN ?", emails).Update("auto_disabled", true).Error; err != nil {
+		t.Fatal(err)
 	}
 }
