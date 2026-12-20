@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/TingChieh/FluxPanel/internal/config"
+	"github.com/TingChieh/FluxPanel/internal/lifecycle/replica"
 	"github.com/TingChieh/FluxPanel/internal/logger"
 	"github.com/TingChieh/FluxPanel/internal/util/common"
 	"github.com/TingChieh/FluxPanel/internal/util/sys"
@@ -290,19 +291,20 @@ func (s *Server) initRouter() (*gin.Engine, error) {
 // node/xray state is unchanged, and export per-job duration/skipped/error
 // counters.
 const (
-	cadenceXrayRunning   = "@every 1s"
-	cadenceXrayRestart   = "@every 30s"
-	cadenceXrayTraffic   = "@every 5s"
-	cadenceClientIPScan  = "@every 10s"
-	cadenceNodeHeartbeat = "@every 5s"
-	cadenceNodeTraffic   = "@every 5s"
-	cadenceOutboundSub   = "@every 5m"
-	cadenceReapOrphans   = "@every 5m"
-	cadenceRemoteRouting = "@every 5m"
-	cadenceXrayLogPrune  = "@every 10m"
-	cadenceAccessAudit   = "@every 1m"
-	cadenceAuditNodePull = "@every 5m"
-	cadenceTrafficFlush  = "@every 60s"
+	cadenceXrayRunning    = "@every 1s"
+	cadenceXrayRestart    = "@every 30s"
+	cadenceXrayTraffic    = "@every 5s"
+	cadenceClientIPScan   = "@every 10s"
+	cadenceNodeHeartbeat  = "@every 5s"
+	cadenceNodeTraffic    = "@every 5s"
+	cadenceOutboundSub    = "@every 5m"
+	cadenceReapOrphans    = "@every 5m"
+	cadenceLifecycleLease = "@every 5s"
+	cadenceRemoteRouting  = "@every 5m"
+	cadenceXrayLogPrune   = "@every 10m"
+	cadenceAccessAudit    = "@every 1m"
+	cadenceAuditNodePull  = "@every 5m"
+	cadenceTrafficFlush   = "@every 60s"
 )
 
 // startTask schedules background jobs (Xray checks, traffic jobs, cron
@@ -338,6 +340,12 @@ func (s *Server) startTask(restartXray bool, loc *time.Location) {
 	_, _ = s.cron.AddJob(cadenceOutboundSub, job.NewOutboundSubscriptionJob())
 
 	_, _ = s.cron.AddJob(cadenceReapOrphans, job.NewReapSyncOrphansJob())
+
+	// Fail closed on expired V1 leases even when no authority message arrives.
+	_, _ = s.cron.AddJob(cadenceLifecycleLease, job.NewLifecycleLeaseJob())
+
+	// Deliver committed desired state and refresh authority leases.
+	_, _ = s.cron.AddJob(cadenceLifecycleLease, job.NewLifecycleDispatchJob())
 
 	// Warm permanent routing URLs immediately and refresh them outside the
 	// latency-sensitive subscription request path.
@@ -421,6 +429,35 @@ func (s *Server) start(restartXray bool) (err error) {
 	// process state) without forcing the runtime package to import service.
 	mgr := runtime.NewManager(s.xrayService.LocalRuntimeDeps())
 	runtime.SetManager(mgr)
+	// Drive credential enforcement for adopted V1 inbounds from the same
+	// local runtime, so a committed denial reaches the core.
+	if err := replica.ParentDeathProbe(); err != nil {
+		logger.Warning("lifecycle unavailable:", err)
+	}
+	if _, err := service.ReplicaTransfers(); err != nil {
+		logger.Warning("lifecycle staging unavailable:", err)
+	}
+	store, err := service.ReplicaStore()
+	if err != nil {
+		return err
+	}
+	local, err := mgr.RuntimeFor(nil)
+	if err != nil {
+		return err
+	}
+	rt, ok := local.(service.EnforceRuntime)
+	if !ok {
+		return errors.New("local runtime lacks lifecycle enforcement")
+	}
+	restart, _ := s.settingService.GetRestartXrayOnClientDisable()
+	enforcer, err := service.NewReplicaEnforcer(store, rt, service.NewXrayCoreControl(&s.xrayService), restart)
+	if err != nil {
+		return err
+	}
+	if err = enforcer.Start(s.ctx); err != nil {
+		return err
+	}
+	service.SetReplicaEnforcer(enforcer)
 	mgr.SetNodeEgressResolver(&s.settingService)
 	// Supply the master client certificate for nodes in mtls mode. Issued lazily
 	// from the node CA on first use; runtime stays free of a service import.
@@ -510,6 +547,9 @@ func (s *Server) start(restartXray bool) (err error) {
 	go network.ServeHTTP(s.httpServer, listener, "Web server")
 
 	s.startTask(restartXray, loc)
+	if err := service.EnforceReplicated(s.ctx, time.Now().UnixMilli()); err != nil {
+		logger.Warning("lifecycle recovery pending:", err)
+	}
 
 	return nil
 }

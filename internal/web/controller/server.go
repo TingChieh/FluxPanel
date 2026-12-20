@@ -11,6 +11,7 @@ import (
 
 	"github.com/TingChieh/FluxPanel/internal/database/model"
 	"github.com/TingChieh/FluxPanel/internal/lifecycle"
+	"github.com/TingChieh/FluxPanel/internal/lifecycle/replica"
 	"github.com/TingChieh/FluxPanel/internal/logger"
 	"github.com/TingChieh/FluxPanel/internal/util/netsafe"
 	"github.com/TingChieh/FluxPanel/internal/util/wirecodec"
@@ -110,7 +111,11 @@ func (a *ServerController) startTask() {
 
 // status returns the current server status information.
 func (a *ServerController) status(c *gin.Context) {
-	c.Header(wirecodec.CapsHeader, wirecodec.NodeCaps+","+lifecycle.Capability)
+	caps := wirecodec.NodeCaps
+	if replica.ParentDeathProbe() == nil {
+		caps += "," + lifecycle.Capability
+	}
+	c.Header(wirecodec.CapsHeader, caps)
 	jsonObj(c, a.serverService.CurrentStatus(), nil)
 }
 

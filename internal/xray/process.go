@@ -795,8 +795,12 @@ func (p *process) startCommand(cmd *exec.Cmd) error {
 	p.mu.Unlock()
 	p.intentionalStop.Store(false)
 
-	if err := cmd.Start(); err != nil {
+	// The spawner thread lives until the child exits, so parent death always
+	// reaches the core.
+	release := make(chan struct{})
+	if err := spawnChild(cmd, release); err != nil {
 		close(done)
+		close(release)
 		p.mu.Lock()
 		p.cmd = nil
 		p.mu.Unlock()
@@ -805,7 +809,10 @@ func (p *process) startCommand(cmd *exec.Cmd) error {
 
 	attachChildLifetime(cmd)
 
-	go p.waitForCommand(cmd, done)
+	go func() {
+		p.waitForCommand(cmd, done)
+		close(release)
+	}()
 	return nil
 }
 

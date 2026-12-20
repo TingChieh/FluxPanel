@@ -59,7 +59,8 @@ func TestLifecyclePrincipalBeforeDecode(t *testing.T) {
 	for _, scope := range []string{"node-admin", "admin", "monitor"} {
 		send(enroll, scope, "{", nil, 403)
 	}
-	send(enroll, "node-sync", body, nil, 503)
+	// A legacy unit refuses adoption: only a seeded or active unit enrolls.
+	send(enroll, "node-sync", body, nil, 403)
 	send(enroll, "node-sync", strings.Replace(body, `"once"`, `"wrong"`, 1), nil, 403)
 	send(enroll, "node-sync", strings.Replace(body, `"v":1`, `"v":2`, 1), nil, 422)
 	send(enroll, "node-sync", strings.Replace(body, `"B"`, `"C"`, 1), nil, 403)
@@ -111,7 +112,7 @@ func TestLifecyclePrincipalBeforeDecode(t *testing.T) {
 	if err := db.Exec("UPDATE replica_fence SET auth_kind='mtls',api_token_id=NULL,mtls_cert_sha256=?", wirecodec.Sha256Hex([]byte("leaf"))).Error; err != nil {
 		t.Fatal(err)
 	}
-	send(enroll, "", body, leaf, 503)
+	send(enroll, "", body, leaf, 403)
 	if err := db.Exec("UPDATE replica_fence SET nonce_deadline_ms=1").Error; err != nil {
 		t.Fatal(err)
 	}

@@ -1125,6 +1125,9 @@ func validateFinalMaskJSONSalamander(finalmask string) error {
 func (s *InboundService) AddInbound(inbound *model.Inbound) (*model.Inbound, bool, error) {
 	defer InvalidateSubData()
 	inbound.Id = 0
+	if err := guardInboundPayload(inbound, ""); err != nil {
+		return nil, false, err
+	}
 	if err := normalizeVlessFallbacks(inbound); err != nil {
 		return nil, false, err
 	}
@@ -1377,6 +1380,9 @@ func (s *InboundService) AddInbound(inbound *model.Inbound) (*model.Inbound, boo
 
 func (s *InboundService) DelInbound(id int) (bool, error) {
 	defer InvalidateSubData()
+	if err := guardManagedInbound(int64(id)); err != nil {
+		return false, err
+	}
 	needRestart, nodePush, err := s.delInbound(id)
 	if nodePush != nil {
 		nodePush()
@@ -1522,6 +1528,9 @@ type BulkDelInboundReport struct {
 // xray at most once.
 func (s *InboundService) DelInbounds(ids []int) (BulkDelInboundResult, bool, error) {
 	defer InvalidateSubData()
+	if err := guardManagedInbound(int64s(ids)...); err != nil {
+		return BulkDelInboundResult{}, false, err
+	}
 	result := BulkDelInboundResult{}
 	needRestart := false
 	var pushIDs []int
@@ -1591,6 +1600,10 @@ func (s *InboundService) GetInboundDetail(id int) (*model.Inbound, error) {
 // SetInboundSubSortIndex changes only the subscription sort order, so a
 // reorder cannot carry a stale settings/client payload over another edit.
 func (s *InboundService) SetInboundSubSortIndex(id int, index int) error {
+	if err := guardManagedInbound(int64(id)); err != nil {
+		return err
+	}
+
 	defer InvalidateSubData()
 	index = normalizeSubSortIndex(index)
 	inbound, err := s.GetInbound(id)
@@ -1638,6 +1651,10 @@ func (s *InboundService) SetInboundSubSortIndex(id int, index int) error {
 }
 
 func (s *InboundService) SetInboundEnable(id int, enable bool) (bool, error) {
+	if err := guardManagedInbound(int64(id)); err != nil {
+		return false, err
+	}
+
 	defer InvalidateSubData()
 	inbound, err := s.GetInbound(id)
 	if err != nil {
@@ -1762,6 +1779,9 @@ func (s *InboundService) validateUpdatedInboundClients(inbound, existing *model.
 
 func (s *InboundService) UpdateInbound(inbound *model.Inbound) (*model.Inbound, bool, error) {
 	defer InvalidateSubData()
+	if err := guardInboundPayload(inbound, ""); err != nil {
+		return inbound, false, err
+	}
 	inbound.TrafficResetDay = normalizeTrafficResetDay(inbound.TrafficResetDay)
 	// Normalize streamSettings based on protocol
 	s.normalizeStreamSettings(inbound)

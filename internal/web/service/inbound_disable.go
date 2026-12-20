@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/TingChieh/FluxPanel/internal/database"
@@ -15,9 +16,21 @@ import (
 )
 
 func (s *InboundService) disableInvalidInbounds(tx *gorm.DB, mutationBatch *trafficMutationBatch) (bool, int64, error) {
+	ids, _, err := managedLifecycleSet(tx)
+	if err != nil {
+		return false, 0, err
+	}
+	var excluded []int64
+	for id := range ids {
+		excluded = append(excluded, id)
+	}
 	now := time.Now().Unix() * 1000
 	var inbounds []model.Inbound
-	if err := tx.Where("((total > 0 and up + down >= total) or (expiry_time > 0 and expiry_time <= ?)) and enable = ? and node_id IS NULL", now, true).
+	query := tx.Model(&model.Inbound{})
+	if len(excluded) > 0 {
+		query = query.Where("id NOT IN ?", excluded)
+	}
+	if err := query.Session(&gorm.Session{}).Where("((total > 0 and up + down >= total) or (expiry_time > 0 and expiry_time <= ?)) and enable = ? and node_id IS NULL", now, true).
 		Find(&inbounds).Error; err != nil {
 		return false, 0, err
 	}
@@ -27,10 +40,10 @@ func (s *InboundService) disableInvalidInbounds(tx *gorm.DB, mutationBatch *traf
 		})
 	}
 
-	result := tx.Model(model.Inbound{}).
+	result := query.
 		Where("((total > 0 and up + down >= total) or (expiry_time > 0 and expiry_time <= ?)) and enable = ? and node_id IS NULL", now, true).
 		Update("enable", false)
-	err := result.Error
+	err = result.Error
 	count := result.RowsAffected
 	return false, count, err
 }
@@ -122,11 +135,18 @@ func (s *InboundService) disableInvalidClients(tx *gorm.DB, mutationBatch *traff
 		return false, 0, nil, nil
 	}
 
+	managed, err := ManagedLifecycleEmails()
+	if err != nil {
+		return false, 0, nil, err
+	}
 	seenRowID := make(map[int]struct{}, len(depletedRows)+len(accRows))
 	seenEmail := make(map[string]struct{}, len(depletedRows)+len(accEmails))
 	depletedEmails := make([]string, 0, len(depletedRows)+len(accEmails))
 	for i := range depletedRows {
 		seenRowID[depletedRows[i].Id] = struct{}{}
+		if managed[strings.ToLower(depletedRows[i].Email)] {
+			continue
+		}
 		if depletedRows[i].Email != "" {
 			seenEmail[depletedRows[i].Email] = struct{}{}
 			depletedEmails = append(depletedEmails, depletedRows[i].Email)
@@ -139,7 +159,7 @@ func (s *InboundService) disableInvalidClients(tx *gorm.DB, mutationBatch *traff
 		}
 	}
 	for _, e := range accEmails {
-		if e == "" {
+		if e == "" || managed[strings.ToLower(e)] {
 			continue
 		}
 		if _, dup := seenEmail[e]; !dup {

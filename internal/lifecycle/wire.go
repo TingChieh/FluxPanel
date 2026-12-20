@@ -17,6 +17,7 @@ var (
 	ErrInvalid    = errors.New("invalid lifecycle v1 message")
 	ErrTooLarge   = errors.New("lifecycle message exceeds limit")
 	ErrDisabled   = errors.New("lifecycle issuance disabled")
+	ErrRefused    = errors.New("lifecycle peer refused the request")
 	ErrConflict   = errors.New("stale or conflicting lifecycle message")
 	digestPattern = regexp.MustCompile("^[a-f0-9]{64}$")
 )
@@ -65,6 +66,17 @@ func Decode(raw []byte, dst Message) error {
 			return ErrTooLarge
 		}
 	}
+	return decodeStrict(raw, dst)
+}
+
+func DecodeTransfer(raw []byte, dst *LifecycleApply) error {
+	if len(raw) > MaxTransfer {
+		return ErrTooLarge
+	}
+	return decodeStrict(raw, dst)
+}
+
+func decodeStrict(raw []byte, dst Message) error {
 	v := reflect.ValueOf(dst)
 	if v.Kind() != reflect.Pointer || v.IsNil() {
 		return ErrInvalid

@@ -143,6 +143,14 @@ func (s *ClientService) EmailsByGroup(name string) ([]string, error) {
 }
 
 func (s *ClientService) ResetGroupTraffic(name string) error {
+	var emails []string
+	if err := database.GetDB().Model(&model.ClientRecord{}).Where("group_name=?", strings.TrimSpace(name)).Pluck("email", &emails).Error; err != nil {
+		return err
+	}
+	if err := guardManagedClient(emails); err != nil {
+		return err
+	}
+
 	name = strings.TrimSpace(name)
 	if name == "" {
 		return common.NewError("group name is required")
@@ -211,6 +219,10 @@ func (s *ClientService) RemoveFromGroup(emails []string) (int, error) {
 }
 
 func (s *ClientService) AddToGroup(emails []string, group string) (int, error) {
+	if err := guardManagedClient(emails); err != nil {
+		return 0, err
+	}
+
 	group = strings.TrimSpace(group)
 	if len(emails) == 0 {
 		return 0, nil
@@ -345,6 +357,14 @@ func (s *ClientService) AddToGroup(emails []string, group string) (int, error) {
 }
 
 func (s *ClientService) replaceGroupValue(oldName, newName string) (int, error) {
+	emails, err := s.EmailsByGroup(oldName)
+	if err != nil {
+		return 0, err
+	}
+	if err = guardManagedClient(emails); err != nil {
+		return 0, err
+	}
+
 	db := database.GetDB()
 	if newName == "" {
 		if err := db.Where("name = ?", oldName).Delete(&model.ClientGroup{}).Error; err != nil {

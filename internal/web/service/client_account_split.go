@@ -131,6 +131,15 @@ func (s *AccountService) SplitInboundClient(
 	xraySvc *XrayService,
 	req ClientAccountSplitRequest,
 ) (*ClientAccountSplitResult, error) {
+	if err := guardManagedClient([]string{req.SourceEmail, req.TargetEmail}, int64(req.InboundId)); err != nil {
+		return nil, err
+	}
+	if req.AccountId != nil {
+		if err := guardManagedAccount(*req.AccountId, nil); err != nil {
+			return nil, err
+		}
+	}
+
 	defer InvalidateSubData()
 
 	req.SourceEmail = strings.TrimSpace(req.SourceEmail)

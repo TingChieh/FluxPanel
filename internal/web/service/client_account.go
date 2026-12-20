@@ -465,6 +465,10 @@ func (s *AccountService) Create(req ClientAccountMutation) (*model.ClientAccount
 }
 
 func (s *AccountService) Update(inboundSvc *InboundService, clientSvc *ClientService, id int, req ClientAccountMutation) (*model.ClientAccount, bool, error) {
+	if err := guardManagedAccount(id, nil); err != nil {
+		return nil, false, err
+	}
+
 	if id <= 0 {
 		return nil, false, common.NewError("invalid account id")
 	}
@@ -576,6 +580,10 @@ func (s *AccountService) Update(inboundSvc *InboundService, clientSvc *ClientSer
 }
 
 func (s *AccountService) Delete(inboundSvc *InboundService, clientSvc *ClientService, id int, deleteChildren bool, keepTraffic bool) (int, bool, error) {
+	if err := guardManagedAccount(id, nil); err != nil {
+		return 0, false, err
+	}
+
 	if id <= 0 {
 		return 0, false, common.NewError("invalid account id")
 	}
@@ -619,6 +627,10 @@ func (s *AccountService) Delete(inboundSvc *InboundService, clientSvc *ClientSer
 }
 
 func (s *AccountService) BindClients(inboundSvc *InboundService, clientSvc *ClientService, accountID int, req ClientAccountBindRequest) (int, bool, error) {
+	if err := guardManagedAccount(accountID, req.Emails); err != nil {
+		return 0, false, err
+	}
+
 	if accountID <= 0 {
 		return 0, false, common.NewError("invalid account id")
 	}
@@ -741,6 +753,10 @@ func markAccountChildrenAutoDisabled(db *gorm.DB, accountID int, emails []string
 }
 
 func (s *AccountService) UnbindClients(accountID int, req ClientAccountUnbindRequest) (int, error) {
+	if err := guardManagedAccount(accountID, req.Emails); err != nil {
+		return 0, err
+	}
+
 	if accountID <= 0 {
 		return 0, common.NewError("invalid account id")
 	}
@@ -801,6 +817,10 @@ func (s *AccountService) UnbindClients(accountID int, req ClientAccountUnbindReq
 // ResetTraffic zeroes all child counters of an account in one transaction while
 // preserving traffic_hourlies and traffic_dailies, then re-enables depleted children.
 func (s *AccountService) ResetTraffic(inboundSvc *InboundService, clientSvc *ClientService, accountID int) (int, bool, error) {
+	if err := guardManagedAccount(accountID, nil); err != nil {
+		return 0, false, err
+	}
+
 	if accountID <= 0 {
 		return 0, false, common.NewError("invalid account id")
 	}
@@ -1082,6 +1102,7 @@ func (s *InboundService) autoRenewAccounts(tx *gorm.DB, mutationBatch *trafficMu
 	var accounts []model.ClientAccount
 	if err := tx.Where("(reset > 0 OR reset_day > 0 OR reset_weekday > 0) AND expiry_time > 0 AND expiry_time <= ?", now).
 		Where("reset_max <= 0 OR reset_count < reset_max").
+		Where("id NOT IN (?)", tx.Model(&model.ClientRecord{}).Select("account_id").Where("account_id IS NOT NULL AND lower(email) IN (?)", managedEmailQuery(tx))).
 		Find(&accounts).Error; err != nil {
 		return false, 0, err
 	}

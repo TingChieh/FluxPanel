@@ -14,6 +14,10 @@ import (
 )
 
 func (s *ClientService) ResetTrafficByEmail(inboundSvc *InboundService, email string) (bool, error) {
+	if err := guardManagedClient([]string{email}); err != nil {
+		return false, err
+	}
+
 	if email == "" {
 		return false, common.NewError("client email is required")
 	}
@@ -72,6 +76,10 @@ func (s *ClientService) ResetTrafficByEmail(inboundSvc *InboundService, email st
 }
 
 func (s *ClientService) BulkResetTraffic(inboundSvc *InboundService, emails []string) (int, error) {
+	if err := guardManagedClient(emails); err != nil {
+		return 0, err
+	}
+
 	if len(emails) == 0 {
 		return 0, nil
 	}
@@ -138,6 +146,10 @@ func (s *ClientService) BulkResetTraffic(inboundSvc *InboundService, emails []st
 }
 
 func (s *ClientService) ResetAllClientTraffics(inboundSvc *InboundService, id int) (bool, error) {
+	if err := guardReset(id); err != nil {
+		return false, err
+	}
+
 	var resetNodes []int
 	var restore []string
 	err := submitTrafficWrite(func() error {
@@ -237,6 +249,10 @@ func (s *ClientService) resetAllClientTrafficsLocked(id int) ([]string, []string
 }
 
 func (s *ClientService) ResetAllTraffics() (bool, error) {
+	if err := guardReset(0); err != nil {
+		return false, err
+	}
+
 	var affected int64
 	var resetNodes []int
 	var restore []string

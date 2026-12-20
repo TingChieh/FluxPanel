@@ -333,6 +333,10 @@ func (s *ClientService) checkEmailsExistForClients(inboundSvc *InboundService, c
 }
 
 func (s *ClientService) AddInboundClient(inboundSvc *InboundService, data *model.Inbound) (bool, error) {
+	if err := guardInboundPayload(data, ""); err != nil {
+		return false, err
+	}
+
 	defer InvalidateSubData()
 	defer lockInbound(data.Id).Unlock()
 
@@ -620,6 +624,10 @@ func (s *ClientService) AddInboundClient(inboundSvc *InboundService, data *model
 }
 
 func (s *ClientService) UpdateInboundClient(inboundSvc *InboundService, data *model.Inbound, oldEmail string) (bool, error) {
+	if err := guardInboundPayload(data, oldEmail); err != nil {
+		return false, err
+	}
+
 	defer InvalidateSubData()
 	defer lockInbound(data.Id).Unlock()
 
@@ -1036,6 +1044,10 @@ func (s *ClientService) UpdateInboundClient(inboundSvc *InboundService, data *mo
 }
 
 func (s *ClientService) DelInboundClientByEmail(inboundSvc *InboundService, inboundId int, email string, keepTraffic bool, fullDelete bool) (bool, error) {
+	if err := guardManagedClient([]string{email}, int64(inboundId)); err != nil {
+		return false, err
+	}
+
 	defer InvalidateSubData()
 	defer lockInbound(inboundId).Unlock()
 
@@ -1246,6 +1258,10 @@ func (s *ClientService) CheckIsEnabledByEmail(inboundSvc *InboundService, client
 }
 
 func (s *ClientService) ToggleClientEnableByEmail(inboundSvc *InboundService, clientEmail string) (bool, bool, error) {
+	if err := guardManagedClient([]string{clientEmail}); err != nil {
+		return false, false, err
+	}
+
 	current, err := s.CheckIsEnabledByEmail(inboundSvc, clientEmail)
 	if err != nil {
 		return false, false, err
@@ -1261,6 +1277,10 @@ func (s *ClientService) ToggleClientEnableByEmail(inboundSvc *InboundService, cl
 }
 
 func (s *ClientService) SetClientEnableByEmail(inboundSvc *InboundService, clientEmail string, enable bool) (bool, bool, error) {
+	if err := guardManagedClient([]string{clientEmail}); err != nil {
+		return false, false, err
+	}
+
 	current, err := s.CheckIsEnabledByEmail(inboundSvc, clientEmail)
 	if err != nil {
 		return false, false, err

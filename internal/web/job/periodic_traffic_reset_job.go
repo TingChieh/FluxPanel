@@ -1,6 +1,8 @@
 package job
 
 import (
+	"errors"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -67,6 +69,11 @@ func (j *PeriodicTrafficResetJob) Run() {
 }
 
 func (j *PeriodicTrafficResetJob) resetInboundsOnSchedule() {
+	managed, err := service.ManagedLifecycleInboundIDs()
+	if err != nil {
+		logger.Warning(err)
+		return
+	}
 	inbounds, err := j.inboundService.GetInboundsByTrafficReset(string(j.period))
 	if err != nil {
 		logger.Warning("Failed to get inbounds for traffic reset:", err)
@@ -92,6 +99,9 @@ func (j *PeriodicTrafficResetJob) resetInboundsOnSchedule() {
 	var needRestart atomic.Bool
 	forEachResetBounded(len(inbounds), func(i int) {
 		inbound := inbounds[i]
+		if managed[int64(inbound.Id)] {
+			return
+		}
 		nr, resetInboundErr := j.inboundService.ResetInboundTraffic(inbound.Id)
 		if resetInboundErr != nil {
 			logger.Warning("Failed to reset traffic for inbound", inbound.Id, ":", resetInboundErr)
@@ -127,6 +137,11 @@ func (j *PeriodicTrafficResetJob) resetInboundsOnSchedule() {
 // resetClientsOnTheirOwnCycle resets clients whose cycle is set individually. A
 // client inside an inbound on the same cycle is reset twice, which is harmless.
 func (j *PeriodicTrafficResetJob) resetClientsOnTheirOwnCycle() {
+	managed, err := service.ManagedLifecycleEmails()
+	if err != nil {
+		logger.Warning(err)
+		return
+	}
 	cycles, err := j.clientService.GetClientsByTrafficReset(string(j.period))
 	if err != nil {
 		logger.Warning("Failed to get clients for traffic reset:", err)
@@ -136,6 +151,9 @@ func (j *PeriodicTrafficResetJob) resetClientsOnTheirOwnCycle() {
 	now := time.Now().In(j.location)
 	due := make([]service.ClientResetCycle, 0, len(cycles))
 	for _, c := range cycles {
+		if managed[strings.ToLower(c.Email)] {
+			continue
+		}
 		// Monthly clients come due on their own day, the rule the inbound-level
 		// schedule already follows.
 		if j.period == "monthly" && !monthlyResetDue(c.TrafficResetDay, now) {
@@ -161,6 +179,9 @@ func (j *PeriodicTrafficResetJob) resetClientsOnTheirOwnCycle() {
 		// ResetTrafficByEmail rather than a bulk UPDATE: it is the path that also
 		// propagates to the client's node and clears the MTProto sidecar quota.
 		nr, resetErr := j.clientService.ResetTrafficByEmail(&j.inboundService, c.Email)
+		if errors.Is(resetErr, service.ErrManagedByLifecycle) {
+			return
+		}
 		if resetErr != nil {
 			logger.Warning("Failed to reset traffic for client", c.Email, ":", resetErr)
 			return
@@ -207,6 +228,9 @@ func (j *PeriodicTrafficResetJob) resetAccountsOnTheirOwnCycle() {
 	forEachResetBounded(len(due), func(i int) {
 		acc := due[i]
 		_, nr, resetErr := j.accountService.ResetTraffic(&j.inboundService, &j.clientService, acc.Id)
+		if errors.Is(resetErr, service.ErrManagedByLifecycle) {
+			return
+		}
 		if resetErr != nil {
 			logger.Warning("Failed to reset traffic for account", acc.Name, ":", resetErr)
 			return
