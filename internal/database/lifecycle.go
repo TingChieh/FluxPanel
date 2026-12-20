@@ -6,11 +6,31 @@ import (
 	"fmt"
 
 	"github.com/google/uuid"
+	"gorm.io/driver/sqlite"
 	"gorm.io/gorm"
+	"gorm.io/gorm/logger"
 )
 
 //go:embed lifecycle.sql
 var lifecycleSchema string
+
+// A replay cannot accept a DSN or reuse the panel connection. One private
+// connection also serializes concurrent replays against the same shadow.
+func NewLifecycleShadow() (*gorm.DB, error) {
+	conn, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{Logger: logger.Discard})
+	if err != nil {
+		return nil, err
+	}
+	pool, err := conn.DB()
+	if err != nil {
+		return nil, err
+	}
+	pool.SetMaxOpenConns(1)
+	if _, err = prepareLifecycle(conn); err != nil {
+		return nil, errors.Join(err, pool.Close())
+	}
+	return conn, nil
+}
 
 var (
 	errLifecycleSchema = errors.New("unsupported lifecycle schema or missing installation")
