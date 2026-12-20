@@ -15,6 +15,7 @@ import (
 	"github.com/TingChieh/FluxPanel/internal/database"
 	"github.com/TingChieh/FluxPanel/internal/database/model"
 	"github.com/TingChieh/FluxPanel/internal/lifecycle"
+	"github.com/TingChieh/FluxPanel/internal/lifecycle/replica"
 	"github.com/TingChieh/FluxPanel/internal/util/wirecodec"
 	"github.com/TingChieh/FluxPanel/internal/web/service"
 )
@@ -79,12 +80,20 @@ func requireLifecyclePrincipal(c *gin.Context) {
 		return
 	}
 	if path == lifecyclePath+"enroll" {
-		left := f.NonceDeadlineMS - time.Now().UnixMilli()
-		if f.PairingState != "prepaired" || left <= 0 || left > 600000 || p.BootID != "" {
+		// An enrolled fence may still answer an authenticated retry or rebind a
+		// restarted boot; the state machine decides which.
+		if p.BootID != "" || (f.PairingState != "prepaired" && f.PairingState != "enrolled") {
 			deny()
 			return
 		}
-		c.Set("lifecycle_nonce", f.NonceHash)
+		if f.PairingState == "prepaired" {
+			left := f.NonceDeadlineMS - time.Now().UnixMilli()
+			if left <= 0 || left > 600000 {
+				deny()
+				return
+			}
+			c.Set("lifecycle_nonce", f.NonceHash)
+		}
 	} else if f.PairingState != "enrolled" || p.BootID == "" || p.BootID != f.BootID {
 		deny()
 		return
@@ -103,17 +112,29 @@ func requireLifecyclePrincipal(c *gin.Context) {
 
 func validateLifecycle(c *gin.Context) {
 	peer := c.MustGet("lifecycle_peer").(lifecycle.LifecyclePeer)
+	receive := time.Now().UnixMilli()
+	path := relAPIPath(c.FullPath())
+	store, err := service.ReplicaStore()
+	if err != nil {
+		c.AbortWithStatus(http.StatusServiceUnavailable)
+		return
+	}
 	if c.Request.Method == http.MethodGet {
 		if c.Request.ContentLength != 0 || c.Request.TransferEncoding != nil {
 			c.AbortWithStatus(http.StatusBadRequest)
 			return
 		}
-		// There are no issued continuation keys in the passive reader.
-		if c.Request.URL.RawQuery != "" {
+		query := c.Request.URL.Query()
+		if len(query) > 1 || len(query["next"]) > 1 || len(query) == 1 && query["next"] == nil {
 			c.AbortWithStatus(http.StatusBadRequest)
 			return
 		}
-		c.AbortWithStatus(http.StatusServiceUnavailable)
+		reply, err := store.Snapshot(peer, receive, time.Now().UnixMilli(), c.Query("next"))
+		if err != nil {
+			abortLifecycle(c, path, peer, store, err, lifecycle.LifecycleApply{})
+			return
+		}
+		writeLifecycle(c, http.StatusOK, &reply)
 		return
 	}
 	if c.ContentType() != "application/json" || c.Request.URL.RawQuery != "" {
@@ -129,25 +150,104 @@ func validateLifecycle(c *gin.Context) {
 		c.AbortWithStatus(http.StatusBadRequest)
 		return
 	}
-	err = checkLifecycleBody(relAPIPath(c.FullPath()), raw, peer, c.GetString("lifecycle_nonce"))
+	msg, err := decodeLifecycle(path, raw, peer, c.GetString("lifecycle_nonce"))
+	if err != nil {
+		abortLifecycle(c, path, peer, store, err, lifecycle.LifecycleApply{})
+		return
+	}
+	switch m := msg.(type) {
+	case *lifecycle.LifecycleEnroll:
+		reply, err := store.Enroll(*m, receive, time.Now().UnixMilli())
+		if err != nil {
+			abortLifecycle(c, path, peer, store, err, lifecycle.LifecycleApply{})
+			return
+		}
+		writeLifecycle(c, http.StatusOK, &reply)
+	case *lifecycle.LifecycleApply:
+		result, err := store.Apply(*m, receive)
+		if err != nil {
+			abortLifecycle(c, path, peer, store, err, *m)
+			return
+		}
+		measurement := store.Measure(receive, time.Now().UnixMilli())
+		reply := lifecycle.LifecycleSnapshot{
+			LifecyclePeer: peer, MeasurementID: measurement.ID,
+			ReceiveMS: strconv.FormatInt(measurement.ReceiveMS, 10), ReplyMS: strconv.FormatInt(measurement.ReplyMS, 10),
+			Applied: []lifecycle.LifecycleApplied{result.Applied}, FinalAcks: []lifecycle.LifecycleFinalAck{},
+			Usage: []lifecycle.LifecycleUsage{}, Statuses: result.Statuses,
+		}
+		status := http.StatusOK
+		if result.Applied.Runtime == "pending" {
+			status = http.StatusAccepted
+		}
+		writeLifecycle(c, status, &reply)
+	case *lifecycle.LifecycleLease:
+		reply, err := store.Lease(*m, receive)
+		if err != nil {
+			abortLifecycle(c, path, peer, store, err, lifecycle.LifecycleApply{})
+			return
+		}
+		writeLifecycle(c, http.StatusOK, &reply)
+	case *lifecycle.LifecycleReceipts:
+		reply, err := store.Receipts(*m)
+		if err != nil {
+			abortLifecycle(c, path, peer, store, err, lifecycle.LifecycleApply{})
+			return
+		}
+		writeLifecycle(c, http.StatusOK, &reply)
+	default:
+		// Chunked transfers are not staged by this build; fail closed.
+		c.AbortWithStatus(http.StatusNotImplemented)
+	}
+}
+
+// A reply is only written when it satisfies the same wire contract the peer
+// enforces, so a malformed answer can never settle anything.
+func writeLifecycle(c *gin.Context, status int, reply lifecycle.Message) {
+	raw, err := json.Marshal(reply)
+	if err != nil {
+		c.AbortWithStatus(http.StatusServiceUnavailable)
+		return
+	}
+	if err = lifecycle.Decode(raw, reply); err != nil {
+		c.AbortWithStatus(http.StatusServiceUnavailable)
+		return
+	}
+	c.Data(status, "application/json", raw)
+}
+
+func abortLifecycle(c *gin.Context, path string, peer lifecycle.LifecyclePeer, store *replica.Store, err error, applied lifecycle.LifecycleApply) {
 	switch {
 	case errors.Is(err, lifecycle.ErrTooLarge):
 		c.AbortWithStatus(http.StatusRequestEntityTooLarge)
-	case errors.Is(err, lifecycle.ErrConflict):
-		c.AbortWithStatus(http.StatusConflict)
-	case errors.Is(err, errLifecyclePrincipal):
+	case errors.Is(err, errLifecyclePrincipal), errors.Is(err, replica.ErrNotEnrolled), errors.Is(err, replica.ErrFenced):
 		c.AbortWithStatus(http.StatusForbidden)
-	case err != nil:
+	case errors.Is(err, replica.ErrMode):
+		c.AbortWithStatus(http.StatusServiceUnavailable)
+	case errors.Is(err, lifecycle.ErrConflict), errors.Is(err, replica.ErrLocalDeny):
+		if path == lifecyclePath+"apply" {
+			client, revision := "", ""
+			if len(applied.Lifecycle.Members) > 0 {
+				client, revision = applied.Lifecycle.Members[0].ClientID, applied.Lifecycle.Members[0].MemberRevision
+			}
+			conflict := store.Conflict(peer, applied.Lifecycle.InboundID, client, applied.Lifecycle.Generation, revision)
+			if raw, merr := json.Marshal(conflict); merr == nil && lifecycle.Decode(raw, &conflict) == nil {
+				c.Data(http.StatusConflict, "application/json", raw)
+				c.Abort()
+				return
+			}
+		}
+		c.AbortWithStatus(http.StatusConflict)
+	case errors.Is(err, lifecycle.ErrInvalid):
 		c.AbortWithStatus(http.StatusUnprocessableEntity)
 	default:
-		// No pairing, ACK, nonce consumption or runtime mutation until adoption.
-		c.AbortWithStatus(http.StatusServiceUnavailable)
+		c.AbortWithStatus(http.StatusUnprocessableEntity)
 	}
 }
 
 var errLifecyclePrincipal = errors.New("lifecycle principal mismatch")
 
-func checkLifecycleBody(path string, raw []byte, peer lifecycle.LifecyclePeer, nonce string) error {
+func decodeLifecycle(path string, raw []byte, peer lifecycle.LifecyclePeer, nonce string) (lifecycle.Message, error) {
 	match := func(got lifecycle.LifecyclePeer) error {
 		if got.AuthorityID != peer.AuthorityID || got.TargetID != peer.TargetID {
 			return errLifecyclePrincipal
@@ -158,46 +258,53 @@ func checkLifecycleBody(path string, raw []byte, peer lifecycle.LifecyclePeer, n
 	case lifecyclePath + "enroll":
 		var e lifecycle.LifecycleEnroll
 		if err := lifecycle.Decode(raw, &e); err != nil {
-			return err
+			return nil, err
 		}
-		if subtle.ConstantTimeCompare([]byte(wirecodec.Sha256Hex([]byte(e.Nonce))), []byte(nonce)) != 1 {
-			return errLifecyclePrincipal
+		// Only a prepaired fence still carries a nonce to consume.
+		if nonce != "" && subtle.ConstantTimeCompare([]byte(wirecodec.Sha256Hex([]byte(e.Nonce))), []byte(nonce)) != 1 {
+			return nil, errLifecyclePrincipal
 		}
-		return match(lifecycle.LifecyclePeer{V: e.V, AuthorityID: e.AuthorityID, TargetID: e.TargetID, Epoch: e.Epoch})
+		return &e, match(lifecycle.LifecyclePeer{V: e.V, AuthorityID: e.AuthorityID, TargetID: e.TargetID, Epoch: e.Epoch})
 	case lifecyclePath + "lease":
 		var l lifecycle.LifecycleLease
 		if err := lifecycle.Decode(raw, &l); err != nil {
-			return err
+			return nil, err
 		}
-		return match(l.LifecyclePeer)
+		return &l, match(l.LifecyclePeer)
 	case lifecyclePath + "receipts":
 		var r lifecycle.LifecycleReceipts
 		if err := lifecycle.Decode(raw, &r); err != nil {
-			return err
+			return nil, err
 		}
-		return match(r.LifecyclePeer)
+		return &r, match(r.LifecyclePeer)
 	case lifecyclePath + "apply":
 		var kind struct {
 			TransferID json.RawMessage `json:"transferId"`
 		}
 		if err := json.Unmarshal(raw, &kind); err != nil {
-			return err
+			return nil, err
 		}
 		if kind.TransferID != nil {
 			var chunk lifecycle.LifecycleChunk
 			if err := lifecycle.Decode(raw, &chunk); err != nil {
-				return err
+				return nil, err
 			}
-			return match(chunk.LifecyclePeer)
+			if err := match(chunk.LifecyclePeer); err != nil {
+				return nil, err
+			}
+			return &chunk, nil
 		}
 		var a lifecycle.LifecycleApply
 		if err := lifecycle.Decode(raw, &a); err != nil {
-			return err
+			return nil, err
 		}
 		if err := match(a.Lifecycle.LifecyclePeer); err != nil {
-			return err
+			return nil, err
 		}
-		return service.ValidateLifecycleInbound(a.Inbound)
+		if err := service.ValidateLifecycleInbound(a.Inbound); err != nil {
+			return nil, lifecycle.ErrInvalid
+		}
+		return &a, nil
 	}
-	return lifecycle.ErrInvalid
+	return nil, lifecycle.ErrInvalid
 }

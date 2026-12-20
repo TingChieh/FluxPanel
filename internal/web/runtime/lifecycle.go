@@ -145,6 +145,9 @@ func lifecycleReply(status int, reply []byte, p lifecycle.LifecyclePeer, body li
 	switch status {
 	case http.StatusServiceUnavailable:
 		return lifecycle.ErrDisabled
+	case http.StatusForbidden, http.StatusNotImplemented:
+		// An unpaired, fenced or legacy-mode peer refuses adoption.
+		return lifecycle.ErrRefused
 	case http.StatusRequestEntityTooLarge:
 		return lifecycle.ErrTooLarge
 	case http.StatusConflict:

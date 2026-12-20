@@ -3,6 +3,7 @@
 package xray
 
 import (
+	"errors"
 	"os/exec"
 	"sync"
 	"unsafe"
@@ -44,6 +45,14 @@ func ensureKillOnExitJob() (windows.Handle, error) {
 		killOnExitJob = h
 	})
 	return killOnExitJob, killOnExitJobErr
+}
+
+// Windows binds the child to a kill-on-close job object instead of a
+// parent-death signal.
+func spawnChild(cmd *exec.Cmd, _ <-chan struct{}) error { return cmd.Start() }
+
+func ProbeParentDeath() error {
+	return errors.New("xray: parent-death probe is unsupported on this platform")
 }
 
 func attachChildLifetime(cmd *exec.Cmd) {

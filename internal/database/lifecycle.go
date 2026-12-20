@@ -72,14 +72,33 @@ func prepareLifecycle(conn *gorm.DB) (bool, error) {
 		if err := tx.Exec(lifecycleSchema).Error; err != nil {
 			return err
 		}
+		var hasContent bool
+		if err := tx.Raw("SELECT EXISTS(SELECT 1 FROM pragma_table_info('replica_inbound') WHERE name='content')").Scan(&hasContent).Error; err != nil {
+			return err
+		}
+		if !hasContent {
+			if err := tx.Exec("ALTER TABLE replica_inbound ADD COLUMN content BLOB").Error; err != nil {
+				return err
+			}
+		}
+		var hasDenyReason bool
+		if err := tx.Raw("SELECT EXISTS(SELECT 1 FROM pragma_table_info('replica_member') WHERE name='deny_reason')").Scan(&hasDenyReason).Error; err != nil {
+			return err
+		}
+		if !hasDenyReason {
+			if err := tx.Exec("ALTER TABLE replica_member ADD COLUMN deny_reason TEXT NOT NULL DEFAULT ''").Error; err != nil {
+				return err
+			}
+		}
 		if !existing {
 			return tx.Exec("INSERT INTO lifecycle_installation VALUES(1,?,1)", uuid.NewString()).Error
 		}
+		// Replica rows are written by this binary's V1 node adoption. Authority
+		// rows still have no live writer, so a converted file stays unreadable.
 		var blocked bool
 		if err := tx.Raw(`SELECT EXISTS(SELECT 1 FROM cutover_unit WHERE mode NOT IN ('legacy','shadow'))
  OR EXISTS(SELECT 1 FROM lifecycle_identity)
  OR EXISTS(SELECT 1 FROM lifecycle_event)
- OR EXISTS(SELECT 1 FROM replica_fence)
  OR EXISTS(SELECT 1 FROM lifecycle_contract)
  OR EXISTS(SELECT 1 FROM lifecycle_member)
  OR EXISTS(SELECT 1 FROM lifecycle_binding)
@@ -88,9 +107,6 @@ func prepareLifecycle(conn *gorm.DB) (bool, error) {
  OR EXISTS(SELECT 1 FROM sample_fence)
  OR EXISTS(SELECT 1 FROM usage_pending)
  OR EXISTS(SELECT 1 FROM usage_hour)
- OR EXISTS(SELECT 1 FROM replica_inbound)
- OR EXISTS(SELECT 1 FROM replica_member)
- OR EXISTS(SELECT 1 FROM replica_link)
  OR EXISTS(SELECT 1 FROM desired_inbound)
  OR EXISTS(SELECT 1 FROM usage_cursor)`).Scan(&blocked).Error; err != nil {
 			return err

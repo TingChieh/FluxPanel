@@ -17,6 +17,7 @@ var (
 	ErrInvalid    = errors.New("invalid lifecycle v1 message")
 	ErrTooLarge   = errors.New("lifecycle message exceeds limit")
 	ErrDisabled   = errors.New("lifecycle issuance disabled")
+	ErrRefused    = errors.New("lifecycle peer refused the request")
 	ErrConflict   = errors.New("stale or conflicting lifecycle message")
 	digestPattern = regexp.MustCompile("^[a-f0-9]{64}$")
 )

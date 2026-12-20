@@ -499,10 +499,12 @@ func exerciseLifecycleContract(t *testing.T, scope string, covered map[string]bo
 	}
 	remote := runtime.NewRemote(&model.Node{Id: 9, Address: u.Hostname(), Port: port, Scheme: "https", TlsVerifyMode: "pin", PinnedCertSha256: wirecodec.Sha256Hex(server.Certificate().Raw), AllowPrivateAddress: true, ApiToken: "paired", Enable: true}, nil)
 	ctx := context.Background()
+	// A legacy-mode unit refuses every V1 method without consuming its nonce
+	// or touching legacy inbound storage.
 	check := func(method string, err error) {
 		t.Helper()
-		if !errors.Is(err, lifecycle.ErrDisabled) {
-			t.Fatalf("%s expected passive reader, got %v", method, err)
+		if !errors.Is(err, lifecycle.ErrRefused) {
+			t.Fatalf("%s expected a refused V1 call, got %v", method, err)
 		}
 		covered[method] = true
 	}
