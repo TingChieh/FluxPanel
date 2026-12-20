@@ -1,7 +1,12 @@
 package service
 
 import (
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
 	"sync"
+	"sync/atomic"
 
 	"github.com/google/uuid"
 	"gorm.io/gorm"
@@ -32,4 +37,48 @@ func ReplicaStore() (*replica.Store, error) {
 		return nil, lc.ErrDisabled
 	}
 	return replica.New(db, replicaClock)
+}
+
+var registeredEnforcer atomic.Pointer[ReplicaEnforcer]
+
+// SetReplicaEnforcer registers the process enforcer. Until one is wired,
+// adoption persists decisions without touching the runtime.
+func SetReplicaEnforcer(e *ReplicaEnforcer) { registeredEnforcer.Store(e) }
+
+// EnforceReplicated drives the runtime for every outstanding generation.
+func EnforceReplicated(ctx context.Context, nowMS int64) error {
+	e := registeredEnforcer.Load()
+	if e == nil {
+		return nil
+	}
+	return e.Enforce(ctx, nowMS)
+}
+
+// xrayCoreControl stops the shared core and starts a fresh one from the
+// current filtered grants.
+type xrayCoreControl struct{ svc *XrayService }
+
+func NewXrayCoreControl(svc *XrayService) replica.CoreControl { return &xrayCoreControl{svc: svc} }
+
+func (c *xrayCoreControl) StopCore(context.Context) error {
+	if err := c.svc.StopXray(); err != nil && !errors.Is(err, ErrXrayNotRunning) {
+		return err
+	}
+	return nil
+}
+
+func (c *xrayCoreControl) StartCore(context.Context) error { return c.svc.RestartXray(true) }
+
+var (
+	transferOnce  sync.Once
+	transferStore *replica.TransferStore
+	transferErr   error
+)
+
+// ReplicaTransfers stages chunked applies on private disk.
+func ReplicaTransfers() (*replica.TransferStore, error) {
+	transferOnce.Do(func() {
+		transferStore, transferErr = replica.NewTransferStore(filepath.Join(os.TempDir(), "fluxpanel-lifecycle"))
+	})
+	return transferStore, transferErr
 }

@@ -425,6 +425,20 @@ func (s *Server) start(restartXray bool) (err error) {
 	// process state) without forcing the runtime package to import service.
 	mgr := runtime.NewManager(s.xrayService.LocalRuntimeDeps())
 	runtime.SetManager(mgr)
+	// Drive credential enforcement for adopted V1 inbounds from the same
+	// local runtime, so a committed denial reaches the core.
+	if store, err := service.ReplicaStore(); err == nil {
+		if local, lerr := mgr.RuntimeFor(nil); lerr == nil {
+			if rt, ok := local.(service.EnforceRuntime); ok {
+				restart, _ := (&service.SettingService{}).GetRestartXrayOnClientDisable()
+				if enforcer, eerr := service.NewReplicaEnforcer(store, rt, service.NewXrayCoreControl(&s.xrayService), restart); eerr == nil {
+					service.SetReplicaEnforcer(enforcer)
+				} else {
+					logger.Warning("lifecycle enforcement disabled:", eerr)
+				}
+			}
+		}
+	}
 	mgr.SetNodeEgressResolver(&s.settingService)
 	// Supply the master client certificate for nodes in mtls mode. Issued lazily
 	// from the node CA on first use; runtime stays free of a service import.

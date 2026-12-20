@@ -16,6 +16,7 @@ import (
 	"github.com/TingChieh/FluxPanel/internal/database/model"
 	"github.com/TingChieh/FluxPanel/internal/lifecycle"
 	"github.com/TingChieh/FluxPanel/internal/lifecycle/replica"
+	"github.com/TingChieh/FluxPanel/internal/logger"
 	"github.com/TingChieh/FluxPanel/internal/util/wirecodec"
 	"github.com/TingChieh/FluxPanel/internal/web/service"
 )
@@ -164,28 +165,50 @@ func validateLifecycle(c *gin.Context) {
 		}
 		writeLifecycle(c, http.StatusOK, &reply)
 	case *lifecycle.LifecycleApply:
-		result, err := store.Apply(*m, receive)
-		if err != nil {
-			abortLifecycle(c, path, peer, store, err, *m)
+		applyLifecycle(c, peer, store, *m, receive)
+	case *lifecycle.LifecycleChunk:
+		transfers, terr := service.ReplicaTransfers()
+		if terr != nil {
+			c.AbortWithStatus(http.StatusServiceUnavailable)
 			return
 		}
-		measurement := store.Measure(receive, time.Now().UnixMilli())
-		reply := lifecycle.LifecycleSnapshot{
-			LifecyclePeer: peer, MeasurementID: measurement.ID,
-			ReceiveMS: strconv.FormatInt(measurement.ReceiveMS, 10), ReplyMS: strconv.FormatInt(measurement.ReplyMS, 10),
-			Applied: []lifecycle.LifecycleApplied{result.Applied}, FinalAcks: []lifecycle.LifecycleFinalAck{},
-			Usage: []lifecycle.LifecycleUsage{}, Statuses: result.Statuses,
+		missing, raw, aerr := transfers.Add(*m, receive)
+		if aerr != nil {
+			transfers.Discard(peer.AuthorityID, peer.TargetID, m.TransferID)
+			abortLifecycle(c, path, peer, store, aerr, lifecycle.LifecycleApply{})
+			return
 		}
-		status := http.StatusOK
-		if result.Applied.Runtime == "pending" {
-			status = http.StatusAccepted
+		if len(missing) > 0 {
+			reply := lifecycle.LifecycleMissing{LifecyclePeer: peer, TransferID: m.TransferID, Missing: missing}
+			writeLifecycle(c, http.StatusAccepted, &reply)
+			return
 		}
-		writeLifecycle(c, status, &reply)
+		var assembled lifecycle.LifecycleApply
+		if derr := lifecycle.Decode(raw, &assembled); derr != nil {
+			c.AbortWithStatus(http.StatusUnprocessableEntity)
+			return
+		}
+		// The staged bytes must still be the exact generation and digest the
+		// sender bound this transfer to.
+		if assembled.Digest != m.Digest || assembled.Lifecycle.InboundID != m.InboundID || assembled.Lifecycle.Generation != m.Generation ||
+			assembled.Lifecycle.LifecyclePeer != peer {
+			c.AbortWithStatus(http.StatusUnprocessableEntity)
+			return
+		}
+		if verr := service.ValidateLifecycleInbound(assembled.Inbound); verr != nil {
+			c.AbortWithStatus(http.StatusUnprocessableEntity)
+			return
+		}
+		applyLifecycle(c, peer, store, assembled, receive)
 	case *lifecycle.LifecycleLease:
 		reply, err := store.Lease(*m, receive)
 		if err != nil {
 			abortLifecycle(c, path, peer, store, err, lifecycle.LifecycleApply{})
 			return
+		}
+		// A fresh lease can make a link eligible, so install it immediately.
+		if err = service.EnforceReplicated(c.Request.Context(), time.Now().UnixMilli()); err != nil {
+			logger.Warning("lifecycle enforcement after lease failed:", err)
 		}
 		writeLifecycle(c, http.StatusOK, &reply)
 	case *lifecycle.LifecycleReceipts:
@@ -196,9 +219,42 @@ func validateLifecycle(c *gin.Context) {
 		}
 		writeLifecycle(c, http.StatusOK, &reply)
 	default:
-		// Chunked transfers are not staged by this build; fail closed.
-		c.AbortWithStatus(http.StatusNotImplemented)
+		c.AbortWithStatus(http.StatusUnprocessableEntity)
 	}
+}
+
+// applyLifecycle commits one payload, drives the runtime and answers with the
+// confirmed enforcement status.
+func applyLifecycle(c *gin.Context, peer lifecycle.LifecyclePeer, store *replica.Store, a lifecycle.LifecycleApply, receive int64) {
+	result, err := store.Apply(a, receive)
+	if err != nil {
+		abortLifecycle(c, relAPIPath(c.FullPath()), peer, store, err, a)
+		return
+	}
+	// Drive the runtime now so the answer reports confirmed enforcement
+	// separately from committed state.
+	if err = service.EnforceReplicated(c.Request.Context(), time.Now().UnixMilli()); err != nil {
+		logger.Warning("lifecycle enforcement after apply failed:", err)
+	}
+	applied, statuses := result.Applied, result.Statuses
+	if confirmed, cerr := store.Applied(peer.AuthorityID, peer.TargetID, a.Lifecycle.InboundID); cerr == nil {
+		applied = confirmed
+	}
+	if fresh, serr := store.Statuses(peer.AuthorityID, peer.TargetID, a.Lifecycle.InboundID); serr == nil {
+		statuses = fresh
+	}
+	measurement := store.Measure(receive, time.Now().UnixMilli())
+	reply := lifecycle.LifecycleSnapshot{
+		LifecyclePeer: peer, MeasurementID: measurement.ID,
+		ReceiveMS: strconv.FormatInt(measurement.ReceiveMS, 10), ReplyMS: strconv.FormatInt(measurement.ReplyMS, 10),
+		Applied: []lifecycle.LifecycleApplied{applied}, FinalAcks: []lifecycle.LifecycleFinalAck{},
+		Usage: []lifecycle.LifecycleUsage{}, Statuses: statuses,
+	}
+	status := http.StatusOK
+	if applied.Runtime == "pending" {
+		status = http.StatusAccepted
+	}
+	writeLifecycle(c, status, &reply)
 }
 
 // A reply is only written when it satisfies the same wire contract the peer

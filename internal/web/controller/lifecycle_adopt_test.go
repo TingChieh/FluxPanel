@@ -1,6 +1,7 @@
 package controller
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -129,10 +130,39 @@ func TestLifecycleAdoptionOverHTTP(t *testing.T) {
 	if w := send(http.MethodGet, "node/lifecycle/v1/snapshot", "", "", func(r *http.Request) { withBoot(r); r.AddCookie(cookies[0]) }); w.Code != http.StatusForbidden {
 		t.Fatalf("session got %d", w.Code)
 	}
-	// A chunked transfer is refused rather than partially applied.
-	chunk := `{"v":1,"authorityId":"M","epoch":"4","targetId":"B","bootId":"` + boot + `","inboundId":"i9","generation":"1","digest":"ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad","transferId":"tr","transferHash":"ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad","index":0,"count":1,"totalLength":3,"data":"YWJj"}`
-	if w := send(http.MethodPost, "node/lifecycle/v1/apply", "node-sync", chunk, withBoot); w.Code != http.StatusNotImplemented {
-		t.Fatalf("chunk got %d (%s)", w.Code, w.Body.String())
+	// A chunked transfer installs only when every part is present.
+	apply := adoptionApply(t, boot)
+	payload, err := json.Marshal(apply)
+	if err != nil {
+		t.Fatal(err)
+	}
+	chunk := lifecycle.LifecycleChunk{
+		LifecyclePeer: lifecycle.LifecyclePeer{V: 1, AuthorityID: "M", Epoch: "4", TargetID: "B", BootID: boot},
+		InboundID:     apply.Lifecycle.InboundID, Generation: apply.Lifecycle.Generation, Digest: apply.Digest, TransferID: "tr",
+		TransferHash: wirecodec.Sha256Hex(payload), Index: 0, Count: 1, TotalLength: len(payload),
+		Data: base64.StdEncoding.EncodeToString(payload),
+	}
+	raw, err := json.Marshal(chunk)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w = send(http.MethodPost, "node/lifecycle/v1/apply", "node-sync", string(raw), withBoot)
+	if w.Code != http.StatusOK && w.Code != http.StatusAccepted {
+		t.Fatalf("chunked apply got %d (%s)", w.Code, w.Body.String())
+	}
+	var applied lifecycle.LifecycleSnapshot
+	if err := lifecycle.Decode(w.Body.Bytes(), &applied); err != nil {
+		t.Fatalf("chunked apply reply is not a valid envelope: %v", err)
+	}
+	if len(applied.Applied) != 1 || applied.Applied[0].Digest != apply.Digest {
+		t.Fatalf("chunked apply did not settle the generation: %+v", applied.Applied)
+	}
+	var installed int64
+	if err := db.Raw("SELECT count(*) FROM replica_inbound WHERE inbound_id=?", apply.Lifecycle.InboundID).Scan(&installed).Error; err != nil {
+		t.Fatal(err)
+	}
+	if installed != 1 {
+		t.Fatalf("chunked apply installed %d inbounds", installed)
 	}
 	var state string
 	if err := db.Raw("SELECT pairing_state FROM replica_fence").Scan(&state).Error; err != nil {
@@ -144,4 +174,37 @@ func TestLifecycleAdoptionOverHTTP(t *testing.T) {
 	if !json.Valid([]byte(body)) {
 		t.Fatal("fixture")
 	}
+}
+
+// adoptionApply builds a payload that satisfies both the wire contract and the
+// panel's inbound validation.
+func adoptionApply(t *testing.T, boot string) lifecycle.LifecycleApply {
+	t.Helper()
+	settings, err := json.Marshal(map[string]any{"clients": []map[string]any{
+		{"email": "cycle", "enable": true, "id": "0b6d5c2e-7c1a-4f4e-9d3b-000000000000", "totalGB": 1000},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := lifecycle.LifecycleApply{
+		Inbound: lifecycle.LifecycleInbound{
+			Total: "0", ExpiryTime: "0", Port: 443, Protocol: "vless", Enable: true, Tag: "lifecycle-in",
+			ShareAddrStrategy: "node", Settings: string(settings), StreamSettings: "{}", Sniffing: "{}", TrafficReset: "never",
+		},
+		Lifecycle: lifecycle.LifecycleConfig{
+			LifecyclePeer: lifecycle.LifecyclePeer{V: 1, AuthorityID: "M", Epoch: "4", TargetID: "B", BootID: boot},
+			InboundID:     "i9", Generation: "1", Operation: "replace", Enabled: true, EnableEpoch: "1",
+			Members: []lifecycle.LifecycleMember{{
+				ClientID: "c7", Email: "cycle", Membership: "1", ContractID: "p1", Kind: "standalone",
+				Owner: "master", Revision: "1", MemberRevision: "1", Period: "1", Window: "0", EndMS: "0", DelayedMS: "0", ActivationVersion: "0",
+				Policy: lifecycle.LifecyclePolicy{Mode: "none", Value: 0, Zone: "UTC", Cap: "0", Spent: "0", QuotaBytes: "1000"},
+				Allow:  true, Stops: []lifecycle.LifecycleStop{},
+			}},
+			Removed: []lifecycle.LifecycleRemoval{}, InitialLeases: []lifecycle.LifecycleGrant{},
+		},
+	}
+	if a.Digest, err = a.ConfigDigest(); err != nil {
+		t.Fatal(err)
+	}
+	return a
 }

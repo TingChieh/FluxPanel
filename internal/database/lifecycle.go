@@ -81,6 +81,15 @@ func prepareLifecycle(conn *gorm.DB) (bool, error) {
 				return err
 			}
 		}
+		var hasLocalInbound bool
+		if err := tx.Raw("SELECT EXISTS(SELECT 1 FROM pragma_table_info('replica_inbound') WHERE name='local_inbound_id')").Scan(&hasLocalInbound).Error; err != nil {
+			return err
+		}
+		if !hasLocalInbound {
+			if err := tx.Exec("ALTER TABLE replica_inbound ADD COLUMN local_inbound_id INTEGER").Error; err != nil {
+				return err
+			}
+		}
 		var hasDenyReason bool
 		if err := tx.Raw("SELECT EXISTS(SELECT 1 FROM pragma_table_info('replica_member') WHERE name='deny_reason')").Scan(&hasDenyReason).Error; err != nil {
 			return err

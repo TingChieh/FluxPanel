@@ -41,6 +41,7 @@ type LinkStatus struct {
 	OffsetMinMS       int64  `json:"offsetMinMs"`
 	OffsetMaxMS       int64  `json:"offsetMaxMs"`
 	Withdrawn         bool   `json:"withdrawn,omitempty"`
+	Serving           bool   `json:"serving,omitempty"`
 }
 
 type inboundRow struct {
@@ -55,6 +56,7 @@ type inboundRow struct {
 	AppliedGeneration int64  `gorm:"column:applied_generation"`
 	RuntimeStatus     string `gorm:"column:runtime_status"`
 	Content           []byte `gorm:"column:content"`
+	LocalInboundID    *int64 `gorm:"column:local_inbound_id"`
 }
 
 type memberRow struct {
@@ -277,8 +279,15 @@ func (s *Store) installMembers(tx *gorm.DB, c lc.LifecycleConfig, members map[st
 			}
 			continue
 		}
-		if existed && !old.Removed && !status.Allow {
-			status.Withdrawn, status.DrainState = true, "pending"
+		if existed && !old.Removed {
+			var before LinkStatus
+			if err = json.Unmarshal([]byte(old.Status), &before); err != nil {
+				return err
+			}
+			status.Serving = before.Serving
+			if !status.Allow {
+				status.Withdrawn, status.DrainState = true, "pending"
+			}
 		}
 		statusRaw, err := marshal(status)
 		if err != nil {
@@ -329,7 +338,8 @@ func denyReason(m lc.LifecycleMember, enabled bool, prior memberRow, hasMember b
 	if !m.Allow {
 		return "denied"
 	}
-	return ""
+	// The wire contract requires a reason on every status entry.
+	return "granted"
 }
 
 // report rebuilds the durable answer for one inbound from persisted rows only.
@@ -400,4 +410,11 @@ func drainState(status LinkStatus) string {
 		return "unknown"
 	}
 	return status.DrainState
+}
+
+func reasonOrGranted(reason string) string {
+	if reason == "" {
+		return "granted"
+	}
+	return reason
 }

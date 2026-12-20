@@ -1,6 +1,7 @@
 package job
 
 import (
+	"context"
 	"time"
 
 	"github.com/TingChieh/FluxPanel/internal/logger"
@@ -19,12 +20,16 @@ func (j *LifecycleLeaseJob) Run() {
 	if err != nil {
 		return
 	}
-	statuses, err := store.Expire(time.Now().UnixMilli())
+	now := time.Now().UnixMilli()
+	statuses, err := store.Expire(now)
 	if err != nil {
 		logger.Warning("lifecycle lease expiry failed:", err)
 		return
 	}
 	for _, s := range statuses {
 		logger.Warningf("lifecycle denial latched: inbound=%s client=%s reason=%s", s.InboundID, s.ClientID, s.Reason)
+	}
+	if err := service.EnforceReplicated(context.Background(), now); err != nil {
+		logger.Warning("lifecycle enforcement failed:", err)
 	}
 }

@@ -129,6 +129,7 @@ func (s *Store) grant(tx *gorm.DB, p lc.LifecyclePeer, inboundID string, g lc.Li
 		return nil
 	}
 	status.OffsetMinMS, status.OffsetMaxMS = unsigned(g.OffsetMinMS), unsigned(g.OffsetMaxMS)
+	status.Serving = true
 	raw, err := marshal(status)
 	if err != nil {
 		return err

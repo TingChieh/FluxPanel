@@ -238,8 +238,8 @@ func (s *Store) Confirm(authority, target, inbound string, generation int64, run
 				return err
 			}
 			status.CredentialRemoved, status.DrainDueMS, status.DrainState = st.CredentialRemoved, unsigned(st.DrainDueMS), st.DrainState
-			if st.DrainState == "complete" {
-				status.Withdrawn = false
+			if st.CredentialRemoved && st.DrainState == "complete" {
+				status.Withdrawn, status.Serving = false, false
 			}
 			raw, err := marshal(status)
 			if err != nil {

@@ -239,6 +239,7 @@ CREATE TABLE IF NOT EXISTS replica_inbound (
     applied_generation INTEGER NOT NULL CHECK(applied_generation >= 0),
     runtime_status TEXT NOT NULL CHECK(runtime_status IN ('pending','ready','serving','denied')),
     content BLOB,
+    local_inbound_id INTEGER CHECK(local_inbound_id > 0),
     CHECK(applied_generation<=generation),
     PRIMARY KEY(authority_id,target_id,inbound_id)
 ) STRICT;
