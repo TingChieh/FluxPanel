@@ -648,3 +648,16 @@ func TestLeaseCannotLoseActivationToStaleConfirmation(t *testing.T) {
 		t.Fatalf("stale confirmation accepted: %v", err)
 	}
 }
+
+func TestDeadlineLiveParentExpiresBeforeChild(t *testing.T) {
+	m := member("1")
+	m.Kind = "account"
+	m.EndMS = "10000"
+	m.Child = &lc.LifecycleChild{EndMS: "20000", DelayedMS: "0"}
+	if !deadlineLive(m, 9999) {
+		t.Fatal("live parent and child denied before expiry")
+	}
+	if deadlineLive(m, 10000) || deadlineLive(m, 15000) {
+		t.Fatal("live child extended an expired parent")
+	}
+}

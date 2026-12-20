@@ -635,10 +635,6 @@ func applyShadowsocksClientMethod(clients []any, settings map[string]any) {
 }
 
 func (s *ClientService) Update(inboundSvc *InboundService, id int, updated model.Client, inboundFilter ...int) (bool, error) {
-	if err := guardManagedClient([]string{updated.Email}); err != nil {
-		return false, err
-	}
-
 	return s.update(inboundSvc, id, updated, false, inboundFilter)
 }
 
@@ -653,7 +649,7 @@ func (s *ClientService) update(inboundSvc *InboundService, id int, updated model
 	if err != nil {
 		return false, err
 	}
-	if err = guardManagedClient([]string{existing.Email}, int64s(inboundIds)...); err != nil {
+	if err = guardManagedClient([]string{existing.Email, updated.Email}, int64s(inboundIds)...); err != nil {
 		return false, err
 	}
 	// The rename rewrites the one shared client record, so every node holding

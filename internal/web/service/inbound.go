@@ -1600,6 +1600,10 @@ func (s *InboundService) GetInboundDetail(id int) (*model.Inbound, error) {
 // SetInboundSubSortIndex changes only the subscription sort order, so a
 // reorder cannot carry a stale settings/client payload over another edit.
 func (s *InboundService) SetInboundSubSortIndex(id int, index int) error {
+	if err := guardManagedInbound(int64(id)); err != nil {
+		return err
+	}
+
 	defer InvalidateSubData()
 	index = normalizeSubSortIndex(index)
 	inbound, err := s.GetInbound(id)
@@ -1647,6 +1651,10 @@ func (s *InboundService) SetInboundSubSortIndex(id int, index int) error {
 }
 
 func (s *InboundService) SetInboundEnable(id int, enable bool) (bool, error) {
+	if err := guardManagedInbound(int64(id)); err != nil {
+		return false, err
+	}
+
 	defer InvalidateSubData()
 	inbound, err := s.GetInbound(id)
 	if err != nil {

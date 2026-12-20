@@ -171,6 +171,10 @@ func (s *ClientService) ImportClients(inboundSvc *InboundService, items []Client
 		return BulkCreateResult{}, false, nil
 	}
 
+	if err := guardManagedPayloads(items); err != nil {
+		return BulkCreateResult{}, false, err
+	}
+
 	portableImportMu.Lock()
 	defer portableImportMu.Unlock()
 	defer InvalidateSubData()
@@ -918,6 +922,9 @@ func (s *ClientService) DeleteOrphans() (int, error) {
 		if rows[i].Email != "" {
 			emails = append(emails, rows[i].Email)
 		}
+	}
+	if err := guardManagedClient(emails); err != nil {
+		return 0, err
 	}
 	tombstoneClientEmails(emails)
 

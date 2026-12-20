@@ -101,11 +101,33 @@ func TestRetirementEmptyAndCaseFolded(t *testing.T) {
 	if _, _, err := c.SetClientEnableByEmail(i, "CYCLE", false); !errors.Is(err, ErrManagedByLifecycle) {
 		t.Errorf("enable bypass: %v", err)
 	}
+	if _, err := c.BulkResetTraffic(i, []string{"other", "CYCLE"}); !errors.Is(err, ErrManagedByLifecycle) {
+		t.Errorf("bulk reset bypass: %v", err)
+	}
+	if _, _, err := c.ImportClients(i, []ClientCreatePayload{{Client: model.Client{Email: "other"}}, {Client: model.Client{Email: "CYCLE"}}}); !errors.Is(err, ErrManagedByLifecycle) {
+		t.Errorf("email import bypass: %v", err)
+	}
 	if _, err := c.ResetAllTraffics(); !errors.Is(err, ErrManagedByLifecycle) {
 		t.Errorf("reset bypass: %v", err)
 	}
 	if err := database.GetDB().Exec("DELETE FROM replica_link").Error; err != nil {
 		t.Fatal(err)
+	}
+	if _, err := i.SetInboundEnable(ib.Id, false); !errors.Is(err, ErrManagedByLifecycle) {
+		t.Errorf("inbound enable bypass: %v", err)
+	}
+	if err := i.SetInboundSubSortIndex(ib.Id, 7); !errors.Is(err, ErrManagedByLifecycle) {
+		t.Errorf("sort bypass: %v", err)
+	}
+	if err := (&FallbackService{}).SetByMaster(ib.Id, nil); !errors.Is(err, ErrManagedByLifecycle) {
+		t.Errorf("fallback bypass: %v", err)
+	}
+	if _, _, err := c.ImportClients(i, []ClientCreatePayload{{Client: model.Client{Email: "free"}, InboundIds: []int{ib.Id + 1, ib.Id}}}); !errors.Is(err, ErrManagedByLifecycle) {
+		t.Errorf("inbound import bypass: %v", err)
+	}
+	var saved model.Inbound
+	if err := database.GetDB().First(&saved, ib.Id).Error; err != nil || !saved.Enable || saved.SubSortIndex != ib.SubSortIndex || saved.Settings != ib.Settings {
+		t.Errorf("adopted inbound mutated: %+v %v", saved, err)
 	}
 	if _, err := c.AddInboundClient(i, ib); !errors.Is(err, ErrManagedByLifecycle) {
 		t.Errorf("empty adoption bypass: %v", err)
@@ -115,5 +137,47 @@ func TestRetirementEmptyAndCaseFolded(t *testing.T) {
 	}
 	if err := guardManagedInbound(int64(ib.Id)); err == nil {
 		t.Fatal("failed open on DB error")
+	}
+}
+
+func TestRetirementRejectsAdjacentClientWriters(t *testing.T) {
+	c, i, _, id := retireFixture(t, "enrolled", "seeded")
+	db := database.GetDB()
+	if err := i.AcceptGlobalTraffic("M", []*xray.ClientTraffic{{Email: "cycle", Down: 123}}); !errors.Is(err, ErrManagedByLifecycle) {
+		t.Errorf("global traffic bypass: %v", err)
+	}
+	if err := c.SetExternalLinksByEmail("cycle", nil); !errors.Is(err, ErrManagedByLifecycle) {
+		t.Errorf("external links bypass: %v", err)
+	}
+	if _, err := c.AddToGroup([]string{"other", "cycle"}, "vip"); !errors.Is(err, ErrManagedByLifecycle) {
+		t.Errorf("add group bypass: %v", err)
+	}
+	if err := db.Exec("UPDATE clients SET group_name='vip' WHERE id=?", id).Error; err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.RenameGroup("vip", "new"); !errors.Is(err, ErrManagedByLifecycle) {
+		t.Errorf("rename group bypass: %v", err)
+	}
+	if _, err := c.DeleteGroup("vip"); !errors.Is(err, ErrManagedByLifecycle) {
+		t.Errorf("delete group bypass: %v", err)
+	}
+	if _, err := c.RemoveFromGroup([]string{"cycle"}); !errors.Is(err, ErrManagedByLifecycle) {
+		t.Errorf("remove group bypass: %v", err)
+	}
+	if err := db.Exec("DELETE FROM client_inbounds WHERE client_id=?", id).Error; err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.DeleteOrphans(); !errors.Is(err, ErrManagedByLifecycle) {
+		t.Errorf("orphan delete bypass: %v", err)
+	}
+}
+
+func TestRetirementRejectsPartialRenameIntoManagedEmail(t *testing.T) {
+	c, i, _, _ := retireFixture(t, "enrolled", "active")
+	if err := database.GetDB().Create(&model.ClientRecord{Email: "legacy"}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.UpdateByEmailJSON(i, "legacy", []byte(`{"email":"CYCLE"}`)); !errors.Is(err, ErrManagedByLifecycle) {
+		t.Fatalf("partial rename bypass: %v", err)
 	}
 }

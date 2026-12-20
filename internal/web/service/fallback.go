@@ -59,6 +59,10 @@ func (s *FallbackService) GetParentForChild(childId int) (*model.InboundFallback
 
 // SetByMaster replaces the master's entire fallback list atomically.
 func (s *FallbackService) SetByMaster(masterId int, items []FallbackInput) error {
+	if err := guardManagedInbound(int64(masterId)); err != nil {
+		return err
+	}
+
 	return runSerializedTx(func(tx *gorm.DB) error {
 		if len(items) > 0 {
 			var master model.Inbound

@@ -145,3 +145,13 @@ func guardInboundPayload(ib *model.Inbound, oldEmail string) error {
 	}
 	return guardManagedClient(emails, int64(ib.Id))
 }
+
+func guardManagedPayloads(payloads []ClientCreatePayload) error {
+	var requestedEmails []string
+	var requestedIDs []int64
+	for _, p := range payloads {
+		requestedEmails = append(requestedEmails, p.Client.Email)
+		requestedIDs = append(requestedIDs, int64s(p.InboundIds)...)
+	}
+	return guardManagedClient(requestedEmails, requestedIDs...)
+}

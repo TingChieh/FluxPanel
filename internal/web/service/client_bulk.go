@@ -1307,13 +1307,7 @@ type BulkCreateReport struct {
 }
 
 func (s *ClientService) BulkCreate(inboundSvc *InboundService, payloads []ClientCreatePayload) (BulkCreateResult, bool, error) {
-	var requestedEmails []string
-	var requestedIDs []int64
-	for _, p := range payloads {
-		requestedEmails = append(requestedEmails, p.Client.Email)
-		requestedIDs = append(requestedIDs, int64s(p.InboundIds)...)
-	}
-	if err := guardManagedClient(requestedEmails, requestedIDs...); err != nil {
+	if err := guardManagedPayloads(payloads); err != nil {
 		return BulkCreateResult{}, false, err
 	}
 

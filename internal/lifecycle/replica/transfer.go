@@ -69,6 +69,10 @@ func NewTransferStore(dir string) (*TransferStore, error) {
 // Add stages one part. It reports the missing indices and, when the transfer
 // is complete, the assembled payload.
 func (t *TransferStore) Add(c lc.LifecycleChunk, nowMS int64) ([]int, []byte, error) {
+	part, err := base64.StdEncoding.Strict().DecodeString(c.Data)
+	if err != nil {
+		return nil, nil, lc.ErrInvalid
+	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	dir := filepath.Join(t.dir, wirecodec.Sha256Hex([]byte(c.AuthorityID+"|"+c.TargetID)))
@@ -96,10 +100,6 @@ func (t *TransferStore) Add(c lc.LifecycleChunk, nowMS int64) ([]int, []byte, er
 	}
 	if err := t.write(filepath.Join(dir, "meta.json"), mustJSON(meta)); err != nil {
 		return nil, nil, err
-	}
-	part, err := base64.StdEncoding.Strict().DecodeString(c.Data)
-	if err != nil {
-		return nil, nil, lc.ErrInvalid
 	}
 	path := filepath.Join(dir, partName(c.Index))
 	if old, readErr := os.ReadFile(path); readErr == nil {

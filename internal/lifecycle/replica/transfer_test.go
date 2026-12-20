@@ -3,6 +3,7 @@ package replica
 import (
 	"encoding/base64"
 	"errors"
+	"os"
 	"strings"
 	"testing"
 
@@ -94,5 +95,27 @@ func TestTransferRefusesCorruptAssembly(t *testing.T) {
 	chunk.TransferHash = wirecodec.Sha256Hex([]byte("different"))
 	if _, _, err = store.Add(chunk, 1000); !errors.Is(err, lc.ErrInvalid) {
 		t.Fatalf("assembly that fails its bound hash was accepted: %v", err)
+	}
+}
+
+func TestTransferInvalidBase64LeavesPeerSlotFree(t *testing.T) {
+	dir := t.TempDir()
+	store, err := NewTransferStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	payload := []byte("valid")
+	valid := chunkFor(t, payload, 0, 1, "valid", wirecodec.Sha256Hex(payload))
+	bad := valid
+	bad.TransferID = "invalid"
+	bad.Data = "!!!!"
+	if _, _, err = store.Add(bad, 1000); !errors.Is(err, lc.ErrInvalid) {
+		t.Fatalf("bad base64: %v", err)
+	}
+	if entries, err := os.ReadDir(dir); err != nil || len(entries) != 0 {
+		t.Errorf("invalid chunk staged files: %v %v", entries, err)
+	}
+	if _, raw, err := store.Add(valid, 1001); err != nil || string(raw) != string(payload) {
+		t.Fatalf("valid follow-up blocked: %q %v", raw, err)
 	}
 }

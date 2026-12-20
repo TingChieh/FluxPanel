@@ -122,6 +122,10 @@ func (s *ClientService) SetExternalLinksForRecord(id int, inputs []ExternalLinkI
 }
 
 func (s *ClientService) SetExternalLinksByEmail(email string, inputs []ExternalLinkInput) error {
+	if err := guardManagedClient([]string{email}); err != nil {
+		return err
+	}
+
 	if strings.TrimSpace(email) == "" {
 		return common.NewError("client email is required")
 	}

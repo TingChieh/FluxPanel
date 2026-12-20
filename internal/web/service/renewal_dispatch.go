@@ -333,7 +333,7 @@ func (d *RenewalDispatcher) refreshLeases(ctx context.Context, target string, rp
 				continue
 			}
 			if err := database.GetDB().Exec("UPDATE master_lease SET acknowledged=1 WHERE target_id=? AND inbound_id=? AND client_id=? AND lease_seq=?",
-				target, lease.InboundID, lease.Grants[0].ClientID, lease.Grants[0].LeaseSeq).Error; err != nil {
+				target, lease.InboundID, lease.Grants[0].ClientID, unsigned(lease.Grants[0].LeaseSeq)).Error; err != nil {
 				logger.Warning("lifecycle lease ack failed:", err)
 				return err
 			}

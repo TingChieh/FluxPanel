@@ -76,6 +76,10 @@ func (s *ClientService) ResetTrafficByEmail(inboundSvc *InboundService, email st
 }
 
 func (s *ClientService) BulkResetTraffic(inboundSvc *InboundService, emails []string) (int, error) {
+	if err := guardManagedClient(emails); err != nil {
+		return 0, err
+	}
+
 	if len(emails) == 0 {
 		return 0, nil
 	}
