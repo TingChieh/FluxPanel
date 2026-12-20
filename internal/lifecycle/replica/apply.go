@@ -32,6 +32,9 @@ type GrantKey struct {
 // LinkStatus is the node's own enforcement record for one link. It never
 // carries authority: no upstream field can set enable, period or policy here.
 type LinkStatus struct {
+	Grant          *lc.LifecycleGrant `json:"grant,omitempty"`
+	CredentialHash string             `json:"credentialHash,omitempty"`
+
 	Allow             bool   `json:"allow"`
 	Email             string `json:"email"`
 	Reason            string `json:"reason,omitempty"`
@@ -123,6 +126,23 @@ func (s *Store) Apply(a lc.LifecycleApply, nowMS int64) (ApplyResult, error) {
 				return errors.Join(lc.ErrConflict, errIsolate)
 			}
 			out.Unchanged = true
+			var stale bool
+			if err = tx.Raw(`SELECT EXISTS(SELECT 1 FROM replica_link WHERE authority_id=? AND target_id=? AND inbound_id=? AND
+(json_extract(grant_key,'$.bootId') IS NOT ? OR json_extract(grant_key,'$.epoch') IS NOT ?))`, c.AuthorityID, c.TargetID, c.InboundID, c.BootID, c.Epoch).Scan(&stale).Error; err != nil {
+				return err
+			}
+			if stale {
+				content, err := json.Marshal(a)
+				if err != nil {
+					return err
+				}
+				if err = tx.Exec(`UPDATE replica_link SET grant_key=json_set(grant_key,'$.bootId',?,'$.epoch',?),cutoff_ms=0,issued_ms=0 WHERE authority_id=? AND target_id=? AND inbound_id=?`, c.BootID, c.Epoch, c.AuthorityID, c.TargetID, c.InboundID).Error; err != nil {
+					return err
+				}
+				if err = tx.Exec("UPDATE replica_inbound SET content=?,runtime_status='pending' WHERE authority_id=? AND target_id=? AND inbound_id=?", content, c.AuthorityID, c.TargetID, c.InboundID).Error; err != nil {
+					return err
+				}
+			}
 			if err = s.installLeases(tx, f, a, nowMS); err != nil {
 				return err
 			}
@@ -265,10 +285,10 @@ func (s *Store) installMembers(tx *gorm.DB, c lc.LifecycleConfig, members map[st
 			if err = json.Unmarshal([]byte(old.Status), &kept); err != nil {
 				return err
 			}
-			kept.Allow, kept.Email, kept.Reason = status.Allow, status.Email, status.Reason
-			if !kept.Allow {
+			if !status.Allow && (kept.Allow || kept.Serving) {
 				kept.Withdrawn, kept.DrainState = true, "pending"
 			}
+			kept.Allow, kept.Email, kept.Reason = status.Allow, status.Email, status.Reason
 			keptRaw, err := marshal(kept)
 			if err != nil {
 				return err
@@ -285,7 +305,9 @@ func (s *Store) installMembers(tx *gorm.DB, c lc.LifecycleConfig, members map[st
 				return err
 			}
 			status.Serving = before.Serving
-			if !status.Allow {
+			status.CredentialHash = before.CredentialHash
+			status.DrainDueMS, status.DrainState = before.DrainDueMS, before.DrainState
+			if !status.Allow && (before.Allow || before.Serving) {
 				status.Withdrawn, status.DrainState = true, "pending"
 			}
 		}
@@ -349,7 +371,11 @@ func (s *Store) report(tx *gorm.DB, p lc.LifecyclePeer, row inboundRow, nowMS in
 		return err
 	}
 	statuses := make([]lc.LifecycleStatus, 0, len(links))
-	pending, ready, serving := false, false, false
+	var runtimeState string
+	if err := tx.Raw("SELECT runtime_status FROM replica_inbound WHERE authority_id=? AND target_id=? AND inbound_id=?", p.AuthorityID, p.TargetID, row.InboundID).Scan(&runtimeState).Error; err != nil {
+		return err
+	}
+	pending, ready, serving := runtimeState == "pending", false, false
 	for _, l := range links {
 		var status LinkStatus
 		if err := json.Unmarshal([]byte(l.Status), &status); err != nil {
@@ -370,7 +396,7 @@ func (s *Store) report(tx *gorm.DB, p lc.LifecyclePeer, row inboundRow, nowMS in
 				ready = true
 			}
 		}
-		if l.Removed || status.Withdrawn || status.DrainState == "pending" {
+		if (!status.CredentialRemoved && (l.Removed || !status.Allow)) || status.DrainState == "pending" {
 			pending = true
 		}
 		if len(statuses) < MaxStatusReport {

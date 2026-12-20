@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/TingChieh/FluxPanel/internal/config"
+	"github.com/TingChieh/FluxPanel/internal/lifecycle/replica"
 	"github.com/TingChieh/FluxPanel/internal/logger"
 	"github.com/TingChieh/FluxPanel/internal/util/common"
 	"github.com/TingChieh/FluxPanel/internal/util/sys"
@@ -430,18 +431,33 @@ func (s *Server) start(restartXray bool) (err error) {
 	runtime.SetManager(mgr)
 	// Drive credential enforcement for adopted V1 inbounds from the same
 	// local runtime, so a committed denial reaches the core.
-	if store, err := service.ReplicaStore(); err == nil {
-		if local, lerr := mgr.RuntimeFor(nil); lerr == nil {
-			if rt, ok := local.(service.EnforceRuntime); ok {
-				restart, _ := (&service.SettingService{}).GetRestartXrayOnClientDisable()
-				if enforcer, eerr := service.NewReplicaEnforcer(store, rt, service.NewXrayCoreControl(&s.xrayService), restart); eerr == nil {
-					service.SetReplicaEnforcer(enforcer)
-				} else {
-					logger.Warning("lifecycle enforcement disabled:", eerr)
-				}
-			}
-		}
+	if err := replica.ParentDeathProbe(); err != nil {
+		logger.Warning("lifecycle unavailable:", err)
 	}
+	if _, err := service.ReplicaTransfers(); err != nil {
+		logger.Warning("lifecycle staging unavailable:", err)
+	}
+	store, err := service.ReplicaStore()
+	if err != nil {
+		return err
+	}
+	local, err := mgr.RuntimeFor(nil)
+	if err != nil {
+		return err
+	}
+	rt, ok := local.(service.EnforceRuntime)
+	if !ok {
+		return errors.New("local runtime lacks lifecycle enforcement")
+	}
+	restart, _ := s.settingService.GetRestartXrayOnClientDisable()
+	enforcer, err := service.NewReplicaEnforcer(store, rt, service.NewXrayCoreControl(&s.xrayService), restart)
+	if err != nil {
+		return err
+	}
+	if err = enforcer.Start(s.ctx); err != nil {
+		return err
+	}
+	service.SetReplicaEnforcer(enforcer)
 	mgr.SetNodeEgressResolver(&s.settingService)
 	// Supply the master client certificate for nodes in mtls mode. Issued lazily
 	// from the node CA on first use; runtime stays free of a service import.
@@ -531,6 +547,9 @@ func (s *Server) start(restartXray bool) (err error) {
 	go network.ServeHTTP(s.httpServer, listener, "Web server")
 
 	s.startTask(restartXray, loc)
+	if err := service.EnforceReplicated(s.ctx, time.Now().UnixMilli()); err != nil {
+		logger.Warning("lifecycle recovery pending:", err)
+	}
 
 	return nil
 }

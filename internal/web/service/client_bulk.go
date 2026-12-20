@@ -1307,6 +1307,16 @@ type BulkCreateReport struct {
 }
 
 func (s *ClientService) BulkCreate(inboundSvc *InboundService, payloads []ClientCreatePayload) (BulkCreateResult, bool, error) {
+	var requestedEmails []string
+	var requestedIDs []int64
+	for _, p := range payloads {
+		requestedEmails = append(requestedEmails, p.Client.Email)
+		requestedIDs = append(requestedIDs, int64s(p.InboundIds)...)
+	}
+	if err := guardManagedClient(requestedEmails, requestedIDs...); err != nil {
+		return BulkCreateResult{}, false, err
+	}
+
 	hasAttr := false
 	for i := range payloads {
 		if portableAccountName(payloads[i].Account) != "" || strings.TrimSpace(payloads[i].LandingTag) != "" {
@@ -1613,7 +1623,7 @@ func (s *ClientService) DelDepleted(inboundSvc *InboundService) (int, bool, erro
 	}
 	// BulkDelete trims each email, so a padded usage row would resolve to the client it resembles.
 	for _, r := range rows {
-		if r.Email == "" || r.Email != strings.TrimSpace(r.Email) || managed[r.Email] {
+		if r.Email == "" || r.Email != strings.TrimSpace(r.Email) || managed[strings.ToLower(r.Email)] {
 			continue
 		}
 		if _, ok := seen[r.Email]; ok {

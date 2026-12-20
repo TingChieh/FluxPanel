@@ -1,7 +1,10 @@
 package service
 
 import (
+	"gorm.io/gorm"
+
 	"github.com/TingChieh/FluxPanel/internal/database"
+	lc "github.com/TingChieh/FluxPanel/internal/lifecycle"
 	"github.com/TingChieh/FluxPanel/internal/util/wirecodec"
 )
 
@@ -9,27 +12,49 @@ import (
 // records which node a target ID names and a single-use nonce the peer must
 // present. It grants no authority and activates nothing.
 func PairTarget(nodeID int, targetID, authorityID string, epoch int64, nonce string, nowMS int64) error {
-	if nodeID <= 0 || epoch <= 0 || nonce == "" {
+	if nodeID <= 0 || epoch <= 0 || nonce == "" || !lc.ValidID(targetID) || !lc.ValidID(authorityID) || targetID == authorityID {
 		return errRenewalInvalid
 	}
 	db := database.GetDB()
-	return db.Exec(`INSERT INTO master_peer(target_id,node_id,authority_id,epoch,nonce_hash,nonce_deadline_ms,enrolled)
+	return db.Transaction(func(tx *gorm.DB) error {
+		res := tx.Exec(`INSERT INTO master_peer(target_id,node_id,authority_id,epoch,nonce_hash,nonce_deadline_ms,enrolled)
 	 VALUES(?,?,?,?,?,?,0)
 	 ON CONFLICT(target_id) DO UPDATE SET node_id=excluded.node_id,authority_id=excluded.authority_id,epoch=excluded.epoch,
-	 nonce_hash=excluded.nonce_hash,nonce_deadline_ms=excluded.nonce_deadline_ms,enrolled=0`,
-		targetID, nodeID, authorityID, epoch, wirecodec.Sha256Hex([]byte(nonce)), nowMS+600000).Error
+	 nonce_hash=excluded.nonce_hash,nonce_deadline_ms=excluded.nonce_deadline_ms,enrolled=0 WHERE excluded.epoch>master_peer.epoch`,
+			targetID, nodeID, authorityID, epoch, wirecodec.Sha256Hex([]byte(nonce)), nowMS+600000)
+		if res.Error != nil {
+			return res.Error
+		}
+		if res.RowsAffected != 1 {
+			return lc.ErrConflict
+		}
+		if err := tx.Exec("DELETE FROM master_lease WHERE target_id=?", targetID).Error; err != nil {
+			return err
+		}
+		return tx.Exec("DELETE FROM desired_inbound WHERE target_id=?", targetID).Error
+	})
 }
 
 // PairAuthority is the matching operator step on the replica panel: it creates
 // the prepaired fence the peer must enroll against.
 func PairAuthority(authorityID, targetID string, epoch int64, authKind string, apiTokenID *int64, certSHA256 *string, nonce string, nowMS int64) error {
-	if epoch <= 0 || nonce == "" {
+	if epoch <= 0 || nonce == "" || !lc.ValidID(targetID) || !lc.ValidID(authorityID) || targetID == authorityID {
 		return errRenewalInvalid
 	}
 	db := database.GetDB()
-	return db.Exec(`INSERT INTO replica_fence(authority_id,target_id,auth_kind,api_token_id,mtls_cert_sha256,pairing_state,nonce_hash,nonce_deadline_ms,epoch,mode,protocol,boot_id,highest_versions,enrollment_result)
-	 VALUES(?,?,?,?,?,'prepaired',?,?,?,'seeded','client-lifecycle-v1','','{}',NULL)`,
-		authorityID, targetID, authKind, apiTokenID, certSHA256, wirecodec.Sha256Hex([]byte(nonce)), nowMS+600000, epoch).Error
+	res := db.Exec(`INSERT INTO replica_fence(authority_id,target_id,auth_kind,api_token_id,mtls_cert_sha256,pairing_state,nonce_hash,nonce_deadline_ms,epoch,mode,protocol,boot_id,highest_versions,enrollment_result)
+	 VALUES(?,?,?,?,?,'prepaired',?,?,?,'seeded','client-lifecycle-v1','','{}',NULL)
+ON CONFLICT(authority_id,target_id) DO UPDATE SET auth_kind=excluded.auth_kind,api_token_id=excluded.api_token_id,mtls_cert_sha256=excluded.mtls_cert_sha256,
+pairing_state='prepaired',nonce_hash=excluded.nonce_hash,nonce_deadline_ms=excluded.nonce_deadline_ms,epoch=excluded.epoch,mode='seeded',boot_id='',enrollment_result=NULL
+WHERE replica_fence.pairing_state='fenced' AND excluded.epoch>replica_fence.epoch`,
+		authorityID, targetID, authKind, apiTokenID, certSHA256, wirecodec.Sha256Hex([]byte(nonce)), nowMS+600000, epoch)
+	if res.Error != nil {
+		return res.Error
+	}
+	if res.RowsAffected != 1 {
+		return lc.ErrConflict
+	}
+	return nil
 }
 
 // TargetNode resolves which node a provisioned target names.

@@ -86,7 +86,12 @@ func prepareLifecycle(conn *gorm.DB) (bool, error) {
 			return err
 		}
 		if !hasLocalInbound {
-			if err := tx.Exec("ALTER TABLE replica_inbound ADD COLUMN local_inbound_id INTEGER").Error; err != nil {
+			if err := tx.Exec("ALTER TABLE replica_inbound ADD COLUMN local_inbound_id INTEGER CHECK(local_inbound_id>0)").Error; err != nil {
+				return err
+			}
+		}
+		if !tx.Migrator().HasColumn("master_lease", "payload") {
+			if err := tx.Exec("ALTER TABLE master_lease ADD COLUMN payload TEXT CHECK(payload IS NULL OR json_valid(payload))").Error; err != nil {
 				return err
 			}
 		}

@@ -3,7 +3,6 @@ package service
 import (
 	"context"
 	"errors"
-	"os"
 	"path/filepath"
 	"sync"
 	"sync/atomic"
@@ -11,6 +10,7 @@ import (
 	"github.com/google/uuid"
 	"gorm.io/gorm"
 
+	"github.com/TingChieh/FluxPanel/internal/config"
 	"github.com/TingChieh/FluxPanel/internal/database"
 	lc "github.com/TingChieh/FluxPanel/internal/lifecycle"
 	"github.com/TingChieh/FluxPanel/internal/lifecycle/replica"
@@ -78,7 +78,7 @@ var (
 // ReplicaTransfers stages chunked applies on private disk.
 func ReplicaTransfers() (*replica.TransferStore, error) {
 	transferOnce.Do(func() {
-		transferStore, transferErr = replica.NewTransferStore(filepath.Join(os.TempDir(), "fluxpanel-lifecycle"))
+		transferStore, transferErr = replica.NewTransferStore(filepath.Join(config.GetDBFolderPath(), "lifecycle-transfers"))
 	})
 	return transferStore, transferErr
 }

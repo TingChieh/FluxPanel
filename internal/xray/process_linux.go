@@ -24,7 +24,16 @@ func init() {
 	if os.Getenv(parentDeathProbeEnv) == "" {
 		return
 	}
-	cmd := exec.CommandContext(context.Background(), "sleep", "60")
+	if os.Getenv(parentDeathProbeEnv) == "child" {
+		time.Sleep(time.Minute)
+		os.Exit(0)
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		os.Exit(3)
+	}
+	cmd := exec.CommandContext(context.Background(), exe)
+	cmd.Env = append(os.Environ(), parentDeathProbeEnv+"=child")
 	if err := spawnChild(cmd, make(chan struct{})); err != nil {
 		fmt.Fprintln(os.Stderr, "probe-error:", err)
 		os.Exit(3)
@@ -66,7 +75,9 @@ func ProbeParentDeath() error {
 	if err != nil {
 		return err
 	}
-	helper := exec.CommandContext(context.Background(), exe)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	helper := exec.CommandContext(ctx, exe)
 	helper.Env = append(os.Environ(), parentDeathProbeEnv+"=1")
 	helper.Stderr = os.Stderr
 	out, err := helper.StdoutPipe()
@@ -92,7 +103,7 @@ func ProbeParentDeath() error {
 	_ = helper.Process.Kill()
 	_ = helper.Wait()
 	deadline := time.Now().Add(5 * time.Second)
-	for time.Now().Before(deadline) {
+	for ctx.Err() == nil && time.Now().Before(deadline) {
 		if syscall.Kill(pid, 0) != nil {
 			return nil
 		}

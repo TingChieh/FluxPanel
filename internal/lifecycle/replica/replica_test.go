@@ -233,6 +233,12 @@ func TestApplyErasesAbsentLinksAndRefusesStaleReattach(t *testing.T) {
 	if l := linkRowOf(t, db, "c7"); !l.Removed || l.CutoffMS != 0 {
 		t.Fatalf("absent link survived: %+v", l)
 	}
+	if err := s.Confirm("M", "B", "i9", 2, "denied", []lc.LifecycleStatus{{ClientID: "c7", CredentialRemoved: true, DrainState: "complete"}}); err != nil {
+		t.Fatal(err)
+	}
+	if res, err := s.Apply(empty, now+2); err != nil || res.Applied.Runtime != "denied" {
+		t.Fatalf("tombstone replay %+v %v", res, err)
+	}
 	if _, err := s.Apply(applyFor(t, "3", "1", member("1"), nil), now+2); !errors.Is(err, lc.ErrConflict) {
 		t.Fatalf("stale reattach defeated the tombstone: %v", err)
 	}
@@ -296,6 +302,11 @@ func TestLeaseSequenceReplayAndForeignKeys(t *testing.T) {
 		t.Fatal(err)
 	}
 	installed := linkRowOf(t, db, "c7")
+	altered := g
+	altered.OffsetMaxMS = "21"
+	if err := send(altered, now+20); !errors.Is(err, lc.ErrConflict) {
+		t.Fatalf("changed offset accepted: %v", err)
+	}
 	// An identical replay settles without extending the cutoff.
 	if err := send(g, now+5000); err != nil {
 		t.Fatal(err)
@@ -357,7 +368,11 @@ func TestExpireFailsClosedAndOnlyTransportDenialLifts(t *testing.T) {
 		t.Fatalf("expired lease kept its cutoff: %+v", l)
 	}
 	// A fresh matching lease lifts transport-only denial.
-	renewed := grant(enrolled.MeasurementID, "1", "2", now+40000, now+70000)
+	stale := grant(enrolled.MeasurementID, "1", "2", now+40000, now+70000)
+	if _, err := s.Lease(lc.LifecycleLease{LifecyclePeer: apply.Lifecycle.LifecyclePeer, InboundID: "i9", Grants: []lc.LifecycleGrant{stale}}, now+40010); !errors.Is(err, lc.ErrConflict) {
+		t.Fatalf("stale measurement: %v", err)
+	}
+	renewed := grant(s.Measure(now+40000, now+40005).ID, "1", "2", now+40000, now+70000)
 	peer := apply.Lifecycle.LifecyclePeer
 	if _, err := s.Lease(lc.LifecycleLease{LifecyclePeer: peer, InboundID: "i9", Grants: []lc.LifecycleGrant{renewed}}, now+40010); err != nil {
 		t.Fatalf("transport-only denial was not lifted: %v", err)
@@ -366,7 +381,7 @@ func TestExpireFailsClosedAndOnlyTransportDenialLifts(t *testing.T) {
 	if err := s.SetLocalDeny("M", "B", "c7", true, "operator_stop"); err != nil {
 		t.Fatal(err)
 	}
-	later := grant(enrolled.MeasurementID, "1", "3", now+80000, now+110000)
+	later := grant(s.Measure(now+80000, now+80005).ID, "1", "3", now+80000, now+110000)
 	if _, err := s.Lease(lc.LifecycleLease{LifecyclePeer: peer, InboundID: "i9", Grants: []lc.LifecycleGrant{later}}, now+80010); !errors.Is(err, ErrLocalDeny) {
 		t.Fatalf("local stop was lifted by a lease: %v", err)
 	}
@@ -479,5 +494,157 @@ func TestBootRebindWithdrawsEveryGrant(t *testing.T) {
 	}
 	if applied != 0 {
 		t.Fatalf("restart did not force a full resync: applied=%d", applied)
+	}
+	apply.Lifecycle.BootID = "b8"
+	apply.Lifecycle.InitialLeases = []lc.LifecycleGrant{}
+	apply.Digest, _ = apply.ConfigDigest()
+	if _, err = restarted.Apply(apply, now+2000); err != nil {
+		t.Fatal(err)
+	}
+	m := restarted.Measure(now+2000, now+2005)
+	if _, err = restarted.Lease(lc.LifecycleLease{LifecyclePeer: apply.Lifecycle.LifecyclePeer, InboundID: "i9", Grants: []lc.LifecycleGrant{grant(m.ID, "1", "2", now+2010, now+32010)}}, now+2010); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestSnapshotPaginatesWithinInboundAndAuthenticatesFirst(t *testing.T) {
+	s, db := newStore(t, "active")
+	enrolled := enroll(t, s, "r1")
+	peer := enrolled.LifecyclePeer
+	const now = int64(1800000001000)
+	if _, err := s.Apply(applyFor(t, "1", "1", member("1"), nil), now); err != nil {
+		t.Fatal(err)
+	}
+	foreign := peer
+	foreign.BootID = "other"
+	if _, err := s.Snapshot(foreign, now, now+1, ""); err == nil {
+		t.Fatal("foreign boot was accepted")
+	}
+	if m, _ := s.clock.currentMeasurement(); m.ID != enrolled.MeasurementID {
+		t.Error("unauthenticated snapshot displaced the measurement")
+	}
+	if err := db.Exec(`WITH RECURSIVE ids(n) AS (VALUES(10) UNION ALL SELECT n+1 FROM ids WHERE n<521)
+ INSERT INTO replica_member SELECT authority_id,target_id,'c'||n,contract_id,membership,member_revision,window,period,spent,policy,local_deny,deny_reason FROM replica_member,ids`).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Exec(`INSERT INTO replica_link SELECT l.authority_id,l.target_id,l.inbound_id,m.client_id,l.generation,l.removed,l.grant_key,l.lease_seq,l.cutoff_ms,l.issued_ms,l.status FROM replica_link l,replica_member m WHERE m.client_id<>'c7'`).Error; err != nil {
+		t.Fatal(err)
+	}
+	first, err := s.Snapshot(peer, now, now+1, "")
+	if err != nil || first.Next == "" {
+		t.Fatalf("missing page: %v", err)
+	}
+	second, err := s.Snapshot(peer, now+2, now+3, first.Next)
+	if err != nil || second.Next != "" {
+		t.Fatalf("unexpected cursor %q %v", second.Next, err)
+	}
+	seen := map[string]bool{}
+	for _, st := range append(first.Statuses, second.Statuses...) {
+		if seen[st.ClientID] {
+			t.Fatalf("duplicate %s", st.ClientID)
+		}
+		seen[st.ClientID] = true
+	}
+	if len(seen) != 513 {
+		t.Fatalf("only %d of 513 statuses", len(seen))
+	}
+}
+
+func TestExpireWithdrawsSiblingWithLaterCutoff(t *testing.T) {
+	s, db := newStore(t, "active")
+	m := enroll(t, s, "r1")
+	const now = int64(1800000001000)
+	for _, id := range []string{"i1", "i2"} {
+		until := now + 30000
+		if id == "i2" {
+			until = now + 15000
+		}
+		a := applyFor(t, "1", "1", member("1"), []lc.LifecycleGrant{grant(m.MeasurementID, "1", "1", now, until)})
+		a.Lifecycle.InboundID = id
+		a.Digest, _ = a.ConfigDigest()
+		if _, err := s.Apply(a, now); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.Confirm("M", "B", id, 1, "serving", nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	expired, err := s.Expire(now + 15000)
+	if err != nil || len(expired) != 2 {
+		t.Fatalf("sibling expiry %+v %v", expired, err)
+	}
+	var active int
+	if err = db.Raw("SELECT count(*) FROM replica_link WHERE cutoff_ms>0").Scan(&active).Error; err != nil || active != 0 {
+		t.Fatalf("live cutoffs %d %v", active, err)
+	}
+}
+
+func TestLeaseRejectsBackwardClockAfterRefresh(t *testing.T) {
+	s, _ := newStore(t, "active")
+	enrolled := enroll(t, s, "r1")
+	const now = int64(1800000001000)
+	a := applyFor(t, "1", "1", member("1"), []lc.LifecycleGrant{grant(enrolled.MeasurementID, "1", "1", now, now+30000)})
+	if _, err := s.Apply(a, now); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Expire(now + 8000); err != nil {
+		t.Fatal(err)
+	}
+	m := s.Measure(now+1000, now+1010)
+	_, err := s.Lease(lc.LifecycleLease{LifecyclePeer: a.Lifecycle.LifecyclePeer, InboundID: "i9", Grants: []lc.LifecycleGrant{grant(m.ID, "1", "2", now+1020, now+31020)}}, now+1020)
+	if !errors.Is(err, lc.ErrConflict) {
+		t.Fatalf("backward clock extended access: %v", err)
+	}
+}
+
+func TestEnrollFailedProbeLeavesNonceUnused(t *testing.T) {
+	s, _ := newStore(t, "active")
+	probe := parentDeathProbe
+	defer func() { parentDeathProbe = probe }()
+	parentDeathProbe = func() error { return errors.New("unsupported") }
+	if _, err := s.Enroll(lc.LifecycleEnroll{V: 1, AuthorityID: "M", TargetID: "B", Epoch: "4", Nonce: "once", RequestID: "r1", Capability: lc.Capability}, 1800000000000, 1800000000005); !errors.Is(err, lc.ErrRefused) {
+		t.Fatalf("failed probe enrolled: %v", err)
+	}
+	parentDeathProbe = probe
+	enroll(t, s, "r2")
+}
+
+func TestApplyLocalDenialDoesNotRollbackConfig(t *testing.T) {
+	s, _ := newStore(t, "active")
+	enrolled := enroll(t, s, "r1")
+	const now = int64(1800000001000)
+	if _, err := s.Apply(applyFor(t, "1", "1", member("1"), nil), now); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetLocalDeny("M", "B", "c7", true, "manual"); err != nil {
+		t.Fatal(err)
+	}
+	a := applyFor(t, "2", "1", member("1"), []lc.LifecycleGrant{grant(enrolled.MeasurementID, "1", "1", now, now+30000)})
+	if _, err := s.Apply(a, now+5); err != nil {
+		t.Fatal(err)
+	}
+	plan, err := s.Plan("M", "B", "i9", now+10)
+	if err != nil || plan.Generation != 2 || len(plan.Links) != 1 || plan.Links[0].Granted {
+		t.Fatalf("inline grant overrode local stop or lost config: %+v %v", plan, err)
+	}
+}
+
+func TestLeaseCannotLoseActivationToStaleConfirmation(t *testing.T) {
+	s, _ := newStore(t, "active")
+	enrolled := enroll(t, s, "r1")
+	const now = int64(1800000001000)
+	a := applyFor(t, "1", "1", member("1"), nil)
+	if _, err := s.Apply(a, now); err != nil {
+		t.Fatal(err)
+	}
+	plan, err := s.Plan("M", "B", "i9", now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = s.Lease(lc.LifecycleLease{LifecyclePeer: a.Lifecycle.LifecyclePeer, InboundID: "i9", Grants: []lc.LifecycleGrant{grant(enrolled.MeasurementID, "1", "1", now, now+30000)}}, now+5); err != nil {
+		t.Fatal(err)
+	}
+	if err = s.ConfirmPlan(plan, "ready", []lc.LifecycleStatus{{ClientID: "c7", CredentialRemoved: true, DrainState: "complete"}}, nil); !errors.Is(err, lc.ErrConflict) {
+		t.Fatalf("stale confirmation accepted: %v", err)
 	}
 }

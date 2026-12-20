@@ -9,6 +9,7 @@ import (
 	"errors"
 	"strconv"
 	"sync"
+	"time"
 
 	"gorm.io/gorm"
 
@@ -65,6 +66,8 @@ type Clock struct {
 	mu          sync.Mutex
 	measurement *Measurement
 	sequence    int64
+	anchor      time.Time
+	wallMS      int64
 }
 
 func NewClock(bootID string) (*Clock, error) {
@@ -164,4 +167,18 @@ func sameNonce(got, want string) bool {
 func marshal(v any) (string, error) {
 	raw, err := json.Marshal(v)
 	return string(raw), err
+}
+
+// Enforcement time advances at least as fast as the process monotonic clock.
+// A backward step cannot extend a grant, even after a fresh measurement.
+func (c *Clock) enforcementTime(wall int64) int64 {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	now := time.Now()
+	floor := c.wallMS + now.Sub(c.anchor).Milliseconds()
+	if c.anchor.IsZero() || wall > floor {
+		c.wallMS, c.anchor = wall, now
+		return wall
+	}
+	return floor
 }

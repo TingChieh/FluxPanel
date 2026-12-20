@@ -1125,6 +1125,9 @@ func validateFinalMaskJSONSalamander(finalmask string) error {
 func (s *InboundService) AddInbound(inbound *model.Inbound) (*model.Inbound, bool, error) {
 	defer InvalidateSubData()
 	inbound.Id = 0
+	if err := guardInboundPayload(inbound, ""); err != nil {
+		return nil, false, err
+	}
 	if err := normalizeVlessFallbacks(inbound); err != nil {
 		return nil, false, err
 	}
@@ -1768,7 +1771,7 @@ func (s *InboundService) validateUpdatedInboundClients(inbound, existing *model.
 
 func (s *InboundService) UpdateInbound(inbound *model.Inbound) (*model.Inbound, bool, error) {
 	defer InvalidateSubData()
-	if err := guardManagedInbound(int64(inbound.Id)); err != nil {
+	if err := guardInboundPayload(inbound, ""); err != nil {
 		return inbound, false, err
 	}
 	inbound.TrafficResetDay = normalizeTrafficResetDay(inbound.TrafficResetDay)

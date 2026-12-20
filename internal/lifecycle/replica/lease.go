@@ -2,6 +2,7 @@ package replica
 
 import (
 	"encoding/json"
+	"errors"
 
 	"gorm.io/gorm"
 
@@ -24,14 +25,14 @@ func (s *Store) installLeases(tx *gorm.DB, f *Fence, a lc.LifecycleApply, nowMS 
 		return nil
 	}
 	m, ok := s.clock.currentMeasurement()
-	if !ok {
+	if !ok || nowMS < m.ReplyMS || nowMS-m.ReplyMS > MeasurementTTL {
 		return nil
 	}
 	for _, g := range a.Lifecycle.InitialLeases {
 		if g.MeasurementID != m.ID || leaseExpired(g, nowMS) {
 			continue
 		}
-		if err := s.grant(tx, a.Lifecycle.LifecyclePeer, a.Lifecycle.InboundID, g, nowMS); err != nil {
+		if err := s.grant(tx, a.Lifecycle.LifecyclePeer, a.Lifecycle.InboundID, g, nowMS); err != nil && !errors.Is(err, lc.ErrConflict) && !errors.Is(err, ErrLocalDeny) {
 			return err
 		}
 	}
@@ -52,12 +53,8 @@ func (s *Store) Lease(l lc.LifecycleLease, nowMS int64) (lc.LifecycleLease, erro
 		if f.Mode != "active" {
 			return ErrMode
 		}
-		m, ok := s.clock.currentMeasurement()
-		if !ok {
-			return lc.ErrConflict
-		}
 		for _, g := range l.Grants {
-			if g.MeasurementID != m.ID || leaseExpired(g, nowMS) {
+			if leaseExpired(g, nowMS) {
 				return lc.ErrConflict
 			}
 			if err = s.grant(tx, l.LifecyclePeer, l.InboundID, g, nowMS); err != nil {
@@ -123,13 +120,27 @@ func (s *Store) grant(tx *gorm.DB, p lc.LifecyclePeer, inboundID string, g lc.Li
 	}
 	if unsigned(g.LeaseSeq) == row.LeaseSeq {
 		// An identical replay settles without extending the cutoff.
-		if row.CutoffMS != cutoff(g) || row.IssuedMS != unsigned(g.IssuedMS) {
+		if status.Grant == nil || *status.Grant != g || row.CutoffMS != cutoff(g) || row.IssuedMS != unsigned(g.IssuedMS) {
 			return lc.ErrConflict
 		}
 		return nil
 	}
 	status.OffsetMinMS, status.OffsetMaxMS = unsigned(g.OffsetMinMS), unsigned(g.OffsetMaxMS)
-	status.Serving = true
+	measurement, ok := s.clock.currentMeasurement()
+	if !ok || g.MeasurementID != measurement.ID || nowMS < measurement.ReplyMS || nowMS-measurement.ReplyMS > MeasurementTTL {
+		return lc.ErrConflict
+	}
+	effective := s.clock.enforcementTime(nowMS)
+	if effective-nowMS > UncertaintyMS || leaseExpired(g, effective) {
+		return lc.ErrConflict
+	}
+	status.Grant = &g
+	status.Allow, status.Reason = true, "granted"
+	if row.CutoffMS == 0 || member.LocalDeny || !status.Serving {
+		if err := markPending(tx, p.AuthorityID, p.TargetID, g.ClientID); err != nil {
+			return err
+		}
+	}
 	raw, err := marshal(status)
 	if err != nil {
 		return err

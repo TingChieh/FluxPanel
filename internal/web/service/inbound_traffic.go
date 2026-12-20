@@ -445,7 +445,7 @@ func (s *InboundService) autoRenewClients(tx *gorm.DB, mutationBatch *trafficMut
 			Joins("JOIN clients c ON c.id = ci.client_id").
 			Joins("JOIN inbounds i ON i.id = ci.inbound_id").
 			Where("i.node_id IS NULL AND c.account_id IS NULL")).
-		Where("email NOT IN (?)", managedEmailQuery(tx)).
+		Where("lower(email) NOT IN (?)", managedEmailQuery(tx)).
 		Find(&traffics).Error
 	if err != nil {
 		return false, 0, err
@@ -724,6 +724,10 @@ func (s *InboundService) delClientStatsByEmails(tx *gorm.DB, emails []string) er
 }
 
 func (s *InboundService) ResetClientTrafficByEmail(clientEmail string) error {
+	if err := guardManagedClient([]string{clientEmail}); err != nil {
+		return err
+	}
+
 	err := submitTrafficWrite(func() error {
 		return database.GetDB().Transaction(func(tx *gorm.DB) error {
 			if err := adjustGroupBaselinesForRemovedTraffic(tx, []string{clientEmail}); err != nil {
@@ -746,6 +750,10 @@ func (s *InboundService) ResetClientTrafficByEmail(clientEmail string) error {
 }
 
 func (s *InboundService) ResetClientTraffic(id int, clientEmail string) (needRestart bool, err error) {
+	if err := guardManagedClient([]string{clientEmail}, int64(id)); err != nil {
+		return false, err
+	}
+
 	var ownNode *int
 	err = submitTrafficWrite(func() error {
 		var inner error
@@ -896,6 +904,10 @@ func (s *InboundService) resetClientTrafficLocked(id int, clientEmail string) (b
 // ResetAllTraffics zeroes every inbound's counters and brings back the inbounds a traffic
 // cap switched off; left off, every client on them would stay dead.
 func (s *InboundService) ResetAllTraffics() (bool, error) {
+	if err := guardReset(0); err != nil {
+		return false, err
+	}
+
 	var restore []int
 	err := submitTrafficWrite(func() error {
 		db := database.GetDB()
@@ -961,6 +973,10 @@ func (s *InboundService) propagateResetAllTrafficsToNodes() {
 // ResetInboundTraffic zeroes one inbound's counters and brings it back when
 // its own traffic cap was what switched it off.
 func (s *InboundService) ResetInboundTraffic(id int) (bool, error) {
+	if err := guardReset(id); err != nil {
+		return false, err
+	}
+
 	var inbound *model.Inbound
 	var quotaOff bool
 	if err := submitTrafficWrite(func() error {
@@ -1007,6 +1023,10 @@ func (s *InboundService) ResetInboundTraffic(id int) (bool, error) {
 }
 
 func (s *InboundService) DelDepletedClients(id int) (err error) {
+	if err := guardReset(id); err != nil {
+		return err
+	}
+
 	var deletedInbounds []model.Inbound
 	err = runSerializedTx(func(tx *gorm.DB) error {
 		// Collect depleted emails globally — a shared-email row owned by one
@@ -1015,7 +1035,7 @@ func (s *InboundService) DelDepletedClients(id int) (err error) {
 		depletedClause := depletedClientsClause
 		var depletedRows []xray.ClientTraffic
 		if err := tx.Model(xray.ClientTraffic{}).
-			Where(depletedClause, now).
+			Where(depletedClause, now).Where("lower(email) NOT IN (?)", managedEmailQuery(tx)).
 			Find(&depletedRows).Error; err != nil {
 			return err
 		}
@@ -1274,6 +1294,10 @@ func (s *InboundService) GetClientTrafficByEmail(email string) (traffic *xray.Cl
 }
 
 func (s *InboundService) UpdateClientTrafficByEmail(email string, upload int64, download int64) error {
+	if err := guardManagedClient([]string{email}); err != nil {
+		return err
+	}
+
 	return submitTrafficWrite(func() error {
 		db := database.GetDB()
 		err := db.Model(xray.ClientTraffic{}).

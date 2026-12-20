@@ -143,6 +143,14 @@ func (s *ClientService) EmailsByGroup(name string) ([]string, error) {
 }
 
 func (s *ClientService) ResetGroupTraffic(name string) error {
+	var emails []string
+	if err := database.GetDB().Model(&model.ClientRecord{}).Where("group_name=?", strings.TrimSpace(name)).Pluck("email", &emails).Error; err != nil {
+		return err
+	}
+	if err := guardManagedClient(emails); err != nil {
+		return err
+	}
+
 	name = strings.TrimSpace(name)
 	if name == "" {
 		return common.NewError("group name is required")

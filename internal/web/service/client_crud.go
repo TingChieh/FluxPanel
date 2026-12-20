@@ -635,6 +635,10 @@ func applyShadowsocksClientMethod(clients []any, settings map[string]any) {
 }
 
 func (s *ClientService) Update(inboundSvc *InboundService, id int, updated model.Client, inboundFilter ...int) (bool, error) {
+	if err := guardManagedClient([]string{updated.Email}); err != nil {
+		return false, err
+	}
+
 	return s.update(inboundSvc, id, updated, false, inboundFilter)
 }
 

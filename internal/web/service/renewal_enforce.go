@@ -3,7 +3,9 @@ package service
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -14,11 +16,11 @@ import (
 	lc "github.com/TingChieh/FluxPanel/internal/lifecycle"
 	"github.com/TingChieh/FluxPanel/internal/lifecycle/replica"
 	"github.com/TingChieh/FluxPanel/internal/logger"
+	"github.com/TingChieh/FluxPanel/internal/util/wirecodec"
 	"github.com/TingChieh/FluxPanel/internal/xray"
 )
 
-// EnforceRuntime is the runtime surface enforcement needs. A granted link is
-// never removed and re-added, so a sibling edit cannot drop a live session.
+// EnforceRuntime reconciles a managed inbound without disturbing unchanged credentials.
 type EnforceRuntime interface {
 	AddInbound(ctx context.Context, ib *model.Inbound) error
 	DelInbound(ctx context.Context, ib *model.Inbound) error
@@ -36,7 +38,8 @@ type ReplicaEnforcer struct {
 	rt       EnforceRuntime
 	teardown *replica.Teardown
 
-	timerOnce sync.Once
+	mu   sync.Mutex
+	live bool
 }
 
 func NewReplicaEnforcer(store *replica.Store, rt EnforceRuntime, core replica.CoreControl, restartOnDisable bool) (*ReplicaEnforcer, error) {
@@ -53,28 +56,39 @@ func NewReplicaEnforcer(store *replica.Store, rt EnforceRuntime, core replica.Co
 // Enforce applies every outstanding generation. Denials are already durable
 // before any runtime call, and a failure keeps the inbound pending.
 func (e *ReplicaEnforcer) Enforce(ctx context.Context, nowMS int64) error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.live {
+		store, err := ReplicaStore()
+		if err != nil {
+			return err
+		}
+		e.store, e.db = store, database.GetDB()
+	}
 	work, err := e.store.Pending()
 	if err != nil {
 		return err
 	}
+	if len(work) > 0 && e.live {
+		immediate, err := (&SettingService{}).GetRestartXrayOnClientDisable()
+		e.teardown.SetImmediate(err != nil || immediate)
+	}
+	var failures []error
 	for _, w := range work {
 		plan, err := e.store.Plan(w.AuthorityID, w.TargetID, w.InboundID, nowMS)
 		if err != nil {
-			return err
+			failures = append(failures, err)
+			continue
 		}
 		if err = e.enforceOne(ctx, plan, nowMS); err != nil {
 			logger.Warningf("lifecycle enforcement failed for %s/%s: %v", w.TargetID, w.InboundID, err)
-			return err
+			failures = append(failures, err)
 		}
 	}
-	return nil
+	return errors.Join(append(failures, e.runTeardown(ctx, nowMS))...)
 }
 
 func (e *ReplicaEnforcer) enforceOne(ctx context.Context, plan replica.InboundPlan, nowMS int64) error {
-	ib, err := e.localInbound(plan)
-	if err != nil {
-		return err
-	}
 	granted := map[string]bool{}
 	for _, l := range plan.Links {
 		if l.Granted {
@@ -85,41 +99,81 @@ func (e *ReplicaEnforcer) enforceOne(ctx context.Context, plan replica.InboundPl
 	if err != nil {
 		return err
 	}
+	ib, err := e.localInbound(plan, settings)
+	if err != nil {
+		return err
+	}
+	old := *ib
+	b := plan.Apply.Inbound
+	oldBase, _, err := installedSettings(old.Settings, nil)
+	if err != nil {
+		return err
+	}
+	newBase, _, err := installedSettings(settings, nil)
+	if err != nil {
+		return err
+	}
+	rebuild := oldBase != newBase || old.Port != b.Port || old.Listen != b.Listen || old.Protocol != model.Protocol(b.Protocol) || old.StreamSettings != b.StreamSettings || old.Sniffing != b.Sniffing || old.Tag != b.Tag
+	ib.Port, ib.Listen, ib.Protocol, ib.StreamSettings, ib.Sniffing, ib.Tag, ib.Remark = b.Port, b.Listen, model.Protocol(b.Protocol), b.StreamSettings, b.Sniffing, b.Tag, b.Remark
+	ib.TrafficReset, ib.TrafficResetDay = b.TrafficReset, b.TrafficResetDay
 	ib.Settings = settings
 	ib.Enable = plan.Enabled && !plan.Deleted
 	if err = e.db.Model(&model.Inbound{}).Where("id=?", ib.Id).Updates(map[string]any{
-		"settings": ib.Settings, "enable": ib.Enable, "protocol": ib.Protocol, "port": ib.Port,
+		"tag": ib.Tag, "settings": ib.Settings, "enable": ib.Enable, "protocol": ib.Protocol, "port": ib.Port,
 		"listen": ib.Listen, "stream_settings": ib.StreamSettings, "sniffing": ib.Sniffing,
 		"remark": ib.Remark, "traffic_reset": ib.TrafficReset, "traffic_reset_day": ib.TrafficResetDay,
 	}).Error; err != nil {
 		return err
 	}
-	running, present := e.runningEmails(ib.Tag)
+	running, present := e.runningEmails(old.Tag)
+	hashes := map[string]string{}
+	rotated := map[string]bool{}
+	for _, l := range plan.Links {
+		if l.Granted {
+			raw, err := json.Marshal(clients[l.Email])
+			if err != nil {
+				return err
+			}
+			hashes[l.ClientID] = wirecodec.Sha256Hex(raw)
+			rotated[l.Email] = running[l.Email] && hashes[l.ClientID] != l.CredentialHash
+		}
+	}
+	if rebuild && present {
+		if err = e.rt.DelInbound(ctx, &old); err != nil {
+			return e.recoverRemoval(ctx, plan, nowMS, err)
+		}
+		present = false
+	}
 	statuses := make([]lc.LifecycleStatus, 0, len(plan.Links))
 	withdrawn := map[string]bool{}
 	switch {
 	case plan.Deleted || !plan.Enabled:
 		if present {
 			if err = e.rt.DelInbound(ctx, ib); err != nil {
-				return err
+				return e.recoverRemoval(ctx, plan, nowMS, err)
 			}
 		}
 		for _, l := range plan.Links {
-			withdrawn[l.Email] = true
+			withdrawn[l.Email] = running[l.Email]
 		}
 	case !present:
 		if err = e.rt.AddInbound(ctx, ib); err != nil {
+			if rebuild {
+				return e.recoverRemoval(ctx, plan, nowMS, err)
+			}
 			return err
 		}
 	default:
-		for _, l := range plan.Links {
-			if granted[l.Email] || !running[l.Email] {
+		// A rename can leave an old user with no remaining link under that name.
+		for email := range running {
+			if granted[email] && !rotated[email] {
 				continue
 			}
-			if err = e.rt.RemoveUser(ctx, ib, l.Email); err != nil {
-				return err
+			if err = e.rt.RemoveUser(ctx, ib, email); err != nil {
+				return e.recoverRemoval(ctx, plan, nowMS, err)
 			}
-			withdrawn[l.Email] = true
+			withdrawn[email] = !granted[email]
+			delete(running, email)
 		}
 		for _, l := range plan.Links {
 			if !granted[l.Email] || running[l.Email] {
@@ -130,13 +184,22 @@ func (e *ReplicaEnforcer) enforceOne(ctx context.Context, plan replica.InboundPl
 				return lc.ErrInvalid
 			}
 			if err = e.rt.AddUser(ctx, ib, client); err != nil {
-				return err
+				return e.recoverRemoval(ctx, plan, nowMS, err)
 			}
 		}
+	}
+	if r, ok := e.rt.(interface{ RecordLifecycleInbound(*model.Inbound) }); ok && ib.Enable && present {
+		r.RecordLifecycleInbound(ib)
 	}
 	// Verify against the running core, never against the request we sent.
 	after, _ := e.runningEmails(ib.Tag)
 	runtime := "denied"
+	for email := range after {
+		if !granted[email] {
+			e.teardown.Schedule("recovery", nowMS)
+			runtime = "pending"
+		}
+	}
 	serving, awaiting := false, false
 	for _, l := range plan.Links {
 		status := lc.LifecycleStatus{
@@ -150,21 +213,29 @@ func (e *ReplicaEnforcer) enforceOne(ctx context.Context, plan replica.InboundPl
 		if l.Granted && after[l.Email] {
 			serving = true
 		}
-		if !l.Granted && !l.Withdraw && plan.Enabled && !plan.Deleted {
+		if l.Granted && !after[l.Email] {
+			runtime = "pending"
+		}
+		if l.Eligible && !l.Granted {
 			awaiting = true
 		}
-		if l.Withdraw || withdrawn[l.Email] {
+		if l.Withdraw || withdrawn[l.Email] || (l.DrainDueMS > 0 && !l.Granted) {
 			deadline := e.teardown.Withdraw(plan.InboundID+"/"+l.ClientID, nowMS)
 			status.DrainDueMS = decimalInt(deadline)
 			status.DrainState = "pending"
-			e.armTeardown()
 		}
 		if after[l.Email] && !granted[l.Email] {
 			status.CredentialRemoved = false
 			status.DrainState = "unknown"
 			runtime = "pending"
 		}
+		delete(withdrawn, l.Email)
 		statuses = append(statuses, status)
+	}
+	for email, removed := range withdrawn {
+		if removed {
+			e.teardown.Withdraw(plan.InboundID+"/"+email, nowMS)
+		}
 	}
 	if runtime != "pending" {
 		switch {
@@ -174,29 +245,51 @@ func (e *ReplicaEnforcer) enforceOne(ctx context.Context, plan replica.InboundPl
 			runtime = "ready"
 		}
 	}
-	// An immediate deadline restarts now; a coalesced one is left to the
-	// dedicated timer.
-	if _, err := e.teardown.Run(ctx, nowMS); err != nil {
-		logger.Warning("lifecycle teardown failed:", err)
-	}
-	return e.store.Confirm(plan.AuthorityID, plan.TargetID, plan.InboundID, plan.Generation, runtime, statuses)
+	return e.store.ConfirmPlan(plan, runtime, statuses, hashes)
 }
 
-// armTeardown starts the dedicated D7 timer. It is independent of the
-// 30 second restart cron and never postpones an outstanding deadline.
-func (e *ReplicaEnforcer) armTeardown() {
-	e.timerOnce.Do(func() {
-		go func() {
-			ticker := time.NewTicker(time.Second)
-			defer ticker.Stop()
-			for range ticker.C {
-				if _, err := e.teardown.Run(context.Background(), time.Now().UnixMilli()); err != nil {
+func (e *ReplicaEnforcer) recoverRemoval(ctx context.Context, p replica.InboundPlan, now int64, cause error) error {
+	e.teardown.Schedule("recovery", now)
+	return errors.Join(cause, e.store.Confirm(p.AuthorityID, p.TargetID, p.InboundID, p.Generation, "pending", nil), e.runTeardown(ctx, now))
+}
+
+func (e *ReplicaEnforcer) runTeardown(ctx context.Context, now int64) error {
+	ok, err := e.teardown.Run(ctx, now)
+	if err != nil || !ok {
+		return err
+	}
+	return e.store.CompleteDrains()
+}
+
+func (e *ReplicaEnforcer) Start(ctx context.Context) error {
+	e.live = true
+	if err := e.store.BootReset(); err != nil {
+		return err
+	}
+	due, err := e.store.EarliestDrain()
+	if err != nil {
+		return err
+	}
+	if due > 0 {
+		e.teardown.Schedule("restored", due)
+	}
+	go func() {
+		ticker := time.NewTicker(time.Second)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case now := <-ticker.C:
+				e.mu.Lock()
+				if err := e.runTeardown(ctx, now.UnixMilli()); err != nil {
 					logger.Warning("lifecycle teardown failed:", err)
-					return
 				}
+				e.mu.Unlock()
 			}
-		}()
-	})
+		}
+	}()
+	return nil
 }
 
 func (e *ReplicaEnforcer) runningEmails(tag string) (map[string]bool, bool) {
@@ -205,16 +298,19 @@ func (e *ReplicaEnforcer) runningEmails(tag string) (map[string]bool, bool) {
 		if in.Tag != tag {
 			continue
 		}
+		type identity struct {
+			Email string `json:"email"`
+		}
 		var settings struct {
-			Clients []struct {
-				Email string `json:"email"`
-			} `json:"clients"`
+			Clients []identity `json:"clients"`
+			Peers   []identity `json:"peers"`
 		}
 		if json.Unmarshal(in.Settings, &settings) != nil {
 			return emails, true
 		}
-		for _, c := range settings.Clients {
-			emails[c.Email] = true
+		for _, c := range append(settings.Clients, settings.Peers...) {
+			email, _ := xray.SplitInboundIdentity(c.Email)
+			emails[email] = true
 		}
 		return emails, true
 	}
@@ -224,11 +320,33 @@ func (e *ReplicaEnforcer) runningEmails(tag string) (map[string]bool, bool) {
 // localInbound resolves the row that carries an adopted incarnation and
 // creates it on first adoption. An unrelated inbound with the same tag is
 // never hijacked.
-func (e *ReplicaEnforcer) localInbound(plan replica.InboundPlan) (*model.Inbound, error) {
+func (e *ReplicaEnforcer) localInbound(plan replica.InboundPlan, settings string) (*model.Inbound, error) {
+	var emails []string
+	for _, m := range plan.Apply.Lifecycle.Members {
+		emails = append(emails, strings.ToLower(m.Email))
+	}
+	if len(emails) > 0 {
+		var collision bool
+		if err := e.db.Raw("SELECT EXISTS(SELECT 1 FROM clients WHERE lower(email) IN (?) UNION ALL SELECT 1 FROM client_traffics WHERE lower(email) IN (?))", emails, emails).Scan(&collision).Error; err != nil {
+			return nil, err
+		}
+		if collision {
+			return nil, lc.ErrConflict
+		}
+	}
 	if plan.LocalInboundID != nil {
 		var ib model.Inbound
 		if err := e.db.First(&ib, *plan.LocalInboundID).Error; err != nil {
 			return nil, lc.ErrConflict
+		}
+		if ib.Tag != plan.Apply.Inbound.Tag {
+			var count int64
+			if err := e.db.Model(&model.Inbound{}).Where("tag=?", plan.Apply.Inbound.Tag).Count(&count).Error; err != nil {
+				return nil, err
+			}
+			if count > 0 {
+				return nil, lc.ErrConflict
+			}
 		}
 		return &ib, nil
 	}
@@ -241,8 +359,8 @@ func (e *ReplicaEnforcer) localInbound(plan replica.InboundPlan) (*model.Inbound
 		return nil, lc.ErrConflict
 	}
 	ib := &model.Inbound{
-		Remark: b.Remark, Enable: b.Enable, ExpiryTime: parseInt(b.ExpiryTime), Total: parseInt(b.Total),
-		Port: b.Port, Protocol: model.Protocol(b.Protocol), Settings: b.Settings, StreamSettings: b.StreamSettings,
+		Remark: b.Remark, Enable: plan.Enabled && !plan.Deleted, ExpiryTime: parseInt(b.ExpiryTime), Total: parseInt(b.Total),
+		Port: b.Port, Protocol: model.Protocol(b.Protocol), Settings: settings, StreamSettings: b.StreamSettings,
 		Tag: b.Tag, Listen: b.Listen, Sniffing: b.Sniffing, SubSortIndex: b.SubSortIndex, ExcludeFromSub: b.ExcludeFromSub,
 		ShareAddrStrategy: b.ShareAddrStrategy, ShareAddr: b.ShareAddr, DisableFlow: b.DisableFlow,
 		TrafficReset: b.TrafficReset, TrafficResetDay: b.TrafficResetDay,

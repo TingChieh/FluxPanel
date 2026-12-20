@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/TingChieh/FluxPanel/internal/database"
@@ -235,7 +236,7 @@ func TestEnforcementKeepsGrantedCredentialAndRemovesRevokedOne(t *testing.T) {
 }
 
 func TestEnforcementReportsUnconfirmedRemoval(t *testing.T) {
-	store, enforcer, core, _ := enforceFixture(t)
+	store, enforcer, core, restart := enforceFixture(t)
 	const now = int64(1_800_000_001_000)
 	measurement := currentMeasurement(t, store)
 	if _, err := store.Apply(enforceApply(t, "1", "1", true, []lc.LifecycleGrant{enforceGrant(measurement, "1", "1", now, now+30000)}, measurement), now); err != nil {
@@ -258,6 +259,10 @@ func TestEnforcementReportsUnconfirmedRemoval(t *testing.T) {
 	applied, err := store.Applied("M", "B", "i9")
 	if err != nil || applied.Runtime != "pending" {
 		t.Fatalf("unconfirmed denial reported %+v %v", applied, err)
+	}
+	var previous int64
+	if err := database.GetDB().Raw("SELECT applied_generation FROM replica_inbound").Scan(&previous).Error; err != nil || previous != 1 || restart.starts != 1 || restart.stops != 1 {
+		t.Fatalf("unconfirmed removal advanced to %d or skipped recovery %+v %v", previous, restart, err)
 	}
 	statuses, err := store.Statuses("M", "B", "i9")
 	if err != nil || len(statuses) != 1 || statuses[0].CredentialRemoved || statuses[0].DrainState != "unknown" {
@@ -331,4 +336,167 @@ func containsEmail(settings, email string) bool {
 		}
 	}
 	return false
+}
+
+func TestEnforcementSameGenerationTransitions(t *testing.T) {
+	for _, mode := range []string{"late", "expiry", "stop", "rotate", "port"} {
+		t.Run(mode, func(t *testing.T) {
+			s, e, core, restart := enforceFixture(t)
+			const now = int64(1800000001000)
+			id := currentMeasurement(t, s)
+			grants := []lc.LifecycleGrant{enforceGrant(id, "1", "1", now, now+30000)}
+			a := enforceApply(t, "1", "1", true, grants, id)
+			if mode == "late" {
+				a.Lifecycle.InitialLeases = []lc.LifecycleGrant{}
+			}
+			check := func(err error) {
+				t.Helper()
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			_, err := s.Apply(a, now)
+			check(err)
+			check(e.Enforce(t.Context(), now))
+			at := now + 1000
+			switch mode {
+			case "late":
+				if core.clients["cycle"] {
+					t.Fatal("served before lease")
+				}
+				_, err = s.Lease(lc.LifecycleLease{LifecyclePeer: a.Lifecycle.LifecyclePeer, InboundID: "i9", Grants: grants}, at)
+			case "expiry":
+				at = now + 30000
+				_, err = s.Expire(at)
+			case "stop":
+				err = s.SetLocalDeny("M", "B", "c7", true, "manual")
+			default:
+				a.Lifecycle.Generation = "2"
+				if mode == "rotate" {
+					a.Inbound.Settings = strings.Replace(a.Inbound.Settings, "000000000000", "000000000001", 1)
+				} else {
+					a.Inbound.Port++
+				}
+				a.Digest, err = a.ConfigDigest()
+				check(err)
+				_, err = s.Apply(a, at)
+			}
+			check(err)
+			check(e.Enforce(t.Context(), at))
+			got, err := s.Applied("M", "B", "i9")
+			check(err)
+			switch mode {
+			case "late":
+				if got.Runtime != "serving" || len(core.added) != 1 {
+					t.Fatalf("late lease %+v %v", got, core.added)
+				}
+			case "rotate":
+				if len(core.added) != 2 || len(core.removed) != 1 {
+					t.Fatalf("rotation %+v", core)
+				}
+			case "port":
+				if len(core.deleted) != 1 || len(core.inbounds) != 1 {
+					t.Fatalf("port change %+v", core)
+				}
+			default:
+				var settings string
+				check(database.GetDB().Raw("SELECT settings FROM inbounds WHERE tag='t'").Scan(&settings).Error)
+				st, err := s.Statuses("M", "B", "i9")
+				check(err)
+				if got.Runtime != "denied" || len(core.removed) != 1 || containsEmail(settings, "cycle") || restart.starts != 1 || restart.stops != 1 || st[0].DrainState != "complete" {
+					t.Fatalf("withdrawal %+v %+v %+v %+v", got, core, restart, st)
+				}
+			}
+		})
+	}
+}
+
+func TestEnforcementBootResetFiltersBeforeEnrollment(t *testing.T) {
+	s, e, _, _ := enforceFixture(t)
+	const now = int64(1800000001000)
+	id := currentMeasurement(t, s)
+	a := enforceApply(t, "1", "1", true, []lc.LifecycleGrant{enforceGrant(id, "1", "1", now, now+30000)}, id)
+	if _, err := s.Apply(a, now); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.Enforce(t.Context(), now); err != nil {
+		t.Fatal(err)
+	}
+	clock, err := replica.NewClock("new-boot")
+	if err != nil {
+		t.Fatal(err)
+	}
+	db := database.GetDB()
+	restarted, err := replica.New(db, clock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = restarted.BootReset(); err != nil {
+		t.Fatal(err)
+	}
+	var settings string
+	if err = db.Raw("SELECT settings FROM inbounds WHERE tag='t'").Scan(&settings).Error; err != nil || containsEmail(settings, "cycle") || settings == "" {
+		t.Fatalf("stale startup image %s %v", settings, err)
+	}
+	pending, err := restarted.Pending()
+	if err != nil || len(pending) != 1 {
+		t.Fatalf("boot work %+v %v", pending, err)
+	}
+}
+
+func TestEnforcementCoalescedDrainPersistsCompletion(t *testing.T) {
+	s, e, _, core := enforceFixture(t)
+	e.teardown.SetImmediate(false)
+	const now = int64(1800000001000)
+	id := currentMeasurement(t, s)
+	a := enforceApply(t, "1", "1", true, []lc.LifecycleGrant{enforceGrant(id, "1", "1", now, now+30000)}, id)
+	if _, err := s.Apply(a, now); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.Enforce(t.Context(), now); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetLocalDeny("M", "B", "c7", true, "manual"); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.Enforce(t.Context(), now+1000); err != nil {
+		t.Fatal(err)
+	}
+	due, err := s.EarliestDrain()
+	if err != nil || due != now+31000 || core.stops != 0 {
+		t.Fatalf("deadline %d %+v %v", due, core, err)
+	}
+	if err = e.runTeardown(t.Context(), due); err != nil {
+		t.Fatal(err)
+	}
+	st, err := s.Statuses("M", "B", "i9")
+	if err != nil || len(st) != 1 || st[0].DrainState != "complete" || core.starts != 1 {
+		t.Fatalf("completion %+v %+v %v", st, core, err)
+	}
+}
+
+func TestEnforcementRemovesPreviousEmailOnRename(t *testing.T) {
+	s, e, core, _ := enforceFixture(t)
+	const now = int64(1800000001000)
+	id := currentMeasurement(t, s)
+	a := enforceApply(t, "1", "1", true, []lc.LifecycleGrant{enforceGrant(id, "1", "1", now, now+30000)}, id)
+	if _, err := s.Apply(a, now); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.Enforce(t.Context(), now); err != nil {
+		t.Fatal(err)
+	}
+	a = enforceApply(t, "2", "2", true, []lc.LifecycleGrant{enforceGrant(id, "2", "2", now+100, now+30100)}, id)
+	a.Lifecycle.Members[0].Email = "next"
+	a.Inbound.Settings = strings.Replace(a.Inbound.Settings, "cycle", "next", 1)
+	a.Digest, _ = a.ConfigDigest()
+	if _, err := s.Apply(a, now+100); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.Enforce(t.Context(), now+100); err != nil {
+		t.Fatal(err)
+	}
+	if core.clients["cycle"] || !core.clients["next"] {
+		t.Fatalf("rename retained previous credential: %v", core.clients)
+	}
 }

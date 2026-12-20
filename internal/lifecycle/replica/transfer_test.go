@@ -67,7 +67,15 @@ func TestTransferRejectsMismatchedPartAndSweepsExpired(t *testing.T) {
 	}
 	// A transfer that outlived its staging window starts over: a later part
 	// with different bytes is staged instead of conflicting with the stale one.
-	if _, _, err = store.Add(chunkFor(t, payload, 0, 2, "tr2", digest), 1000); err != nil {
+	if _, _, err = store.Add(chunkFor(t, payload, 0, 2, "tr2", digest), 1000); !errors.Is(err, lc.ErrConflict) {
+		t.Fatalf("second concurrent transfer: %v", err)
+	}
+	duplicate := chunkFor(t, payload, 0, 2, "tr", digest)
+	duplicate.Data = chunkFor(t, other, 0, 2, "tr", digest).Data
+	if _, _, err = store.Add(duplicate, 1200); !errors.Is(err, lc.ErrConflict) {
+		t.Fatalf("conflicting retry: %v", err)
+	}
+	if _, _, err = store.Add(chunkFor(t, payload, 0, 2, "tr", digest), 1300); err != nil {
 		t.Fatal(err)
 	}
 	missing, _, err := store.Add(chunkFor(t, other, 0, 2, "tr2", digest), 1000+transferTimeoutMS+1)

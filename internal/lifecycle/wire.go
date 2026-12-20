@@ -66,6 +66,17 @@ func Decode(raw []byte, dst Message) error {
 			return ErrTooLarge
 		}
 	}
+	return decodeStrict(raw, dst)
+}
+
+func DecodeTransfer(raw []byte, dst *LifecycleApply) error {
+	if len(raw) > MaxTransfer {
+		return ErrTooLarge
+	}
+	return decodeStrict(raw, dst)
+}
+
+func decodeStrict(raw []byte, dst Message) error {
 	v := reflect.ValueOf(dst)
 	if v.Kind() != reflect.Pointer || v.IsNil() {
 		return ErrInvalid

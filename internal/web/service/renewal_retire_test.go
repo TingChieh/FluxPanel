@@ -95,3 +95,25 @@ func TestRetirementLeavesUnenrolledAndFencedUnitsAlone(t *testing.T) {
 		})
 	}
 }
+
+func TestRetirementEmptyAndCaseFolded(t *testing.T) {
+	c, i, ib, _ := retireFixture(t, "enrolled", "active")
+	if _, _, err := c.SetClientEnableByEmail(i, "CYCLE", false); !errors.Is(err, ErrManagedByLifecycle) {
+		t.Errorf("enable bypass: %v", err)
+	}
+	if _, err := c.ResetAllTraffics(); !errors.Is(err, ErrManagedByLifecycle) {
+		t.Errorf("reset bypass: %v", err)
+	}
+	if err := database.GetDB().Exec("DELETE FROM replica_link").Error; err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.AddInboundClient(i, ib); !errors.Is(err, ErrManagedByLifecycle) {
+		t.Errorf("empty adoption bypass: %v", err)
+	}
+	if err := database.GetDB().Exec("DROP TABLE replica_link").Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := guardManagedInbound(int64(ib.Id)); err == nil {
+		t.Fatal("failed open on DB error")
+	}
+}

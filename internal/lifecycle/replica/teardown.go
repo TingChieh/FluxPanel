@@ -27,6 +27,7 @@ type Teardown struct {
 	restartOnDisable bool
 	core             CoreControl
 
+	runMu    sync.Mutex
 	mu       sync.Mutex
 	due      map[string]int64
 	earliest int64
@@ -50,6 +51,10 @@ func (t *Teardown) Withdraw(key string, nowMS int64) int64 {
 	if !t.restartOnDisable {
 		deadline = nowMS + 30000
 	}
+	return t.schedule(key, deadline)
+}
+
+func (t *Teardown) schedule(key string, deadline int64) int64 {
 	if existing, ok := t.due[key]; ok && existing <= deadline {
 		return existing
 	}
@@ -63,11 +68,15 @@ func (t *Teardown) Withdraw(key string, nowMS int64) int64 {
 // Run restarts the core when its deadline has arrived. It reports whether a
 // restart happened.
 func (t *Teardown) Run(ctx context.Context, nowMS int64) (bool, error) {
+	t.runMu.Lock()
+	defer t.runMu.Unlock()
 	t.mu.Lock()
 	if t.failed || len(t.due) == 0 || nowMS < t.earliest {
 		t.mu.Unlock()
 		return false, nil
 	}
+	t.due = map[string]int64{}
+	t.earliest = 0
 	t.mu.Unlock()
 	if err := t.core.StopCore(ctx); err != nil {
 		t.mu.Lock()
@@ -81,10 +90,7 @@ func (t *Teardown) Run(ctx context.Context, nowMS int64) (bool, error) {
 		t.mu.Unlock()
 		return false, errors.Join(ErrUnconfirmedDenial, err)
 	}
-	t.mu.Lock()
-	t.due = map[string]int64{}
-	t.earliest = 0
-	t.mu.Unlock()
+
 	return true, nil
 }
 
@@ -94,4 +100,16 @@ func (t *Teardown) Failed() bool {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	return t.failed
+}
+
+func (t *Teardown) Schedule(key string, due int64) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.schedule(key, due)
+}
+
+func (t *Teardown) SetImmediate(on bool) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.restartOnDisable = on
 }

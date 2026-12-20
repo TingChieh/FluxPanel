@@ -36,7 +36,7 @@ func (r *storeRPC) LifecycleApply(_ context.Context, a lc.LifecycleApply) (lc.Li
 	if err != nil {
 		return lc.LifecycleSnapshot{}, err
 	}
-	m := r.store.Measure(r.now, r.now+5)
+	m := r.store.Measure(r.now-10, r.now)
 	return lc.LifecycleSnapshot{
 		LifecyclePeer: a.Lifecycle.LifecyclePeer, MeasurementID: m.ID,
 		ReceiveMS: decimalInt(m.ReceiveMS), ReplyMS: decimalInt(m.ReplyMS),
@@ -82,7 +82,19 @@ func dispatchFixture(t *testing.T) (*RenewalDispatcher, *storeRPC, *replica.Stor
 		1_800_000_001_000, 1_800_000_001_005); err != nil {
 		t.Fatal(err)
 	}
-	return NewRenewalDispatcher(), rpc, store
+	if err = db.Exec("INSERT INTO master_peer VALUES('B',7,'M',4,NULL,0,1)").Error; err != nil {
+		t.Fatal(err)
+	}
+	d := NewRenewalDispatcher()
+	send := true
+	d.now = func() int64 {
+		send = !send
+		if send {
+			return rpc.now + 30
+		}
+		return rpc.now - 20
+	}
+	return d, rpc, store
 }
 
 func desiredApply(t *testing.T, generation, revision string, allow bool) lc.LifecycleApply {
@@ -181,12 +193,27 @@ func TestDispatchSettlesConfirmedGenerationAndIssuesLeases(t *testing.T) {
 	if count != 1 {
 		t.Fatalf("lease refreshed inside its cadence: %d rows", count)
 	}
-	sync(rpc.now + 26000)
+	if err := database.GetDB().Raw("SELECT lease_seq FROM master_lease").Scan(&seq).Error; err != nil || seq != 1 {
+		t.Fatalf("early refresh %d %v", seq, err)
+	}
+	sync(rpc.now + 4000)
 	if err := database.GetDB().Raw("SELECT lease_seq FROM master_lease WHERE client_id='c7'").Scan(&seq).Error; err != nil {
 		t.Fatal(err)
 	}
 	if seq != 2 {
 		t.Fatalf("lease sequence after refresh = %d, want 2", seq)
+	}
+	dispatcher.block("B", "i9")
+	sync(rpc.now + 6000)
+	if err := database.GetDB().Raw("SELECT lease_seq FROM master_lease").Scan(&seq).Error; err != nil || seq != 2 {
+		t.Fatalf("blocked target got lease %d %v", seq, err)
+	}
+	if err := database.GetDB().Exec("UPDATE desired_inbound SET retry_at_ms=0;UPDATE master_peer SET enrolled=0").Error; err != nil {
+		t.Fatal(err)
+	}
+	sync(rpc.now + 6000)
+	if err := database.GetDB().Raw("SELECT lease_seq FROM master_lease").Scan(&seq).Error; err != nil || seq != 2 {
+		t.Fatalf("unenrolled target got lease %d %v", seq, err)
 	}
 }
 
@@ -289,5 +316,69 @@ func TestPairingProvisionsTargetAndFence(t *testing.T) {
 	}
 	if state != "prepaired" || mode != "seeded" {
 		t.Fatalf("fence = %s/%s, want prepaired/seeded", state, mode)
+	}
+}
+
+func TestDispatchReplayAndKeyChange(t *testing.T) {
+	d, r, _ := dispatchFixture(t)
+	a := desiredApply(t, "1", "1", true)
+	m := a.Lifecycle.Members[0]
+	issue := func(at int64) lc.LifecycleGrant {
+		t.Helper()
+		g, ok, err := d.nextGrant("B", a, m, peerClock{MeasurementID: decimalInt(at), OffsetMinMS: -20, OffsetMaxMS: 20}, at)
+		if err != nil || !ok {
+			t.Fatalf("missing grant %v", err)
+		}
+		return g
+	}
+	first := issue(r.now)
+	if retry := issue(r.now + 1000); retry != first {
+		t.Errorf("redated %+v to %+v", first, retry)
+	}
+	if err := database.GetDB().Exec("UPDATE master_lease SET acknowledged=1").Error; err != nil {
+		t.Fatal(err)
+	}
+	m.MemberRevision = "2"
+	if g := issue(r.now + 2000); g.LeaseSeq != "2" || g.MemberRevision != "2" {
+		t.Fatalf("key change %+v", g)
+	}
+}
+
+func TestDispatchRealRTT(t *testing.T) {
+	d, r, _ := dispatchFixture(t)
+	if err := d.PublishDesired(desiredApply(t, "1", "1", true)); err != nil {
+		t.Fatal(err)
+	}
+	r.now += 20
+	start := r.now - 30
+	d.now = func() int64 { v := start; start += 50; return v }
+	if err := d.dispatch(t.Context(), "B", r, r.now-20); err != nil {
+		t.Fatal(err)
+	}
+	if c := d.clock["B"]; c.OffsetMinMS != -20 || c.OffsetMaxMS != 20 {
+		t.Fatalf("50ms RTT 10ms processing: %+v", c)
+	}
+}
+
+func TestPairingRequiresHigherEpochAndDropsOldDeliveries(t *testing.T) {
+	d, r, _ := dispatchFixture(t)
+	if err := d.PublishDesired(desiredApply(t, "1", "1", true)); err != nil {
+		t.Fatal(err)
+	}
+	if err := PairTarget(7, "B", "M", 3, "once", r.now); err == nil {
+		t.Error("epoch downgrade accepted")
+	}
+	if err := PairTarget(7, "B", "M", 5, "once", r.now); err != nil {
+		t.Fatal(err)
+	}
+	if generation, _ := ackOf(t, "B", "i9"); generation != 0 {
+		t.Error("old delivery survived re-pair")
+	}
+	if err := database.GetDB().Exec("UPDATE replica_fence SET pairing_state='fenced'").Error; err != nil {
+		t.Fatal(err)
+	}
+	token := int64(7)
+	if err := PairAuthority("M", "B", 5, "bearer", &token, nil, "next", r.now); err != nil {
+		t.Fatal(err)
 	}
 }

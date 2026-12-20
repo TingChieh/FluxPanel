@@ -14,9 +14,12 @@ import (
 type LinkPlan struct {
 	ClientID string
 	Email    string
-	// Granted means the credential may serve right now.
-	Granted bool
-	Reason  string
+	// Eligible links still need a live grant before serving.
+	Eligible       bool
+	CredentialHash string
+	DrainDueMS     int64
+	Granted        bool
+	Reason         string
 	// Withdraw marks a credential this panel previously served and must now
 	// remove. Only such a link can schedule a D7 restart.
 	Withdraw       bool
@@ -31,10 +34,12 @@ type InboundPlan struct {
 	Apply                            lc.LifecycleApply
 	Links                            []LinkPlan
 	LocalInboundID                   *int64
+	observed                         map[string]linkRow
 }
 
 // Plan reads the committed decision and this panel's fences for one inbound.
 func (s *Store) Plan(authority, target, inbound string, nowMS int64) (InboundPlan, error) {
+	nowMS = s.clock.enforcementTime(nowMS)
 	var out InboundPlan
 	err := s.db.Transaction(func(tx *gorm.DB) error {
 		var row inboundRow
@@ -50,7 +55,9 @@ func (s *Store) Plan(authority, target, inbound string, nowMS int64) (InboundPla
 		if err := tx.Table("replica_link").Where("authority_id=? AND target_id=? AND inbound_id=?", authority, target, inbound).Order("client_id").Find(&links).Error; err != nil {
 			return err
 		}
+		out.observed = make(map[string]linkRow, len(links))
 		for _, l := range links {
+			out.observed[l.ClientID] = l
 			var status LinkStatus
 			if err := json.Unmarshal([]byte(l.Status), &status); err != nil {
 				return err
@@ -63,9 +70,13 @@ func (s *Store) Plan(authority, target, inbound string, nowMS int64) (InboundPla
 			if err := json.Unmarshal([]byte(member.Policy), &m); err != nil {
 				return err
 			}
-			granted := eligible(row, l, m, member, nowMS) && l.CutoffMS > 0 && nowMS-status.OffsetMinMS < l.CutoffMS
-			plan := LinkPlan{ClientID: l.ClientID, Email: status.Email, Granted: granted, Reason: status.Reason, MemberRevision: m.MemberRevision}
-			if !granted && !l.Removed && status.Serving {
+			allowed := eligible(row, l, m, member, nowMS)
+			granted := allowed && l.CutoffMS > 0 && nowMS-status.OffsetMinMS < l.CutoffMS
+			if member.LocalDeny {
+				status.Reason = member.DenyReason
+			}
+			plan := LinkPlan{Eligible: allowed, CredentialHash: status.CredentialHash, DrainDueMS: status.DrainDueMS, ClientID: l.ClientID, Email: status.Email, Granted: granted, Reason: status.Reason, MemberRevision: m.MemberRevision}
+			if !granted && status.Serving {
 				plan.Withdraw = true
 			}
 			out.Links = append(out.Links, plan)

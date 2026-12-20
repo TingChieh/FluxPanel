@@ -3,10 +3,12 @@ package service
 import (
 	"encoding/json"
 	"errors"
+	"strings"
 
 	"gorm.io/gorm"
 
 	"github.com/TingChieh/FluxPanel/internal/database"
+	"github.com/TingChieh/FluxPanel/internal/database/model"
 )
 
 // ErrManagedByLifecycle reports a legacy write to a resource an enrolled
@@ -26,7 +28,7 @@ func managedLifecycleSet(db *gorm.DB) (map[int64]bool, map[string]bool, error) {
 	if err := db.Raw(`SELECT i.local_inbound_id AS local_inbound_id, l.status AS status
 	 FROM replica_inbound i
 	 JOIN replica_fence f ON f.authority_id=i.authority_id AND f.target_id=i.target_id
-	 JOIN replica_link l ON l.authority_id=i.authority_id AND l.target_id=i.target_id AND l.inbound_id=i.inbound_id
+	 LEFT JOIN replica_link l ON l.authority_id=i.authority_id AND l.target_id=i.target_id AND l.inbound_id=i.inbound_id
 	 WHERE f.pairing_state='enrolled' AND f.mode IN ('seeded','active')`).Scan(&rows).Error; err != nil {
 		return nil, nil, err
 	}
@@ -38,7 +40,7 @@ func managedLifecycleSet(db *gorm.DB) (map[int64]bool, map[string]bool, error) {
 			Email string `json:"email"`
 		}
 		if json.Unmarshal([]byte(row.Status), &status) == nil && status.Email != "" {
-			emails[status.Email] = true
+			emails[strings.ToLower(status.Email)] = true
 		}
 	}
 	return inbounds, emails, nil
@@ -48,7 +50,7 @@ func managedLifecycleSet(db *gorm.DB) (map[int64]bool, map[string]bool, error) {
 func guardManagedInbound(ids ...int64) error {
 	inbounds, _, err := managedLifecycleSet(database.GetDB())
 	if err != nil || len(inbounds) == 0 {
-		return nil
+		return err
 	}
 	for _, id := range ids {
 		if inbounds[id] {
@@ -63,10 +65,10 @@ func guardManagedInbound(ids ...int64) error {
 func guardManagedClient(emails []string, inboundIDs ...int64) error {
 	inbounds, managed, err := managedLifecycleSet(database.GetDB())
 	if err != nil || (len(inbounds) == 0 && len(managed) == 0) {
-		return nil
+		return err
 	}
 	for _, email := range emails {
-		if managed[email] {
+		if managed[strings.ToLower(strings.TrimSpace(email))] {
 			return ErrManagedByLifecycle
 		}
 	}
@@ -102,7 +104,44 @@ func int64s(ids []int) []int64 {
 // managedEmailQuery lists the adopted client emails for a legacy job that
 // must skip them instead of refusing a whole batch.
 func managedEmailQuery(db *gorm.DB) *gorm.DB {
-	return db.Raw(`SELECT DISTINCT json_extract(l.status,'$.email') FROM replica_link l
+	return db.Raw(`SELECT DISTINCT lower(json_extract(l.status,'$.email')) FROM replica_link l
 	 JOIN replica_fence f ON f.authority_id=l.authority_id AND f.target_id=l.target_id
 	 WHERE f.pairing_state='enrolled' AND f.mode IN ('seeded','active')`)
+}
+
+func guardReset(id int) error {
+	if id > 0 {
+		return guardManagedInbound(int64(id))
+	}
+	ids, emails, err := managedLifecycleSet(database.GetDB())
+	if err != nil {
+		return err
+	}
+	if len(ids) > 0 || len(emails) > 0 {
+		return ErrManagedByLifecycle
+	}
+	return nil
+}
+
+func guardManagedAccount(id int, emails []string) error {
+	var children []string
+	if err := database.GetDB().Model(&model.ClientRecord{}).Where("account_id=?", id).Pluck("email", &children).Error; err != nil {
+		return err
+	}
+	return guardManagedClient(append(children, emails...))
+}
+
+func guardInboundPayload(ib *model.Inbound, oldEmail string) error {
+	var body struct {
+		Clients []struct {
+			Email string `json:"email"`
+		} `json:"clients"`
+	}
+	emails := []string{oldEmail}
+	if json.Unmarshal([]byte(ib.Settings), &body) == nil {
+		for _, c := range body.Clients {
+			emails = append(emails, c.Email)
+		}
+	}
+	return guardManagedClient(emails, int64(ib.Id))
 }

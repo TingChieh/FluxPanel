@@ -105,6 +105,13 @@ snapshot pull refreshes the measurement between deliveries. `PairTarget` and
 `PairAuthority` are the operator provisioning steps; they create pairing state
 and grant no authority.
 
+The master dispatcher accepts single-body applies below 8 MiB. Sending
+larger transfers from the master is deferred. The node supports receiving
+staged transfers up to 64 MiB. Provisioning does not automate enrollment,
+track peer boot changes or publish a resync. An operator must establish the
+current boot and enrolled peer before dispatching leases. A higher pairing
+epoch clears old desired deliveries and leases on the master.
+
 ## Gates not claimed
 
 - **Usage byte reports.** The node emits no usage reports and the master

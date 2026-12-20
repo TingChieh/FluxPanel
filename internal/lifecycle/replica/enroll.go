@@ -2,11 +2,17 @@ package replica
 
 import (
 	"encoding/json"
+	"sync"
 
 	"gorm.io/gorm"
 
 	lc "github.com/TingChieh/FluxPanel/internal/lifecycle"
+	"github.com/TingChieh/FluxPanel/internal/xray"
 )
+
+var parentDeathProbe = sync.OnceValue(xray.ProbeParentDeath)
+
+func ParentDeathProbe() error { return parentDeathProbe() }
 
 // Enroll consumes a single-use pairing nonce and binds this boot to the peer.
 // An enrolled fence whose recorded boot is stale re-binds only on a node
@@ -15,6 +21,9 @@ import (
 func (s *Store) Enroll(e lc.LifecycleEnroll, receiveMS, replyMS int64) (lc.LifecycleEnrollment, error) {
 	if receiveMS <= 0 || replyMS < receiveMS || e.Capability != lc.Capability {
 		return lc.LifecycleEnrollment{}, lc.ErrInvalid
+	}
+	if ParentDeathProbe() != nil {
+		return lc.LifecycleEnrollment{}, lc.ErrRefused
 	}
 	var reply lc.LifecycleEnrollment
 	err := s.db.Transaction(func(tx *gorm.DB) error {
@@ -86,4 +95,21 @@ func (s *Store) rebindBoot(tx *gorm.DB, e lc.LifecycleEnroll) error {
 		return err
 	}
 	return tx.Exec(`UPDATE replica_link SET cutoff_ms=0 WHERE authority_id=? AND target_id=?`, e.AuthorityID, e.TargetID).Error
+}
+
+// BootReset removes stale credentials from the restart image before the core starts.
+func (s *Store) BootReset() error {
+	return s.db.Transaction(func(tx *gorm.DB) error {
+		const stale = "(authority_id,target_id) IN (SELECT authority_id,target_id FROM replica_fence WHERE boot_id<>?)"
+		for _, q := range []string{
+			"UPDATE replica_link SET cutoff_ms=0 WHERE " + stale,
+			"UPDATE replica_inbound SET applied_generation=0,runtime_status='pending' WHERE " + stale,
+			"UPDATE inbounds SET settings=json_set(settings,'$.clients',json_array()) WHERE id IN (SELECT local_inbound_id FROM replica_inbound WHERE local_inbound_id IS NOT NULL AND " + stale + ")",
+		} {
+			if err := tx.Exec(q, s.BootID()).Error; err != nil {
+				return err
+			}
+		}
+		return nil
+	})
 }

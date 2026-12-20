@@ -207,3 +207,10 @@ func (l *Local) ResetAllTraffics(_ context.Context) error {
 func (l *Local) ResetInboundTraffic(_ context.Context, _ *model.Inbound) error {
 	return nil
 }
+
+// RecordLifecycleInbound updates the running snapshot after all user RPCs succeeded.
+func (l *Local) RecordLifecycleInbound(ib *model.Inbound) {
+	if l.deps.InboundApplied != nil {
+		l.deps.InboundApplied(ib.GenXrayInboundConfig())
+	}
+}

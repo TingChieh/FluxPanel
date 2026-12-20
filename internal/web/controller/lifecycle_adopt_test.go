@@ -19,6 +19,7 @@ import (
 // Adoption must stay behind the enrolled principal: an admin token, a browser
 // session and a stale boot never reach the state machine.
 func TestLifecycleAdoptionOverHTTP(t *testing.T) {
+	t.Setenv("XUI_DB_FOLDER", t.TempDir())
 	engine, a := newAPIAuthTestEngine(t)
 	group := a.authenticatedAPI(engine.Group("/v"))
 	NewClientController(group.Group("/clients"))
@@ -156,6 +157,26 @@ func TestLifecycleAdoptionOverHTTP(t *testing.T) {
 	}
 	if len(applied.Applied) != 1 || applied.Applied[0].Digest != apply.Digest {
 		t.Fatalf("chunked apply did not settle the generation: %+v", applied.Applied)
+	}
+	payload = append(payload, []byte(strings.Repeat(" ", lifecycle.MaxBody))...)
+	chunk.TransferID = "large"
+	chunk.Count = 3
+	chunk.TotalLength = len(payload)
+	chunk.TransferHash = wirecodec.Sha256Hex(payload)
+	for idx := range chunk.Count {
+		chunk.Index = idx
+		chunk.Data = base64.StdEncoding.EncodeToString(payload[idx*lifecycle.MaxPage : min(len(payload), (idx+1)*lifecycle.MaxPage)])
+		raw, err = json.Marshal(chunk)
+		if err != nil {
+			t.Fatal(err)
+		}
+		w = send(http.MethodPost, "node/lifecycle/v1/apply", "node-sync", string(raw), withBoot)
+		if w.Code != 200 && w.Code != 202 {
+			t.Fatalf("large chunk %d: %d %s", idx, w.Code, w.Body.String())
+		}
+	}
+	if err = lifecycle.Decode(w.Body.Bytes(), &applied); err != nil || len(applied.Applied) != 1 || applied.Applied[0].Digest != apply.Digest {
+		t.Fatalf("large apply: %+v %v", applied, err)
 	}
 	var installed int64
 	if err := db.Raw("SELECT count(*) FROM replica_inbound WHERE inbound_id=?", apply.Lifecycle.InboundID).Scan(&installed).Error; err != nil {

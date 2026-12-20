@@ -14,6 +14,7 @@ func TestParentDeathRemovesChild(t *testing.T) {
 	if runtime.GOOS != "linux" {
 		t.Skipf("parent-death cleanup is unsupported on %s", runtime.GOOS)
 	}
+	t.Setenv("PATH", t.TempDir())
 	if err := ProbeParentDeath(); err != nil {
 		t.Fatal(err)
 	}

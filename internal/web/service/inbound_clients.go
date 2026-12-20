@@ -268,6 +268,10 @@ func (s *InboundService) nextAvailableCopiedEmail(originalEmail string, targetID
 }
 
 func (s *InboundService) CopyInboundClients(targetInboundID int, sourceInboundID int, clientEmails []string, flow string) (*CopyClientsResult, bool, error) {
+	if err := guardManagedClient(clientEmails, int64(targetInboundID), int64(sourceInboundID)); err != nil {
+		return nil, false, err
+	}
+
 	result := &CopyClientsResult{
 		Added:   []string{},
 		Skipped: []string{},

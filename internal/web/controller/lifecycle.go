@@ -163,23 +163,26 @@ func validateLifecycle(c *gin.Context) {
 			abortLifecycle(c, path, peer, store, err, lifecycle.LifecycleApply{})
 			return
 		}
+		if err = service.EnforceReplicated(c.Request.Context(), time.Now().UnixMilli()); err != nil {
+			c.AbortWithStatus(http.StatusServiceUnavailable)
+			return
+		}
 		writeLifecycle(c, http.StatusOK, &reply)
 	case *lifecycle.LifecycleApply:
 		applyLifecycle(c, peer, store, *m, receive)
 	case *lifecycle.LifecycleChunk:
-		transfers, terr := service.ReplicaTransfers()
-		if terr != nil {
-			c.AbortWithStatus(http.StatusServiceUnavailable)
-			return
-		}
 		// Never stage bytes for a peer this panel has not adopted.
 		if eerr := store.RequireEnrolled(peer); eerr != nil {
 			abortLifecycle(c, path, peer, store, eerr, lifecycle.LifecycleApply{})
 			return
 		}
+		transfers, terr := service.ReplicaTransfers()
+		if terr != nil {
+			c.AbortWithStatus(http.StatusServiceUnavailable)
+			return
+		}
 		missing, raw, aerr := transfers.Add(*m, receive)
 		if aerr != nil {
-			transfers.Discard(peer.AuthorityID, peer.TargetID, m.TransferID)
 			abortLifecycle(c, path, peer, store, aerr, lifecycle.LifecycleApply{})
 			return
 		}
@@ -189,7 +192,7 @@ func validateLifecycle(c *gin.Context) {
 			return
 		}
 		var assembled lifecycle.LifecycleApply
-		if derr := lifecycle.Decode(raw, &assembled); derr != nil {
+		if derr := lifecycle.DecodeTransfer(raw, &assembled); derr != nil {
 			c.AbortWithStatus(http.StatusUnprocessableEntity)
 			return
 		}
@@ -248,6 +251,9 @@ func applyLifecycle(c *gin.Context, peer lifecycle.LifecyclePeer, store *replica
 	if fresh, serr := store.Statuses(peer.AuthorityID, peer.TargetID, a.Lifecycle.InboundID); serr == nil {
 		statuses = fresh
 	}
+	if len(statuses) > replica.MaxStatusReport {
+		statuses = statuses[:replica.MaxStatusReport]
+	}
 	measurement := store.Measure(receive, time.Now().UnixMilli())
 	reply := lifecycle.LifecycleSnapshot{
 		LifecyclePeer: peer, MeasurementID: measurement.ID,
@@ -281,7 +287,7 @@ func abortLifecycle(c *gin.Context, path string, peer lifecycle.LifecyclePeer, s
 	switch {
 	case errors.Is(err, lifecycle.ErrTooLarge):
 		c.AbortWithStatus(http.StatusRequestEntityTooLarge)
-	case errors.Is(err, errLifecyclePrincipal), errors.Is(err, replica.ErrNotEnrolled), errors.Is(err, replica.ErrFenced):
+	case errors.Is(err, lifecycle.ErrRefused), errors.Is(err, errLifecyclePrincipal), errors.Is(err, replica.ErrNotEnrolled), errors.Is(err, replica.ErrFenced):
 		c.AbortWithStatus(http.StatusForbidden)
 	case errors.Is(err, replica.ErrMode):
 		c.AbortWithStatus(http.StatusServiceUnavailable)

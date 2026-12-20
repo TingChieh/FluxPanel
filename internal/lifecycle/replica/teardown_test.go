@@ -82,3 +82,37 @@ func TestTeardownReportsUnconfirmedDenial(t *testing.T) {
 		t.Fatalf("core restarted after a failed kill: %+v", core)
 	}
 }
+
+type blockingCore struct {
+	recordedCore
+	stopped, release chan struct{}
+}
+
+func (c *blockingCore) StopCore(context.Context) error {
+	c.stops++
+	if c.stops == 1 {
+		close(c.stopped)
+		<-c.release
+	}
+	return nil
+}
+
+func TestTeardownRetainsWithdrawalDuringRestart(t *testing.T) {
+	core := &blockingCore{stopped: make(chan struct{}), release: make(chan struct{})}
+	d, err := NewTeardown(true, core)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d.Withdraw("first", 1000)
+	result := make(chan error, 1)
+	go func() { _, err := d.Run(t.Context(), 1000); result <- err }()
+	<-core.stopped
+	d.Withdraw("next", 1001)
+	close(core.release)
+	if err = <-result; err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := d.Run(t.Context(), 1001); err != nil || !ok || core.stops != 2 || core.starts != 2 {
+		t.Fatalf("lost second withdrawal: %+v %v", core, err)
+	}
+}

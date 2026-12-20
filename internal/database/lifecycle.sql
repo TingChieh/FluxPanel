@@ -400,6 +400,7 @@ CREATE TABLE IF NOT EXISTS master_lease (
     issued_ms INTEGER NOT NULL CHECK(issued_ms > 0),
     until_ms INTEGER NOT NULL CHECK(until_ms > issued_ms),
     measurement_id TEXT NOT NULL CHECK(length(measurement_id) > 0),
+    payload TEXT CHECK(payload IS NULL OR json_valid(payload)),
     acknowledged INTEGER NOT NULL CHECK(acknowledged IN (0,1)),
     PRIMARY KEY(target_id,inbound_id,client_id)
 ) STRICT;

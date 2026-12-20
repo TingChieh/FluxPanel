@@ -29,7 +29,7 @@ func (j *LifecycleDispatchJob) Run() {
 	if manager == nil {
 		return
 	}
-	now := time.Now().UnixMilli()
+
 	for _, target := range targets {
 		nodeID, err := service.TargetNode(target)
 		if err != nil {
@@ -45,7 +45,7 @@ func (j *LifecycleDispatchJob) Run() {
 		if !ok {
 			continue
 		}
-		if err := j.dispatcher.Sync(context.Background(), target, rpc, now); err != nil {
+		if err := j.dispatcher.Sync(context.Background(), target, rpc, time.Now().UnixMilli()); err != nil {
 			logger.Warningf("lifecycle dispatch to %s failed: %v", target, err)
 		}
 	}
