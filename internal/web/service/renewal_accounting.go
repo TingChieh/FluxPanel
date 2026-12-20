@@ -89,24 +89,38 @@ func canOpen(tx *gorm.DB, ms []*RenewalMember, boundary int64) (bool, error) {
 	return true, nil
 }
 
+func carryBoundWindow(tx *gorm.DB, m *RenewalMember, old, current *RenewalContract) error {
+	// The winning window may have opened before this binding. Preserve its
+	// baseline before freezing the old key, leaving detached earnings behind.
+	result := tx.Exec(`INSERT INTO lifecycle_account_contribution
+ (parent_contract_id,parent_period,parent_reset_generation,client_id,window,
+ bind_baseline_up,bind_baseline_down,retained_up,retained_down,membership,bound)
+ SELECT parent_contract_id,?,?,client_id,window,bind_baseline_up,bind_baseline_down,0,0,membership,1
+ FROM lifecycle_account_contribution WHERE parent_contract_id=? AND parent_period=? AND parent_reset_generation=?
+ AND client_id=? AND window=? AND membership=? AND bound=1`,
+		current.Period, current.ParentResetGeneration, old.ContractID, old.Period, old.ParentResetGeneration, m.ClientID, m.Window, m.Membership)
+	if result.Error != nil {
+		return result.Error
+	}
+	if result.RowsAffected != 1 {
+		return errRenewalInvalid
+	}
+	if err := freezeContribution(tx, old, m); err != nil {
+		return err
+	}
+	return tx.Exec(`UPDATE usage_cursor SET receipt=json_set(receipt,'$.Period',?,'$.Generation',?)
+ WHERE client_id=? AND window=? AND membership=? AND closed=0`,
+		current.Period, current.ParentResetGeneration, m.ClientID, m.Window, m.Membership).Error
+}
+
 func (st *shadowState) open(tx *gorm.DB, m *RenewalMember, old *RenewalContract, cmd RenewalCommand, boundary int64, replacement RenewalBytes) error {
 	if boundary > 0 && boundary <= m.Child.CoveredThrough {
 		if err := tx.Exec("UPDATE scheduled_open SET causes=json_insert(causes,'$[#]',?) WHERE client_id=? AND boundary_ms=? AND NOT EXISTS(SELECT 1 FROM json_each(causes) WHERE value=?)", cmd.Action, m.ClientID, boundary, cmd.Action).Error; err != nil {
 			return err
 		}
-		if old.Kind == "account" && old.Period != st.Contracts[m.ContractID].Period {
-			// A reset won this exact boundary. Carry post-open earnings into
-			// the new parent interval without resetting the child a second time.
-			if err := freezeContribution(tx, old, m); err != nil {
-				return err
-			}
-			if err := st.bindContribution(tx, m); err != nil {
-				return err
-			}
-			if err := tx.Exec("UPDATE usage_cursor SET receipt=json_set(receipt,'$.Period',?) WHERE client_id=? AND window=? AND closed=0", st.Contracts[m.ContractID].Period, m.ClientID, m.Window).Error; err != nil {
-				return err
-			}
-			return tx.Exec(`UPDATE lifecycle_account_contribution SET bind_baseline_up=0,bind_baseline_down=0 WHERE parent_contract_id=? AND parent_period=? AND parent_reset_generation=? AND client_id=? AND window=?`, m.ContractID, st.Contracts[m.ContractID].Period, old.ParentResetGeneration, m.ClientID, m.Window).Error
+		current := st.Contracts[m.ContractID]
+		if old.Kind == "account" && (old.Period != current.Period || old.ParentResetGeneration != current.ParentResetGeneration) {
+			return carryBoundWindow(tx, m, old, current)
 		}
 		return nil
 	}
@@ -172,30 +186,23 @@ func (st *shadowState) reset(tx *gorm.DB, c *RenewalContract, m *RenewalMember, 
 		}
 		replacement = cmd.Replacement
 	}
+	parentReset := m == nil && c.Kind == "account"
+	if parentReset && boundary > 0 {
+		// A child opening says nothing about the parent's retained charges.
+		claim := tx.Exec(`INSERT INTO shadow_parent_reset(contract_id,covered_through) VALUES(?,?)
+ ON CONFLICT(contract_id) DO UPDATE SET covered_through=excluded.covered_through
+ WHERE shadow_parent_reset.covered_through<excluded.covered_through`, c.ContractID, boundary)
+		if claim.Error != nil || claim.RowsAffected == 0 {
+			return claim.Error
+		}
+	}
 	if ok, err := canOpen(tx, ms, boundary); err != nil {
 		return err
 	} else if !ok {
 		return database.ErrLifecycleConflict
 	}
 	old := *c
-	if m == nil && c.Kind == "account" {
-		if boundary > 0 {
-			if len(ms) == 0 {
-				return errRenewalInvalid
-			}
-			covered := 0
-			for _, member := range ms {
-				if member.Child.CoveredThrough >= boundary {
-					covered++
-				}
-			}
-			if covered == len(ms) {
-				return nil
-			}
-			if covered > 0 {
-				return database.ErrLifecycleConflict
-			}
-		}
+	if parentReset {
 		if c.ParentResetGeneration == math.MaxInt64 {
 			return errRenewalInvalid
 		}
@@ -244,6 +251,11 @@ func requireFinal(tx *gorm.DB, m *RenewalMember) error {
 
 func (st *shadowState) move(tx *gorm.DB, c *RenewalContract, m *RenewalMember, cmd RenewalCommand, now int64) error {
 	own := st.Contracts[m.Child.Standalone]
+	dest := st.Contracts[cmd.Destination]
+	// Check on both sides of the drain. V1 has only one activation tuple.
+	if (cmd.Action == "move" || cmd.Action == "relink") && dest != nil && dest != own && own.ActivationPeriod != nil && dest.ActivationPeriod != nil {
+		return database.ErrLifecycleConflict
+	}
 	if cmd.Action == "purge" {
 		terminal := c.Mode == "none" && len(c.Stops) == 1 || c.Mode != "none" && c.Cap > 0 && c.Cap == c.Spent && len(c.Stops) == 2 && hasStop(c.Stops, lc.CapExhausted)
 		if !terminal || c != own || !hasStop(c.Stops, lc.Expiry) || c.EndMS <= 0 || c.EndMS > now || len(m.Stops) != 0 || m.Child.Barrier || !cmd.reviewed() {
@@ -277,6 +289,9 @@ func (st *shadowState) move(tx *gorm.DB, c *RenewalContract, m *RenewalMember, c
 	if err := tx.Exec("UPDATE lifecycle_binding SET closed=1 WHERE client_id=? AND membership=?", m.ClientID, m.Membership).Error; err != nil {
 		return err
 	}
+	if err := tx.Exec("UPDATE usage_cursor SET closed=1 WHERE client_id=? AND membership=? AND closed=0", m.ClientID, m.Membership).Error; err != nil {
+		return err
+	}
 	m.Child.Barrier = false
 	if cmd.Action == "delete" || cmd.Action == "purge" {
 		if err := adjustGroupBaselinesForRemovedTraffic(tx, []string{m.Child.Email}); err != nil {
@@ -287,7 +302,6 @@ func (st *shadowState) move(tx *gorm.DB, c *RenewalContract, m *RenewalMember, c
 		m.ClientRowID = nil
 		return nil
 	}
-	dest := st.Contracts[cmd.Destination]
 	if dest == nil || dest.Deleted || dest.quarantined() || dest.Revision != cmd.DestinationRevision || dest != own && dest.Kind != "account" || m.Membership == math.MaxInt64 {
 		return database.ErrLifecycleConflict
 	}

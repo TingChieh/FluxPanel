@@ -3,6 +3,7 @@ package service
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"testing"
 
 	"github.com/TingChieh/FluxPanel/internal/database"
@@ -128,5 +129,106 @@ func TestShadowAmbiguousActivationCannotBeReleasedByRepair(t *testing.T) {
 	cmd.Reason, cmd.Evidence = "review", "ticket"
 	if _, err := s.Apply(t0, cmd); !errors.Is(err, database.ErrLifecycleConflict) {
 		t.Fatalf("ambiguous release %v", err)
+	}
+}
+
+func TestShadowMoveRejectsDualDelayedActivation(t *testing.T) {
+	for _, duringDrain := range []bool{false, true} {
+		seed := parentSeed()
+		seed.Members[0].ContractID = "p"
+		seed.Contracts[0].RenewalDeadline = RenewalDeadline{DelayedMS: 60000, ActivationVersion: 1, ActivationPeriod: new(int64(1))}
+		if !duringDrain {
+			seed.Contracts[1].RenewalDeadline = seed.Contracts[0].RenewalDeadline
+		}
+		s := shadowFixture(t, seed, t0-10)
+		u := observed("A", 0, 0, 1, 0, 0, 0, 0, true)
+		u.ActivationPeriod, u.ActivationVersion = new("1"), "1"
+		receive(t, s, t0-1, u)
+		cmd := action(t, s, "move", "begin")
+		cmd.Destination = "parent"
+		cmd.DestinationRevision = 1
+		if duringDrain {
+			applyShadow(t, s, t0-1, cmd)
+			confirmAll(t, s, 1)
+			change := parentCommand(t, s, "deadline", "delay")
+			change.End = -60000
+			out := applyShadow(t, s, t0-1, change)
+			cmd.ID, cmd.MemberRevision, cmd.DestinationRevision = "finish", cmd.MemberRevision+1, out.Revision
+			cmd.Reason, cmd.Evidence = "move", "settled"
+			cmd.Sources = seed.Members[0].Sources
+			cmd.Sources[0].Stream = "second"
+		}
+		if _, err := s.Apply(t0-1, cmd); !errors.Is(err, database.ErrLifecycleConflict) {
+			t.Fatalf("duringDrain=%v: dual activation accepted: %v", duringDrain, err)
+		}
+		m := shadowStateAt(t, s).Members[0]
+		if m.ContractID != "p" || m.Membership != 1 || m.Child.Barrier != duringDrain {
+			t.Fatalf("changed binding %+v", m)
+		}
+	}
+}
+
+func TestShadowRemovalHintsPrunedAfterAck(t *testing.T) {
+	seed := parentSeed()
+	addShadowSibling(&seed, "second")
+	seed.Members[1].Stops = []RenewalStop{{Reason: lc.MigrationLegacy, Scope: "member", Since: 1, Actor: "seed"}}
+	s := shadowFixture(t, seed, t0-10)
+	applyShadow(t, s, t0-1, action(t, s, "stop", "changed"))
+	initial := confirmAll(t, s, 1)[0].Lifecycle
+	if len(initial.Removed) != 1 || initial.Removed[0].ClientID != "second" || initial.Removed[0].RemovedAtGeneration != "1" {
+		t.Fatalf("lost unacknowledged hint %+v", initial.Removed)
+	}
+	applyShadow(t, s, t0-1, action(t, s, "resume", "changed-again"))
+	next := confirmAll(t, s, 1)[0].Lifecycle
+	if len(next.Removed) != 0 || len(next.Members) != 1 || next.Members[0].ClientID != "m" {
+		t.Fatalf("resurrected acknowledged hint or member %+v", next)
+	}
+}
+
+func TestShadowRemovalHintsKeepNewest1024(t *testing.T) {
+	s := shadowFixture(t, replaySeed(t0, "A"), t0-10)
+	rows, err := s.Pending()
+	if err != nil || len(rows) != 1 {
+		t.Fatalf("pending %+v %v", rows, err)
+	}
+	// Restore a full, valid unacknowledged history without 1024 SQLite moves.
+	var full lc.LifecycleApply
+	if err = lc.Decode(rows[0].Content, &full); err != nil {
+		t.Fatal(err)
+	}
+	full.Lifecycle.Generation = "10"
+	for i := range 1024 {
+		generation := "10"
+		if i < 2 {
+			generation = "9"
+		}
+		full.Lifecycle.Removed = append(full.Lifecycle.Removed, lc.LifecycleRemoval{ClientID: fmt.Sprintf("old-%04d", i), RemovedAtGeneration: generation})
+	}
+	full.Digest, err = full.ConfigDigest()
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := json.Marshal(full)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = lc.Decode(raw, &lc.LifecycleApply{}); err != nil {
+		t.Fatal(err)
+	}
+	if err = s.db.Exec("UPDATE desired_inbound SET generation=10,digest=?,content=?", full.Digest, raw).Error; err != nil {
+		t.Fatal(err)
+	}
+	applyShadow(t, s, t0-1, action(t, s, "delete", "withdraw"))
+	got := confirmAll(t, s, 1)[0].Lifecycle
+	if len(got.Removed) != 1024 || len(got.Members) != 0 || got.Removed[0] != (lc.LifecycleRemoval{ClientID: "m", RemovedAtGeneration: "11"}) {
+		t.Fatalf("bad truncation %d hints, %d members", len(got.Removed), len(got.Members))
+	}
+	for i, r := range got.Removed[1:] {
+		if i >= 1 {
+			i++
+		}
+		if r != full.Lifecycle.Removed[i] {
+			t.Fatalf("wrong removal retained: %+v want %+v", r, full.Lifecycle.Removed[i])
+		}
 	}
 }

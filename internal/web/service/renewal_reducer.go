@@ -141,7 +141,7 @@ func (st *shadowState) evaluate(tx *gorm.DB, now int64, actor string, ids ...str
 	return nil
 }
 
-func (st *shadowState) blocked(c *RenewalContract) bool {
+func (st *shadowState) blocked(c *RenewalContract, confirmedParentCatchUp bool) bool {
 	if c.Deleted || c.quarantined() || hasStop(c.Stops, lc.Manual) {
 		return true
 	}
@@ -151,7 +151,7 @@ func (st *shadowState) blocked(c *RenewalContract) bool {
 			return true
 		}
 		// D11 counts configured links even on disabled or unreachable nodes.
-		if len(m.Sources) > 0 && !hasStop(m.Stops, lc.Manual) {
+		if len(m.Sources) > 0 && (confirmedParentCatchUp || !hasStop(m.Stops, lc.Manual)) {
 			active = true
 		}
 	}
@@ -162,7 +162,9 @@ func (st *shadowState) purchase(tx *gorm.DB, c *RenewalContract, cmd RenewalComm
 	d := c.diagnose(now, cmd.Actor)
 	preview := RenewalPreview{c.Revision, c.Period, c.EndMS, d.Steps}
 	out.Preview = preview
-	eligible := d.Steps > 0 && (c.Armed || cmd.OneTime) && !st.blocked(c) && !hasStop(c.Stops, lc.CapExhausted) && !hasStop(c.Stops, lc.TruncatedCatchUp)
+	// An explicit parent purchase leaves every child's manual stop intact.
+	confirmedParent := c.Kind == "account" && cmd.Action == "catch-up" && cmd.Confirm != nil
+	eligible := d.Steps > 0 && (c.Armed || cmd.OneTime) && !st.blocked(c, confirmedParent) && !hasStop(c.Stops, lc.CapExhausted) && !hasStop(c.Stops, lc.TruncatedCatchUp)
 	if cmd.Confirm != nil && (!eligible || *cmd.Confirm != preview) || cmd.Confirm == nil && cmd.Action != "tick" && (eligible || cmd.OneTime || cmd.Action == "resume" && hasStop(c.Stops, lc.Expiry)) {
 		return database.ErrLifecycleConflict
 	}
@@ -328,7 +330,7 @@ func (st *shadowState) reduce(tx *gorm.DB, c *RenewalContract, m *RenewalMember,
 			if cmd.Confirm != nil || !stop && own.EndMS != 0 && own.EndMS <= now {
 				return database.ErrLifecycleConflict
 			}
-			if !stop && c.EndMS > 0 && c.EndMS <= now && st.blocked(c) {
+			if !stop && c.EndMS > 0 && c.EndMS <= now && st.blocked(c, false) {
 				return database.ErrLifecycleConflict
 			}
 			m.stop(lc.Manual, stop, cmd.Actor)

@@ -125,7 +125,9 @@ func (st *shadowState) publish(tx *gorm.DB, in *RenewalInbound) error {
 			return err
 		}
 		for _, r := range last.Lifecycle.Removed {
-			removed[r.ClientID] = r.RemovedAtGeneration
+			if unsigned(r.RemovedAtGeneration) > previous.AckGeneration {
+				removed[r.ClientID] = r.RemovedAtGeneration
+			}
 		}
 		for _, member := range last.Lifecycle.Members {
 			removed[member.ClientID] = cfg.Generation
@@ -136,7 +138,9 @@ func (st *shadowState) publish(tx *gorm.DB, in *RenewalInbound) error {
 			continue
 		}
 		if m.Deleted || m.Child.Barrier || m.quarantined() || st.Contracts[m.ContractID].quarantined() {
-			if removed[m.ClientID] == "" {
+			// After the initial projection only a previously present link
+			// creates a hint. Never recreate an ACKed or compacted removal.
+			if previous.Generation == 0 {
 				removed[m.ClientID] = cfg.Generation
 			}
 			continue
@@ -158,6 +162,13 @@ func (st *shadowState) publish(tx *gorm.DB, in *RenewalInbound) error {
 	}
 	for id, g := range removed {
 		cfg.Removed = append(cfg.Removed, lc.LifecycleRemoval{ClientID: id, RemovedAtGeneration: g})
+	}
+	const maxRemovalHints = 1024
+	if len(cfg.Removed) > maxRemovalHints {
+		slices.SortFunc(cfg.Removed, func(a, b lc.LifecycleRemoval) int {
+			return cmp.Or(cmp.Compare(unsigned(b.RemovedAtGeneration), unsigned(a.RemovedAtGeneration)), cmp.Compare(a.ClientID, b.ClientID))
+		})
+		cfg.Removed = cfg.Removed[:maxRemovalHints]
 	}
 	slices.SortFunc(cfg.Removed, func(a, b lc.LifecycleRemoval) int { return cmp.Compare(a.ClientID, b.ClientID) })
 	var err error

@@ -141,6 +141,9 @@ func (s *RenewalShadow) Close() error {
 }
 
 func (s *RenewalShadow) seed(tx *gorm.DB, now int64, seed RenewalSeed) error {
+	if err := tx.Exec("CREATE TABLE shadow_parent_reset(contract_id TEXT PRIMARY KEY, covered_through INTEGER NOT NULL CHECK(covered_through>0)) STRICT").Error; err != nil {
+		return err
+	}
 	if err := tx.Exec("INSERT INTO cutover_unit VALUES('replay','shadow','','','{}',?,'{}')", decimal(now)).Error; err != nil {
 		return err
 	}

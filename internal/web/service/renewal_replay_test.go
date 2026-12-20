@@ -27,7 +27,7 @@ func replaySeed(end int64, targets ...string) RenewalSeed {
 	return seed
 }
 
-func shadowFixture(t *testing.T, seed RenewalSeed, at int64) *RenewalShadow {
+func shadowFixture(t testing.TB, seed RenewalSeed, at int64) *RenewalShadow {
 	t.Helper()
 	s, err := NewRenewalShadow("master", 4, at, seed)
 	if err != nil {
