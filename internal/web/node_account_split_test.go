@@ -34,6 +34,7 @@ type nodeRetagOp struct {
 }
 
 type nodeLocalSpyRuntime struct {
+	runtime.DisabledLifecycle
 	mu           sync.Mutex
 	ops          []nodeRetagOp
 	failAddEmail string

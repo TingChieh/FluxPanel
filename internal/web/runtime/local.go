@@ -33,6 +33,7 @@ type CoreInbounds interface {
 }
 
 type Local struct {
+	DisabledLifecycle
 	deps LocalDeps
 	mu   sync.Mutex
 }

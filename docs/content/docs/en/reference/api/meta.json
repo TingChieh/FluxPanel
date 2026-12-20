@@ -15,6 +15,7 @@
     "subscription-balancers",
     "hosts",
     "nodes",
+    "node-lifecycle-v1",
     "access-audit",
     "websocket"
   ]

@@ -12,6 +12,9 @@ export type ProcessState = z.infer<typeof ProcessStateSchema>;
 export const ProtocolSchema = z.string();
 export type Protocol = z.infer<typeof ProtocolSchema>;
 
+export const StopReasonSchema = z.string();
+export type StopReason = z.infer<typeof StopReasonSchema>;
+
 export const addrFamilySchema = z.number().int();
 export type addrFamily = z.infer<typeof addrFamilySchema>;
 
@@ -1032,6 +1035,306 @@ export const LandingAliasSaveRequestSchema = z.object({
   aliases: z.array(z.lazy(() => LandingAliasSchema)),
 });
 export type LandingAliasSaveRequest = z.infer<typeof LandingAliasSaveRequestSchema>;
+
+export const LifecycleAppliedSchema = z.strictObject({
+  digest: z.string().regex(/^[a-f0-9]{64}$/),
+  generation: z.string().regex(/^[1-9][0-9]{0,18}$/),
+  inboundId: z.string(),
+  runtime: z.enum(['pending', 'ready', 'serving', 'denied']),
+});
+export type LifecycleApplied = z.infer<typeof LifecycleAppliedSchema>;
+
+export const LifecycleApplySchema = z.strictObject({
+  digest: z.string().regex(/^[a-f0-9]{64}$/),
+  inbound: z.lazy(() => LifecycleInboundSchema),
+  lifecycle: z.lazy(() => LifecycleConfigSchema),
+});
+export type LifecycleApply = z.infer<typeof LifecycleApplySchema>;
+
+export const LifecycleChildSchema = z.strictObject({
+  activationPeriod: z.string().regex(/^[1-9][0-9]{0,18}$/).nullable(),
+  activationVersion: z.string().regex(/^(0|[1-9][0-9]{0,18})$/),
+  delayedMs: z.string().regex(/^(0|[1-9][0-9]{0,18})$/),
+  endMs: z.string().regex(/^(0|[1-9][0-9]{0,18})$/),
+  quotaBytes: z.string().regex(/^(0|[1-9][0-9]{0,18})$/),
+  spent: z.string().regex(/^(0|[1-9][0-9]{0,18})$/),
+});
+export type LifecycleChild = z.infer<typeof LifecycleChildSchema>;
+
+export const LifecycleChunkSchema = z.strictObject({
+  authorityId: z.string(),
+  bootId: z.string(),
+  count: z.number().int(),
+  data: z.string(),
+  digest: z.string().regex(/^[a-f0-9]{64}$/),
+  epoch: z.string().regex(/^[1-9][0-9]{0,18}$/),
+  generation: z.string().regex(/^[1-9][0-9]{0,18}$/),
+  inboundId: z.string(),
+  index: z.number().int(),
+  targetId: z.string(),
+  totalLength: z.number().int(),
+  transferHash: z.string().regex(/^[a-f0-9]{64}$/),
+  transferId: z.string(),
+  v: z.number().int().min(1).max(1),
+});
+export type LifecycleChunk = z.infer<typeof LifecycleChunkSchema>;
+
+export const LifecycleConfigSchema = z.strictObject({
+  authorityId: z.string(),
+  bootId: z.string(),
+  enableEpoch: z.string().regex(/^[1-9][0-9]{0,18}$/),
+  enabled: z.boolean(),
+  epoch: z.string().regex(/^[1-9][0-9]{0,18}$/),
+  generation: z.string().regex(/^[1-9][0-9]{0,18}$/),
+  inboundId: z.string(),
+  initialLeases: z.array(z.lazy(() => LifecycleGrantSchema)),
+  members: z.array(z.lazy(() => LifecycleMemberSchema)),
+  operation: z.enum(['replace', 'delete']),
+  removed: z.array(z.lazy(() => LifecycleRemovalSchema)),
+  targetId: z.string(),
+  v: z.number().int().min(1).max(1),
+});
+export type LifecycleConfig = z.infer<typeof LifecycleConfigSchema>;
+
+export const LifecycleConflictSchema = z.strictObject({
+  authorityId: z.string(),
+  bootId: z.string(),
+  clientId: z.string(),
+  epoch: z.string().regex(/^[1-9][0-9]{0,18}$/),
+  generation: z.string().regex(/^[1-9][0-9]{0,18}$/),
+  inboundId: z.string(),
+  memberRevision: z.string().regex(/^[1-9][0-9]{0,18}$/),
+  targetId: z.string(),
+  v: z.number().int().min(1).max(1),
+});
+export type LifecycleConflict = z.infer<typeof LifecycleConflictSchema>;
+
+export const LifecycleEnrollSchema = z.strictObject({
+  authorityId: z.string(),
+  capability: z.enum(['client-lifecycle-v1']),
+  epoch: z.string().regex(/^[1-9][0-9]{0,18}$/),
+  nonce: z.string(),
+  requestId: z.string(),
+  targetId: z.string(),
+  v: z.number().int().min(1).max(1),
+});
+export type LifecycleEnroll = z.infer<typeof LifecycleEnrollSchema>;
+
+export const LifecycleEnrollmentSchema = z.strictObject({
+  authorityId: z.string(),
+  bootId: z.string(),
+  capability: z.enum(['client-lifecycle-v1']),
+  epoch: z.string().regex(/^[1-9][0-9]{0,18}$/),
+  measurementId: z.string(),
+  receiveMs: z.string().regex(/^[1-9][0-9]{0,18}$/),
+  replyMs: z.string().regex(/^[1-9][0-9]{0,18}$/),
+  requestId: z.string(),
+  targetId: z.string(),
+  v: z.number().int().min(1).max(1),
+});
+export type LifecycleEnrollment = z.infer<typeof LifecycleEnrollmentSchema>;
+
+export const LifecycleFinalAckSchema = z.strictObject({
+  clientId: z.string(),
+  committedFinalSeq: z.string().regex(/^[1-9][0-9]{0,18}$/),
+  sourceId: z.string(),
+  streamId: z.string(),
+  window: z.string().regex(/^(0|[1-9][0-9]{0,18})$/),
+});
+export type LifecycleFinalAck = z.infer<typeof LifecycleFinalAckSchema>;
+
+export const LifecycleGrantSchema = z.strictObject({
+  clientId: z.string(),
+  enableEpoch: z.string().regex(/^[1-9][0-9]{0,18}$/),
+  issuedMs: z.string().regex(/^[1-9][0-9]{0,18}$/),
+  leaseSeq: z.string().regex(/^[1-9][0-9]{0,18}$/),
+  measurementId: z.string(),
+  memberRevision: z.string().regex(/^[1-9][0-9]{0,18}$/),
+  membership: z.string().regex(/^[1-9][0-9]{0,18}$/),
+  offsetMaxMs: z.string().regex(/^(0|-?([1-9][0-9]{0,2}|1[0-9]{3}|2000))$/),
+  offsetMinMs: z.string().regex(/^(0|-?([1-9][0-9]{0,2}|1[0-9]{3}|2000))$/),
+  untilMs: z.string().regex(/^[1-9][0-9]{0,18}$/),
+  window: z.string().regex(/^(0|[1-9][0-9]{0,18})$/),
+});
+export type LifecycleGrant = z.infer<typeof LifecycleGrantSchema>;
+
+export const LifecycleHourSchema = z.strictObject({
+  down: z.string().regex(/^(0|[1-9][0-9]{0,18})$/),
+  inboundId: z.string().nullable(),
+  landingTag: z.string(),
+  startMs: z.string().regex(/^(0|[1-9][0-9]{0,18})$/),
+  up: z.string().regex(/^(0|[1-9][0-9]{0,18})$/),
+});
+export type LifecycleHour = z.infer<typeof LifecycleHourSchema>;
+
+export const LifecycleInboundSchema = z.strictObject({
+  disableFlow: z.boolean(),
+  enable: z.boolean(),
+  excludeFromSub: z.boolean(),
+  expiryTime: z.string().regex(/^(0|[1-9][0-9]{0,18})$/),
+  listen: z.string(),
+  port: z.number().int(),
+  preserveClientTraffic: z.boolean(),
+  protocol: z.enum(['vless', 'vmess', 'trojan', 'shadowsocks', 'hysteria', 'wireguard', 'masque']),
+  remark: z.string(),
+  settings: z.string(),
+  shareAddr: z.string(),
+  shareAddrStrategy: z.enum(['node', 'listen', 'custom']),
+  sniffing: z.string(),
+  streamSettings: z.string(),
+  subSortIndex: z.number().int(),
+  tag: z.string(),
+  total: z.string().regex(/^(0|[1-9][0-9]{0,18})$/),
+  trafficReset: z.enum(['never', 'hourly', 'daily', 'weekly', 'monthly']),
+  trafficResetDay: z.number().int(),
+});
+export type LifecycleInbound = z.infer<typeof LifecycleInboundSchema>;
+
+export const LifecycleLeaseSchema = z.strictObject({
+  authorityId: z.string(),
+  bootId: z.string(),
+  epoch: z.string().regex(/^[1-9][0-9]{0,18}$/),
+  grants: z.array(z.lazy(() => LifecycleGrantSchema)),
+  inboundId: z.string(),
+  targetId: z.string(),
+  v: z.number().int().min(1).max(1),
+});
+export type LifecycleLease = z.infer<typeof LifecycleLeaseSchema>;
+
+export const LifecycleMemberSchema = z.strictObject({
+  activationPeriod: z.string().regex(/^[1-9][0-9]{0,18}$/).nullable(),
+  activationVersion: z.string().regex(/^(0|[1-9][0-9]{0,18})$/),
+  allow: z.boolean(),
+  armed: z.boolean(),
+  child: z.lazy(() => LifecycleChildSchema).nullable(),
+  clientId: z.string(),
+  contractId: z.string(),
+  delayedMs: z.string().regex(/^(0|[1-9][0-9]{0,18})$/),
+  email: z.string(),
+  endMs: z.string().regex(/^(0|[1-9][0-9]{0,18})$/),
+  kind: z.enum(['standalone', 'account']),
+  memberRevision: z.string().regex(/^[1-9][0-9]{0,18}$/),
+  membership: z.string().regex(/^[1-9][0-9]{0,18}$/),
+  owner: z.enum(['master']),
+  period: z.string().regex(/^[1-9][0-9]{0,18}$/),
+  policy: z.lazy(() => LifecyclePolicySchema),
+  revision: z.string().regex(/^[1-9][0-9]{0,18}$/),
+  stops: z.array(z.lazy(() => LifecycleStopSchema)),
+  window: z.string().regex(/^(0|[1-9][0-9]{0,18})$/),
+});
+export type LifecycleMember = z.infer<typeof LifecycleMemberSchema>;
+
+export const LifecycleMissingSchema = z.strictObject({
+  authorityId: z.string(),
+  bootId: z.string(),
+  epoch: z.string().regex(/^[1-9][0-9]{0,18}$/),
+  missing: z.array(z.number().int()),
+  targetId: z.string(),
+  transferId: z.string(),
+  v: z.number().int().min(1).max(1),
+});
+export type LifecycleMissing = z.infer<typeof LifecycleMissingSchema>;
+
+export const LifecyclePeerSchema = z.strictObject({
+  authorityId: z.string(),
+  bootId: z.string(),
+  epoch: z.string().regex(/^[1-9][0-9]{0,18}$/),
+  targetId: z.string(),
+  v: z.number().int().min(1).max(1),
+});
+export type LifecyclePeer = z.infer<typeof LifecyclePeerSchema>;
+
+export const LifecyclePolicySchema = z.strictObject({
+  cap: z.string().regex(/^(0|[1-9][0-9]{0,18})$/),
+  mode: z.enum(['none', 'interval', 'week', 'month']),
+  quotaBytes: z.string().regex(/^(0|[1-9][0-9]{0,18})$/),
+  spent: z.string().regex(/^(0|[1-9][0-9]{0,18})$/),
+  value: z.number().int(),
+  zone: z.string(),
+});
+export type LifecyclePolicy = z.infer<typeof LifecyclePolicySchema>;
+
+export const LifecycleReceiptSchema = z.strictObject({
+  clientId: z.string(),
+  seq: z.string().regex(/^[1-9][0-9]{0,18}$/),
+  sourceId: z.string(),
+  streamId: z.string(),
+  window: z.string().regex(/^(0|[1-9][0-9]{0,18})$/),
+});
+export type LifecycleReceipt = z.infer<typeof LifecycleReceiptSchema>;
+
+export const LifecycleReceiptsSchema = z.strictObject({
+  authorityId: z.string(),
+  bootId: z.string(),
+  epoch: z.string().regex(/^[1-9][0-9]{0,18}$/),
+  receipts: z.array(z.lazy(() => LifecycleReceiptSchema)),
+  targetId: z.string(),
+  v: z.number().int().min(1).max(1),
+});
+export type LifecycleReceipts = z.infer<typeof LifecycleReceiptsSchema>;
+
+export const LifecycleRemovalSchema = z.strictObject({
+  clientId: z.string(),
+  removedAtGeneration: z.string().regex(/^[1-9][0-9]{0,18}$/),
+});
+export type LifecycleRemoval = z.infer<typeof LifecycleRemovalSchema>;
+
+export const LifecycleSnapshotSchema = z.strictObject({
+  applied: z.array(z.lazy(() => LifecycleAppliedSchema)),
+  authorityId: z.string(),
+  bootId: z.string(),
+  epoch: z.string().regex(/^[1-9][0-9]{0,18}$/),
+  finalAcks: z.array(z.lazy(() => LifecycleFinalAckSchema)),
+  measurementId: z.string(),
+  next: z.string().optional(),
+  receiveMs: z.string().regex(/^[1-9][0-9]{0,18}$/),
+  replyMs: z.string().regex(/^[1-9][0-9]{0,18}$/),
+  statuses: z.array(z.lazy(() => LifecycleStatusSchema)).optional(),
+  targetId: z.string(),
+  usage: z.array(z.lazy(() => LifecycleUsageSchema)),
+  v: z.number().int().min(1).max(1),
+});
+export type LifecycleSnapshot = z.infer<typeof LifecycleSnapshotSchema>;
+
+export const LifecycleStatusSchema = z.strictObject({
+  clientId: z.string(),
+  credentialRemoved: z.boolean(),
+  drainDueMs: z.string().regex(/^(0|[1-9][0-9]{0,18})$/),
+  drainState: z.enum(['pending', 'complete', 'unknown']),
+  inboundId: z.string(),
+  memberRevision: z.string().regex(/^[1-9][0-9]{0,18}$/),
+  reason: z.string(),
+});
+export type LifecycleStatus = z.infer<typeof LifecycleStatusSchema>;
+
+export const LifecycleStopSchema = z.strictObject({
+  period: z.string().regex(/^[1-9][0-9]{0,18}$/).optional(),
+  reason: z.enum(['migration_legacy', 'manual', 'account', 'truncated_catch_up', 'cap_exhausted', 'expiry', 'quota']),
+  scope: z.enum(['contract', 'member', 'parent']),
+  since: z.string().regex(/^[1-9][0-9]{0,18}$/),
+  window: z.string().regex(/^(0|[1-9][0-9]{0,18})$/).optional(),
+});
+export type LifecycleStop = z.infer<typeof LifecycleStopSchema>;
+
+export const LifecycleUsageSchema = z.strictObject({
+  activationPeriod: z.string().regex(/^[1-9][0-9]{0,18}$/).nullable(),
+  activationVersion: z.string().regex(/^(0|[1-9][0-9]{0,18})$/),
+  baseSeq: z.string().regex(/^(0|[1-9][0-9]{0,18})$/),
+  clientId: z.string(),
+  collectedMs: z.string().regex(/^[1-9][0-9]{0,18}$/),
+  down: z.string().regex(/^(0|[1-9][0-9]{0,18})$/),
+  final: z.boolean(),
+  firstUseMs: z.string().regex(/^(0|[1-9][0-9]{0,18})$/),
+  hours: z.array(z.lazy(() => LifecycleHourSchema)),
+  membership: z.string().regex(/^[1-9][0-9]{0,18}$/),
+  noUseThroughMs: z.string().regex(/^(0|[1-9][0-9]{0,18})$/),
+  seq: z.string().regex(/^[1-9][0-9]{0,18}$/),
+  sourceId: z.string(),
+  streamId: z.string(),
+  up: z.string().regex(/^(0|[1-9][0-9]{0,18})$/),
+  window: z.string().regex(/^(0|[1-9][0-9]{0,18})$/),
+});
+export type LifecycleUsage = z.infer<typeof LifecycleUsageSchema>;
 
 export const LiveSpeedSchema = z.object({
   down: z.number().int(),

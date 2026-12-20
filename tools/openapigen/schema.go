@@ -7,6 +7,7 @@ import (
 )
 
 type Schema struct {
+	Strict  bool
 	Name    string
 	Package string
 	Fields  []Field
@@ -20,6 +21,7 @@ type Alias struct {
 }
 
 type Field struct {
+	Pattern  string
 	JSONName string
 	GoName   string
 	Type     TypeRef
@@ -28,6 +30,20 @@ type Field struct {
 	Validate []ValidateRule
 	Doc      string
 	Example  string
+}
+
+func wireConstraints(raw string) (pattern, example string) {
+	switch reflect.StructTag(strings.Trim(raw, "`")).Get("wire") {
+	case "positive":
+		return "^[1-9][0-9]{0,18}$", "1"
+	case "uint":
+		return "^(0|[1-9][0-9]{0,18})$", "0"
+	case "offset":
+		return "^(0|-?([1-9][0-9]{0,2}|1[0-9]{3}|2000))$", "0"
+	case "digest":
+		return "^[a-f0-9]{64}$", strings.Repeat("a", 64)
+	}
+	return "", ""
 }
 
 type TypeRef struct {

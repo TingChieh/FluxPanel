@@ -17,6 +17,7 @@ type walkOverride struct {
 }
 
 type packageRequest struct {
+	Strict      bool
 	Path        string
 	StructAllow map[string]bool
 	AliasAllow  map[string]bool
@@ -36,6 +37,20 @@ func walkPackages(requests []packageRequest) ([]Schema, []Alias, error) {
 			return nil, nil, fmt.Errorf("parse %s: %w", dir, err)
 		}
 		for _, pkg := range pkgs {
+			structs := map[string]*ast.StructType{}
+			for _, file := range pkg.Files {
+				ast.Inspect(file, func(n ast.Node) bool {
+					if _, ok := n.(*ast.FuncDecl); ok {
+						return false
+					}
+					if ts, ok := n.(*ast.TypeSpec); ok {
+						if st, ok := ts.Type.(*ast.StructType); ok {
+							structs[ts.Name.Name] = st
+						}
+					}
+					return true
+				})
+			}
 			for _, file := range pkg.Files {
 				for _, decl := range file.Decls {
 					gen, ok := decl.(*ast.GenDecl)
@@ -52,12 +67,23 @@ func walkPackages(requests []packageRequest) ([]Schema, []Alias, error) {
 								continue
 							}
 							s := Schema{
+								Strict:  req.Strict,
 								Name:    ts.Name.Name,
 								Package: pkg.Name,
 								Doc:     collectDoc(gen.Doc, ts.Doc),
 							}
 							overrides := req.Overrides[ts.Name.Name]
 							for _, fld := range strct.Fields.List {
+								if len(fld.Names) == 0 && inlineJSON(fld) {
+									embedded := structs[exprIdentName(fld.Type)]
+									if embedded == nil {
+										return nil, nil, fmt.Errorf("inline struct must be declared in %s", dir)
+									}
+									for _, part := range embedded.Fields.List {
+										s.Fields = append(s.Fields, buildFields(part, overrides)...)
+									}
+									continue
+								}
 								s.Fields = append(s.Fields, buildFields(fld, overrides)...)
 							}
 							schemas = append(schemas, s)
@@ -80,6 +106,14 @@ func walkPackages(requests []packageRequest) ([]Schema, []Alias, error) {
 		}
 	}
 	return schemas, aliases, nil
+}
+
+func inlineJSON(f *ast.Field) bool {
+	if f.Tag == nil {
+		return false
+	}
+	tag, _, _, _ := parseStructTag(f.Tag.Value)
+	return tag == ",inline"
 }
 
 func collectDoc(group ...*ast.CommentGroup) string {
@@ -105,6 +139,10 @@ func buildFields(fld *ast.Field, overrides []walkOverride) []Field {
 		tag = fld.Tag.Value
 	}
 	jsonTag, validateTag, exampleTag, gormDash := parseStructTag(tag)
+	pattern, wireExample := wireConstraints(tag)
+	if exampleTag == "" {
+		exampleTag = wireExample
+	}
 	if gormDash && jsonTag == "" {
 		return nil
 	}
@@ -132,10 +170,11 @@ func buildFields(fld *ast.Field, overrides []walkOverride) []Field {
 			}
 		}
 		fields = append(fields, Field{
+			Pattern:  pattern,
 			JSONName: fname,
 			GoName:   n.Name,
 			Type:     t,
-			Optional: omitempty || isPointer(fld.Type),
+			Optional: omitempty || isPointer(fld.Type) && validateTag != "required",
 			Validate: validate,
 			Doc:      doc,
 			Example:  exampleTag,

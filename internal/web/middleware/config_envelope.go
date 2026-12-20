@@ -3,6 +3,7 @@ package middleware
 import (
 	"bytes"
 	"crypto/subtle"
+	"errors"
 	"io"
 	"net/http"
 
@@ -49,6 +50,11 @@ func ConfigEnvelopeMiddleware() gin.HandlerFunc {
 
 		raw, err := io.ReadAll(io.LimitReader(c.Request.Body, maxDecodedConfigBytes+1))
 		if err != nil {
+			var tooLarge *http.MaxBytesError
+			if errors.As(err, &tooLarge) {
+				c.AbortWithStatus(http.StatusRequestEntityTooLarge)
+				return
+			}
 			c.AbortWithStatus(http.StatusBadRequest)
 			return
 		}

@@ -24,6 +24,7 @@ import (
 )
 
 type recordingControllerRuntime struct {
+	runtime.DisabledLifecycle
 	mu       sync.Mutex
 	addUsers []string
 	failAdd  error

@@ -22,7 +22,11 @@ func emitZod(w io.Writer, schemas []Schema, aliases []Alias) error {
 	}
 
 	for _, s := range sortSchemas(schemas) {
-		if _, err := fmt.Fprintf(w, "export const %sSchema = z.object({\n", s.Name); err != nil {
+		constructor := "object"
+		if s.Strict {
+			constructor = "strictObject"
+		}
+		if _, err := fmt.Fprintf(w, "export const %sSchema = z.%s({\n", s.Name, constructor); err != nil {
 			return err
 		}
 		fields := append([]Field(nil), s.Fields...)
@@ -45,6 +49,12 @@ func emitZod(w io.Writer, schemas []Schema, aliases []Alias) error {
 
 func zodExpr(f Field) string {
 	expr := zodTypeExpr(f.Type)
+	if f.Pattern != "" {
+		expr = "z.string().regex(/" + f.Pattern + "/)"
+		if f.Type.Name == "nullable" {
+			expr += ".nullable()"
+		}
+	}
 	expr = applyZodValidations(expr, f.Type, f.Validate)
 	if f.Optional {
 		expr += ".optional()"
