@@ -33,6 +33,9 @@ type BulkAttachResult struct {
 // present on a target as skipped.
 func (s *ClientService) BulkAttach(inboundSvc *InboundService, emails []string, inboundIds []int) (*BulkAttachResult, bool, error) {
 	inboundIds = uniqueInts(inboundIds)
+	if err := guardManagedClient(emails, int64s(inboundIds)...); err != nil {
+		return &BulkAttachResult{}, false, err
+	}
 	result := &BulkAttachResult{}
 	if len(emails) == 0 || len(inboundIds) == 0 {
 		return result, false, nil
@@ -181,6 +184,9 @@ type BulkDetachResult struct {
 // are reported under skipped. ClientRecord rows are kept even when they become orphaned
 // (matches single-client detach semantics); callers should use bulkDelete for full removal.
 func (s *ClientService) BulkDetach(inboundSvc *InboundService, emails []string, inboundIds []int) (*BulkDetachResult, bool, error) {
+	if err := guardManagedClient(emails, int64s(inboundIds)...); err != nil {
+		return &BulkDetachResult{}, false, err
+	}
 	result := &BulkDetachResult{}
 	if len(emails) == 0 || len(inboundIds) == 0 {
 		return result, false, nil
@@ -337,6 +343,9 @@ var bulkFlowAllowed = map[string]struct{}{
 // settings JSON is parsed and written exactly once regardless of how
 // many target emails it contains.
 func (s *ClientService) BulkAdjust(inboundSvc *InboundService, emails []string, addDays int, addBytes int64, flow string, adTag string) (BulkAdjustResult, bool, error) {
+	if err := guardManagedClient(emails); err != nil {
+		return BulkAdjustResult{}, false, err
+	}
 	result := BulkAdjustResult{}
 	if len(emails) == 0 {
 		return result, false, nil
@@ -882,6 +891,9 @@ type BulkDeleteReport struct {
 // IN-clause queries at the end. Errors on a particular email are recorded
 // in the Skipped list and processing continues for the rest.
 func (s *ClientService) BulkDelete(inboundSvc *InboundService, emails []string, keepTraffic bool) (BulkDeleteResult, bool, error) {
+	if err := guardManagedClient(emails); err != nil {
+		return BulkDeleteResult{}, false, err
+	}
 	result := BulkDeleteResult{}
 
 	cleanEmails := trimmedUniqueEmails(emails)
@@ -1595,9 +1607,13 @@ func (s *ClientService) DelDepleted(inboundSvc *InboundService) (int, bool, erro
 
 	seen := make(map[string]struct{}, len(rows))
 	emails := make([]string, 0, len(rows))
+	managed, err := ManagedLifecycleEmails()
+	if err != nil {
+		return 0, false, err
+	}
 	// BulkDelete trims each email, so a padded usage row would resolve to the client it resembles.
 	for _, r := range rows {
-		if r.Email == "" || r.Email != strings.TrimSpace(r.Email) {
+		if r.Email == "" || r.Email != strings.TrimSpace(r.Email) || managed[r.Email] {
 			continue
 		}
 		if _, ok := seen[r.Email]; ok {
@@ -1628,6 +1644,9 @@ type BulkSetEnableReport struct {
 }
 
 func (s *ClientService) BulkSetEnable(inboundSvc *InboundService, emails []string, enable bool) (BulkSetEnableResult, bool, error) {
+	if err := guardManagedClient(emails); err != nil {
+		return BulkSetEnableResult{}, false, err
+	}
 	result := BulkSetEnableResult{}
 
 	cleanEmails := trimmedUniqueEmails(emails)

@@ -127,3 +127,12 @@ func (s *Store) Statuses(authority, target, inbound string) ([]lc.LifecycleStatu
 	}
 	return out, nil
 }
+
+// RequireEnrolled refuses any lifecycle work for a peer this panel has not
+// adopted, including staging a chunked transfer.
+func (s *Store) RequireEnrolled(p lc.LifecyclePeer) error {
+	return s.db.Transaction(func(tx *gorm.DB) error {
+		_, err := s.bound(tx, p)
+		return err
+	})
+}

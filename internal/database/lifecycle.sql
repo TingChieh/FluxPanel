@@ -390,3 +390,27 @@ BEGIN SELECT RAISE(ABORT,'invalid lifecycle stop set'); END;
 CREATE TRIGGER IF NOT EXISTS lifecycle_member_stops_update AFTER UPDATE ON lifecycle_member
 WHEN EXISTS(SELECT 1 FROM lifecycle_invalid_stops WHERE kind='member' AND id=NEW.client_id)
 BEGIN SELECT RAISE(ABORT,'invalid lifecycle stop set'); END;
+
+CREATE TABLE IF NOT EXISTS master_lease (
+    target_id TEXT NOT NULL CHECK(length(target_id) > 0),
+    inbound_id TEXT NOT NULL CHECK(length(inbound_id) > 0),
+    client_id TEXT NOT NULL CHECK(length(client_id) > 0),
+    grant_key TEXT NOT NULL CHECK(json_valid(grant_key)),
+    lease_seq INTEGER NOT NULL CHECK(lease_seq > 0),
+    issued_ms INTEGER NOT NULL CHECK(issued_ms > 0),
+    until_ms INTEGER NOT NULL CHECK(until_ms > issued_ms),
+    measurement_id TEXT NOT NULL CHECK(length(measurement_id) > 0),
+    acknowledged INTEGER NOT NULL CHECK(acknowledged IN (0,1)),
+    PRIMARY KEY(target_id,inbound_id,client_id)
+) STRICT;
+
+CREATE TABLE IF NOT EXISTS master_peer (
+    target_id TEXT NOT NULL CHECK(length(target_id) > 0),
+    node_id INTEGER NOT NULL CHECK(node_id > 0),
+    authority_id TEXT NOT NULL CHECK(length(authority_id) > 0),
+    epoch INTEGER NOT NULL CHECK(epoch > 0),
+    nonce_hash TEXT CHECK(nonce_hash IS NULL OR length(nonce_hash)=64),
+    nonce_deadline_ms INTEGER NOT NULL CHECK(nonce_deadline_ms >= 0),
+    enrolled INTEGER NOT NULL CHECK(enrolled IN (0,1)),
+    PRIMARY KEY(target_id)
+) STRICT;

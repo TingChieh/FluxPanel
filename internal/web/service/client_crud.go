@@ -194,6 +194,9 @@ func (s *ClientService) Create(inboundSvc *InboundService, payload *ClientCreate
 	}
 	// A repeated id adds nothing but another copy of the client held through the fan-out.
 	payload.InboundIds = uniqueInts(payload.InboundIds)
+	if err := guardManagedClient([]string{payload.Client.Email}, int64s(payload.InboundIds)...); err != nil {
+		return false, err
+	}
 	client := payload.Client
 	if strings.TrimSpace(client.Email) == "" {
 		return false, common.NewError("client email is required")
@@ -646,6 +649,9 @@ func (s *ClientService) update(inboundSvc *InboundService, id int, updated model
 	if err != nil {
 		return false, err
 	}
+	if err = guardManagedClient([]string{existing.Email}, int64s(inboundIds)...); err != nil {
+		return false, err
+	}
 	// The rename rewrites the one shared client record, so every node holding
 	// this client goes stale — not just the ones an inboundIds filter applies.
 	attachedIds := append([]int(nil), inboundIds...)
@@ -967,6 +973,9 @@ func (s *ClientService) Delete(inboundSvc *InboundService, id int, keepTraffic b
 	if err != nil {
 		return false, err
 	}
+	if err = guardManagedClient([]string{existing.Email}); err != nil {
+		return false, err
+	}
 	tombstoneClientEmail(existing.Email)
 
 	inboundIds, err := s.GetInboundIdsForRecord(id)
@@ -1085,6 +1094,9 @@ func (s *ClientService) Attach(inboundSvc *InboundService, id int, inboundIds []
 	inboundIds = uniqueInts(inboundIds)
 	existing, err := s.GetByID(id)
 	if err != nil {
+		return false, err
+	}
+	if err = guardManagedClient([]string{existing.Email}, int64s(inboundIds)...); err != nil {
 		return false, err
 	}
 	currentIds, err := s.GetInboundIdsForRecord(id)
@@ -1243,6 +1255,9 @@ func (s *ClientService) UpdateByEmail(inboundSvc *InboundService, email string, 
 func (s *ClientService) Detach(inboundSvc *InboundService, id int, inboundIds []int) (bool, error) {
 	existing, err := s.GetByID(id)
 	if err != nil {
+		return false, err
+	}
+	if err = guardManagedClient([]string{existing.Email}, int64s(inboundIds)...); err != nil {
 		return false, err
 	}
 	currentIds, err := s.GetInboundIdsForRecord(id)

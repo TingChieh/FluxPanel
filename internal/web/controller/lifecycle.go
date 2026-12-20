@@ -172,6 +172,11 @@ func validateLifecycle(c *gin.Context) {
 			c.AbortWithStatus(http.StatusServiceUnavailable)
 			return
 		}
+		// Never stage bytes for a peer this panel has not adopted.
+		if eerr := store.RequireEnrolled(peer); eerr != nil {
+			abortLifecycle(c, path, peer, store, eerr, lifecycle.LifecycleApply{})
+			return
+		}
 		missing, raw, aerr := transfers.Add(*m, receive)
 		if aerr != nil {
 			transfers.Discard(peer.AuthorityID, peer.TargetID, m.TransferID)

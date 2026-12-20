@@ -445,6 +445,7 @@ func (s *InboundService) autoRenewClients(tx *gorm.DB, mutationBatch *trafficMut
 			Joins("JOIN clients c ON c.id = ci.client_id").
 			Joins("JOIN inbounds i ON i.id = ci.inbound_id").
 			Where("i.node_id IS NULL AND c.account_id IS NULL")).
+		Where("email NOT IN (?)", managedEmailQuery(tx)).
 		Find(&traffics).Error
 	if err != nil {
 		return false, 0, err

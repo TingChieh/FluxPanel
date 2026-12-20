@@ -1377,6 +1377,9 @@ func (s *InboundService) AddInbound(inbound *model.Inbound) (*model.Inbound, boo
 
 func (s *InboundService) DelInbound(id int) (bool, error) {
 	defer InvalidateSubData()
+	if err := guardManagedInbound(int64(id)); err != nil {
+		return false, err
+	}
 	needRestart, nodePush, err := s.delInbound(id)
 	if nodePush != nil {
 		nodePush()
@@ -1522,6 +1525,9 @@ type BulkDelInboundReport struct {
 // xray at most once.
 func (s *InboundService) DelInbounds(ids []int) (BulkDelInboundResult, bool, error) {
 	defer InvalidateSubData()
+	if err := guardManagedInbound(int64s(ids)...); err != nil {
+		return BulkDelInboundResult{}, false, err
+	}
 	result := BulkDelInboundResult{}
 	needRestart := false
 	var pushIDs []int
@@ -1762,6 +1768,9 @@ func (s *InboundService) validateUpdatedInboundClients(inbound, existing *model.
 
 func (s *InboundService) UpdateInbound(inbound *model.Inbound) (*model.Inbound, bool, error) {
 	defer InvalidateSubData()
+	if err := guardManagedInbound(int64(inbound.Id)); err != nil {
+		return inbound, false, err
+	}
 	inbound.TrafficResetDay = normalizeTrafficResetDay(inbound.TrafficResetDay)
 	// Normalize streamSettings based on protocol
 	s.normalizeStreamSettings(inbound)

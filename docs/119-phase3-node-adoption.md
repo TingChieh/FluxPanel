@@ -1,15 +1,17 @@
 # Phase 3 node adoption
 
 [Design 119](119-client-renewal-state-machine.md) fixes the product decisions.
-This implementation adds the **node side** of V1: enrollment, replica gates,
-per-link grant identity, authority leases with fail-closed expiry, durable
-ACKs, full-payload storage and snapshot settlement. It adds no master
-authority, no operator API and no fleet rollout.
+This implementation adds the node side of V1 and the master dispatch that
+feeds it: enrollment, replica gates, per-link grant identity, authority
+leases with fail-closed expiry, durable ACKs, full-payload storage and chunked
+transfers, credential enforcement with the D7 restart bound, legacy writer
+retirement per enrolled set and operator pairing. It adds no fleet rollout and
+no operator UI.
 
 Nothing activates on a stock deployment. A unit only adopts a peer when a
 `replica_fence` row exists in `prepaired` or `enrolled` state with mode
-`seeded` or `active`; leases are issued only in `active`. Creating that row is
-an operator cutover step that this phase does not ship.
+`seeded` or `active`; leases are issued only in `active`; and a legacy-mode or
+fenced peer leaves every legacy writer untouched.
 
 ## Reproduce
 
@@ -17,6 +19,7 @@ an operator cutover step that this phase does not ship.
 make dist-stub
 go test -count=1 ./internal/lifecycle/... ./internal/xray -run 'Test'
 go test -count=1 ./internal/web/controller -run 'TestLifecycle'
+go test -count=1 ./internal/web/service -run 'TestEnforcement|TestRetirement|TestDispatch|TestPairing|TestPublishDesired'
 go test -race -count=1 -shuffle=on ./internal/lifecycle/...
 ```
 
@@ -47,34 +50,72 @@ go test -race -count=1 -shuffle=on ./internal/lifecycle/...
   durably committed final receipts from persisted rows only, plus a fresh
   boot-scoped clock measurement. `POST receipts` records the highest committed
   sequence per usage key and refuses an older one.
+- Chunked applies stage one transfer per peer on private disk, reject a part
+  that disagrees with the staged transfer, sweep expired transfers and install
+  only the fully assembled payload whose bytes match the bound hash.
 - A five-second job fails closed: an expired lease or a passed deadline
-  latches a local denial and withdraws the link even when no authority message
-  arrives.
+  latches a local denial even when no authority message arrives.
 - Parent death: on Linux the core is started from a dedicated OS thread that
   lives for the child's lifetime with the parent-death signal armed before
   exec. `xray.ProbeParentDeath` re-executes this binary in a probe role, kills
   the spawning process and requires the child to disappear within five
   seconds.
 
+## Enforcement and D7
+
+Enforcement resolves the local inbound row for an authority incarnation,
+removes only revoked credentials, installs granted ones and verifies the
+result against the running core. The persisted row carries only currently
+granted credentials, so a restart can never re-grant a revoked one. An
+unrelated inbound with the same tag is never hijacked, and an unconfirmed
+removal is reported as pending with an unknown drain state, never as a settled
+denial.
+
+A withdrawal from serving schedules the approved D7 behaviour: an immediate
+shared-core restart when `RestartXrayOnClientDisable` is on, otherwise a
+coalesced deadline on a dedicated one-second timer that no later edit or
+re-grant can postpone. A failed kill latches an unconfirmed denial and stops
+retrying. Panel stalls are outside this bound.
+
+## Retirement per enrolled set
+
+Legacy writers refuse an adopted inbound or client while the owning fence is
+`enrolled` in a `seeded` or `active` unit: inbound update and delete, client
+create, update, delete, attach, detach and the bulk enable, adjust, delete and
+attach paths. Automatic purge, auto-renew and invalid-client disable skip
+adopted rows instead of failing a whole batch. A `prepaired`, `fenced` or
+legacy-mode peer retires nothing, so removing or fencing a pairing restores
+legacy behaviour for that unit and leaves every other unit untouched.
+
+## Master dispatch
+
+`PublishDesired` stores the next full payload for a target inbound with a
+strictly increasing generation. `RenewalDispatcher.Sync` dispatches due
+deliveries, settles an acknowledged generation only when the peer confirms a
+non-pending runtime state, and applies the readback rules on a conflict: a
+superseded generation is dropped without churn, an already applied digest
+settles, and a peer that is ahead of committed state is blocked for review.
+Retries use jittered exponential backoff from one to sixty seconds.
+
+Lease issuance persists sequence and issuance time before dispatch, refreshes
+no more often than every five seconds, never re-dates a queued lease, requires
+a measurement younger than ten seconds whose offset interval is ordered and
+inside two seconds, and caps each grant at the applicable deadlines. A
+snapshot pull refreshes the measurement between deliveries. `PairTarget` and
+`PairAuthority` are the operator provisioning steps; they create pairing state
+and grant no authority.
+
 ## Gates not claimed
 
-- **Credential enforcement wiring.** The state machine persists desired state
-  and pending work, and `replica.Teardown` implements the D7 restart rules
-  (immediate with `RestartXrayOnClientDisable`, otherwise coalesced to the
-  earliest outstanding deadline and never postponed). Neither is yet driven
-  from the runtime: mapping an authority inbound incarnation to this panel's
-  local inbound row and client rows is not implemented, so no credential is
-  removed and no restart is scheduled by this phase.
-- **Master dispatch and lease issuance.** `desired_inbound` has no live
-  producer, because the Phase 2 authority still runs only in shadow.
-- **Chunked transfers.** `POST apply` refuses a chunk envelope with 501
-  rather than applying a prefix.
-- **Node-side usage collection.** Snapshots carry no byte reports; the
-  accumulator that would freeze outstanding batches per stream and window is
-  not implemented.
-- **Legacy writer retirement.** No legacy writer is retired, because no
-  enrolled set exists to retire. The Phase 1 reader fence now admits replica
-  rows, which this binary writes, and still refuses authority rows.
-- **Cutover, pairing provisioning, minimum reader, mixed binaries, backup and
-  restore drills, real-core denial, scale and canary evidence** remain
-  external gates.
+- **Usage byte reports.** The node emits no usage reports and the master
+  settles none. The Phase 2 authority still runs only in shadow, so there are
+  no live cursors to settle into; emitting node reports without a settlement
+  path would leave unsettled bytes behind, so neither half is wired.
+- **Cutover backfill and seed ACKs.** Pairing and enrollment exist; the
+  barrier, legacy inventory backfill and the `seeded` to `active` transition
+  do not, because they write authority rows that this binary still refuses to
+  open.
+- **Operator API and UI.** Pairing is a service-level step; no route, no
+  generated schema and no locale entry is added.
+- **Minimum reader, mixed binaries, backup and restore drills, real-core
+  denial, node e2e, scale and canary evidence** remain external gates.

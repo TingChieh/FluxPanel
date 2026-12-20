@@ -1,0 +1,52 @@
+package service
+
+import (
+	"github.com/TingChieh/FluxPanel/internal/database"
+	"github.com/TingChieh/FluxPanel/internal/util/wirecodec"
+)
+
+// PairTarget is the operator step that provisions one peer on this panel: it
+// records which node a target ID names and a single-use nonce the peer must
+// present. It grants no authority and activates nothing.
+func PairTarget(nodeID int, targetID, authorityID string, epoch int64, nonce string, nowMS int64) error {
+	if nodeID <= 0 || epoch <= 0 || nonce == "" {
+		return errRenewalInvalid
+	}
+	db := database.GetDB()
+	return db.Exec(`INSERT INTO master_peer(target_id,node_id,authority_id,epoch,nonce_hash,nonce_deadline_ms,enrolled)
+	 VALUES(?,?,?,?,?,?,0)
+	 ON CONFLICT(target_id) DO UPDATE SET node_id=excluded.node_id,authority_id=excluded.authority_id,epoch=excluded.epoch,
+	 nonce_hash=excluded.nonce_hash,nonce_deadline_ms=excluded.nonce_deadline_ms,enrolled=0`,
+		targetID, nodeID, authorityID, epoch, wirecodec.Sha256Hex([]byte(nonce)), nowMS+600000).Error
+}
+
+// PairAuthority is the matching operator step on the replica panel: it creates
+// the prepaired fence the peer must enroll against.
+func PairAuthority(authorityID, targetID string, epoch int64, authKind string, apiTokenID *int64, certSHA256 *string, nonce string, nowMS int64) error {
+	if epoch <= 0 || nonce == "" {
+		return errRenewalInvalid
+	}
+	db := database.GetDB()
+	return db.Exec(`INSERT INTO replica_fence(authority_id,target_id,auth_kind,api_token_id,mtls_cert_sha256,pairing_state,nonce_hash,nonce_deadline_ms,epoch,mode,protocol,boot_id,highest_versions,enrollment_result)
+	 VALUES(?,?,?,?,?,'prepaired',?,?,?,'seeded','client-lifecycle-v1','','{}',NULL)`,
+		authorityID, targetID, authKind, apiTokenID, certSHA256, wirecodec.Sha256Hex([]byte(nonce)), nowMS+600000, epoch).Error
+}
+
+// TargetNode resolves which node a provisioned target names.
+func TargetNode(targetID string) (int, error) {
+	var nodeID int
+	if err := database.GetDB().Raw("SELECT node_id FROM master_peer WHERE target_id=?", targetID).Scan(&nodeID).Error; err != nil {
+		return 0, err
+	}
+	if nodeID <= 0 {
+		return 0, errRenewalInvalid
+	}
+	return nodeID, nil
+}
+
+// ProvisionedTargets lists every target this panel may dispatch to.
+func ProvisionedTargets() ([]string, error) {
+	var targets []string
+	err := database.GetDB().Raw("SELECT target_id FROM master_peer ORDER BY target_id").Scan(&targets).Error
+	return targets, err
+}

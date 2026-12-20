@@ -343,6 +343,9 @@ func (s *Server) startTask(restartXray bool, loc *time.Location) {
 	// Fail closed on expired V1 leases even when no authority message arrives.
 	_, _ = s.cron.AddJob(cadenceLifecycleLease, job.NewLifecycleLeaseJob())
 
+	// Deliver committed desired state and refresh authority leases.
+	_, _ = s.cron.AddJob(cadenceLifecycleLease, job.NewLifecycleDispatchJob())
+
 	// Warm permanent routing URLs immediately and refresh them outside the
 	// latency-sensitive subscription request path.
 	remoteRoutingJob := job.NewRemoteRoutingJob()
