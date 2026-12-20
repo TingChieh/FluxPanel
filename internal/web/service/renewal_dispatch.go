@@ -24,6 +24,7 @@ const (
 	measurementMaxAge  = 10000
 	clockBudgetMS      = 2000
 	maxRetryMS         = 60000
+	blockedRetryAtMS   = int64(math.MaxInt64)
 )
 
 // peerClock is the newest authenticated measurement of one target's clock.
@@ -257,7 +258,7 @@ func (d *RenewalDispatcher) backoff(target, inbound string, retries, nowMS int64
 // block keeps a target inbound out of hot retries until an operator repairs
 // it.
 func (d *RenewalDispatcher) block(target, inbound string) {
-	if err := database.GetDB().Exec("UPDATE desired_inbound SET retry_at_ms=? WHERE target_id=? AND inbound_id=?", math.MaxInt64, target, inbound).Error; err != nil {
+	if err := database.GetDB().Exec("UPDATE desired_inbound SET retry_at_ms=? WHERE target_id=? AND inbound_id=?", blockedRetryAtMS, target, inbound).Error; err != nil {
 		logger.Warning("lifecycle block failed:", err)
 	}
 }
@@ -296,7 +297,7 @@ func (d *RenewalDispatcher) refreshLeases(ctx context.Context, target string, rp
  AND EXISTS(SELECT 1 FROM master_peer WHERE target_id=? AND enrolled=1
  AND authority_id=json_extract(desired_inbound.content,'$.lifecycle.authorityId')
  AND epoch=CAST(json_extract(desired_inbound.content,'$.lifecycle.epoch') AS INTEGER))
- AND NOT EXISTS(SELECT 1 FROM desired_inbound WHERE target_id=? AND retry_at_ms=?) ORDER BY inbound_id`, target, target, target, math.MaxInt64).Scan(&rows).Error; err != nil {
+ AND NOT EXISTS(SELECT 1 FROM desired_inbound WHERE target_id=? AND retry_at_ms=?) ORDER BY inbound_id`, target, target, target, blockedRetryAtMS).Scan(&rows).Error; err != nil {
 		return err
 	}
 	for _, row := range rows {
