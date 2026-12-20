@@ -23,11 +23,11 @@ then checks the same economics in a separate SQLite database. It checks
 that the live fixture has unchanged traffic and no lifecycle journal writes.
 These are the expected differences for a 30-day policy with two allowances.
 
-| Replay | Legacy purchases | Shadow purchases | Legacy group bytes | Shadow group bytes |
-| --- | ---: | ---: | ---: | ---: |
-| Remote only, one day late | 0 | 1 | 100 | 100 |
-| Local, 95 days late | 2 | 0 | 100 | 100 |
-| Local, one day late | 1 | 1 | 0 | 100 |
+| Replay                    | Legacy purchases | Shadow purchases | Legacy group bytes | Shadow group bytes |
+| ------------------------- | ---------------: | ---------------: | -----------------: | -----------------: |
+| Remote only, one day late |                0 |                1 |                100 |                100 |
+| Local, 95 days late       |                2 |                0 |                100 |                100 |
+| Local, one day late       |                1 |                1 |                  0 |                100 |
 
 O1 runs remote settlement on either side of the boundary with caps one and
 two. O2 replays local, mixed and two remote sources with a shared inbound,
