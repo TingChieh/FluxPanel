@@ -25,6 +25,8 @@
 bash <(curl -Ls https://raw.githubusercontent.com/TingChieh/FluxPanel/main/install.sh)
 ```
 
+已有面板需要更换主控机器并保留原转发入口时，参阅[离线拆分与回滚指南](docs/split-panel.md)。
+
 ## 本地开发与校验
 
 ### 环境要求
