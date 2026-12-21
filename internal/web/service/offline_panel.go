@@ -20,7 +20,7 @@ func ValidateOfflinePanel(settings map[string]string, local []model.Inbound) err
 	if err := checkForwardingPolicy(settings); err != nil {
 		return err
 	}
-	listeners := make(offlineListeners)
+	listeners := offlineListeners{byPort: make(map[int][]offlineListener)}
 	sub, err := strconv.ParseBool(effectiveSettingValue("subEnable", settings["subEnable"]))
 	if err != nil {
 		return errors.New("invalid subEnable")
@@ -78,7 +78,9 @@ type offlineListener struct {
 	transports transportBits
 }
 
-type offlineListeners map[int][]offlineListener
+type offlineListeners struct {
+	byPort map[int][]offlineListener
+}
 
 func (l offlineListeners) add(label string, port int, addr bindAddr, bits transportBits) error {
 	if port < 1 || port > 65535 {
@@ -90,12 +92,12 @@ func (l offlineListeners) add(label string, port int, addr bindAddr, bits transp
 		// A hostname cannot be resolved reliably on the offline migration host.
 		addr.listen = ""
 	}
-	for _, other := range l[port] {
+	for _, other := range l.byPort[port] {
 		if bits&other.transports != 0 && listenOverlaps(addr, other.addr) {
 			return fmt.Errorf("%s port conflicts with %s on %d", label, other.label, port)
 		}
 	}
-	l[port] = append(l[port], offlineListener{label, addr, bits})
+	l.byPort[port] = append(l.byPort[port], offlineListener{label, addr, bits})
 	return nil
 }
 
