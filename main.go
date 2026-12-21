@@ -19,6 +19,7 @@ import (
 	"github.com/TingChieh/FluxPanel/internal/crypto/nodetoken"
 	"github.com/TingChieh/FluxPanel/internal/database"
 	"github.com/TingChieh/FluxPanel/internal/logger"
+	"github.com/TingChieh/FluxPanel/internal/panelsplit"
 	"github.com/TingChieh/FluxPanel/internal/sub"
 	"github.com/TingChieh/FluxPanel/internal/tunnelmonitor"
 	"github.com/TingChieh/FluxPanel/internal/util/sys"
@@ -601,6 +602,29 @@ func main() {
 		migrateDb()
 	case "encrypt-tokens":
 		encryptNodeTokens()
+	case "split-panel":
+		var o panelsplit.Options
+		cmd := flag.NewFlagSet("split-panel", flag.ExitOnError)
+		cmd.StringVar(&o.Source, "source", "", "Closed controller backup")
+		cmd.StringVar(&o.Seed, "seed", "", "Closed, independently initialized empty TLS panel backup")
+		cmd.StringVar(&o.ControllerKey, "controller-key", "", "Controller keyring file")
+		cmd.StringVar(&o.NodeKey, "node-key", "", "Independent node keyring file")
+		cmd.StringVar(&o.Name, "name", "", "New node name")
+		cmd.StringVar(&o.Address, "address", "", "New node host, without scheme or port")
+		cmd.StringVar(&o.Pin, "pin", "", "New node TLS certificate SHA-256 pin")
+		cmd.IntVar(&o.APIPort, "controller-api-port", 0, "Override controller loopback Xray API port (pair with --controller-metrics-port)")
+		cmd.IntVar(&o.MetricsPort, "controller-metrics-port", 0, "Override controller loopback Xray metrics port")
+		cmd.StringVar(&o.Out, "out", "", "New output directory (omit for dry run)")
+		if err := cmd.Parse(os.Args[2:]); err != nil || cmd.NArg() != 0 {
+			cmd.Usage()
+			os.Exit(2)
+		}
+		r, err := panelsplit.Run(o)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "split-panel:", err)
+			os.Exit(1)
+		}
+		fmt.Printf("node=%d (disabled) local-inbounds=%d clients=%d dry-run=%t\n", r.NodeID, r.Inbounds, r.Clients, o.Out == "")
 	case "migrate-db":
 		if err := migrateDbCmd.Parse(os.Args[2:]); err != nil {
 			fmt.Println(err)
@@ -690,6 +714,7 @@ func commandHelp() string {
 Commands:
     run            run web panel
     migrate        migrate from other/old x-ui
+    split-panel    stage offline controller and node copies (dry run by default)
     migrate-db     SQLite <-> .dump (--dump/--restore)
     encrypt-tokens encrypt node bearer tokens with the configured active key
     setting        set settings
