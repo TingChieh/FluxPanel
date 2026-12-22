@@ -21,6 +21,9 @@ export type addrFamily = z.infer<typeof addrFamilySchema>;
 export const auditFleetIPsSchema = z.record(z.string(), z.unknown());
 export type auditFleetIPs = z.infer<typeof auditFleetIPsSchema>;
 
+export const portRangesSchema = z.array(z.array(z.number().int()));
+export type portRanges = z.infer<typeof portRangesSchema>;
+
 export const staticEgressResolverSchema = z.string();
 export type staticEgressResolver = z.infer<typeof staticEgressResolverSchema>;
 
