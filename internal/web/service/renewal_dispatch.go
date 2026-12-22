@@ -155,7 +155,7 @@ func (d *RenewalDispatcher) measure(ctx context.Context, t *dispatchTarget, rpc 
 		}
 	}
 	if _, err := d.snapshot(ctx, t, rpc, a.Lifecycle.LifecyclePeer, ""); err != nil {
-		if permanent(err) {
+		if errors.Is(err, lc.ErrRefused) {
 			d.block(t.id, a.Lifecycle.InboundID)
 		}
 		return peerClock{}, fmt.Errorf("%w: %w", errNoMeasurement, err)
@@ -218,6 +218,7 @@ func (d *RenewalDispatcher) deliver(ctx context.Context, t *dispatchTarget, rpc 
 		d.block(t.id, row.InboundID)
 		return nil
 	}
+	// An explicit 422, or our own encoder refusing bytes the peer would refuse too.
 	if errors.Is(err, lc.ErrInvalid) {
 		d.reject(t.id, row)
 		return nil
@@ -261,7 +262,7 @@ func (d *RenewalDispatcher) resolveConflict(ctx context.Context, t *dispatchTarg
 		seen[next] = true
 		snapshot, err := d.snapshot(ctx, t, rpc, a.Lifecycle.LifecyclePeer, next)
 		if err != nil {
-			if permanent(err) {
+			if errors.Is(err, lc.ErrRefused) {
 				d.block(target, inbound)
 				return true, nil
 			}
@@ -288,8 +289,6 @@ func (d *RenewalDispatcher) resolveConflict(ctx context.Context, t *dispatchTarg
 	}
 	return false, lc.ErrConflict
 }
-
-func permanent(err error) bool { return errors.Is(err, lc.ErrRefused) || errors.Is(err, lc.ErrInvalid) }
 
 func (d *RenewalDispatcher) settle(target, inbound string, generation int64, digest string) {
 	if err := database.GetDB().Exec(`UPDATE desired_inbound SET ack_generation=?,ack_digest=?,retry_count=0,retry_at_ms=0

@@ -31,6 +31,8 @@ type storeRPC struct {
 	mark time.Time
 	// conflict forces a conflict for the next apply.
 	conflict bool
+	// confirm lets the node's runtime take every payload before it answers.
+	confirm bool
 	// Hooks run when a request leaves the master and before its reply returns.
 	sendApply, sendLease, replyApply, replyLease func() error
 	sendSnapshot                                 func() error
@@ -86,6 +88,14 @@ func (r *storeRPC) LifecycleApply(_ context.Context, a lc.LifecycleApply) (lc.Li
 	result, err := r.store.Apply(a, receive)
 	if err != nil {
 		return lc.LifecycleSnapshot{}, wireError(err)
+	}
+	if r.confirm && !result.Stale {
+		if err = r.store.Confirm("M", "B", a.Lifecycle.InboundID, unsigned(a.Lifecycle.Generation), "ready", nil); err != nil {
+			return lc.LifecycleSnapshot{}, err
+		}
+		if result.Applied, err = r.store.Applied("M", "B", a.Lifecycle.InboundID); err != nil {
+			return lc.LifecycleSnapshot{}, err
+		}
 	}
 	m := r.store.Measure(a.Lifecycle.LifecyclePeer, receive, reply)
 	if err = hook(r.replyApply); err != nil {

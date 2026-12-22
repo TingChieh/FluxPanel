@@ -144,6 +144,19 @@ A blocked or refusing peer gets no leases for any inbound. A payload the peer
 rejects as invalid parks only its own inbound until the desired state changes.
 Retries use jittered exponential backoff from one to sixty seconds.
 
+Only an explicit status is a verdict, whatever its body looks like: 403 or 501
+blocks the target, and 422 to an apply parks that payload. So does a payload
+that fails the master's own encoder, which applies the same rules as the node.
+A 422 to a snapshot or lease never blocks. A 409 leads to the readback even
+without a body, and so does a 2xx that reports a newer generation of the same
+inbound, which is how a node answers an apply it ignored.
+
+Any other answer that cannot be used is `ErrLifecycleReply`: a 2xx that does
+not decode, has the wrong shape or status, is content-encoded or oversized,
+names another peer or does not match the request, and a 409 about another peer
+or inbound. It acknowledges, parks and blocks nothing. The apply is retried with
+backoff, and a lease batch is neither split nor counted as refused.
+
 Each sync renews the leases of settled inbounds first, then dispatches due
 deliveries and returns to the leases whenever five seconds pass in between. A
 failure in one phase or inbound never skips the others.
