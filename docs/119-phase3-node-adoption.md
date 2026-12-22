@@ -29,6 +29,10 @@ go test -race -count=1 -shuffle=on ./internal/lifecycle/...
   result answers an identical request-ID retry; a different request ID is a
   conflict. A restarted node re-binds its boot, revokes every lease and
   returns every inbound to pending, so no grant survives until a full resync.
+  Before the core starts, a restart also empties the client list of every
+  adopted inbound row, with or without at-rest encryption. Enrollment is
+  answered once it is committed: an inbound that fails enforcement is logged
+  and stays pending instead of refusing the peer.
 - `POST apply` installs one full inbound payload. Configuration and its inline
   leases commit in one transaction. The payload is authoritative for the whole
   inbound: every absent link is erased whether or not it was repeated as a
@@ -44,8 +48,20 @@ go test -race -count=1 -shuffle=on ./internal/lifecycle/...
 - `POST lease` refreshes installed keys only. A repeated sequence with
   identical bytes settles without extending the cutoff; a reused sequence with
   different bytes, an older sequence, a foreign measurement and an expired
-  grant are all refused. A transport-only denial lifts on a fresh lease; a
-  local emergency stop and a policy stop never do.
+  grant are all refused, and so is a link whose installed revision is older
+  than the client's current one. A transport-only denial lifts on a fresh
+  lease; a local emergency stop and a policy stop never do.
+- A latched `deadline_expired` denial lifts on every inbound of the client when
+  an apply brings a newer member revision whose own and parent deadlines are
+  live on the enforcement clock. An equal or older revision never lifts it, and
+  no revision lifts a local emergency stop.
+- The newest measurement is kept per `(authority, target)`. One authority's
+  traffic cannot invalidate another's grants, and a grant echoing another
+  peer's measurement is refused. Entries past their ten-second life are
+  dropped.
+- Only a verdict on the message is final. 403, 409 and 422 mean the panel read
+  its state and refused; a storage failure anywhere, including the pairing
+  lookup, answers 503, which the master retries with backoff.
 - `GET snapshot` reports applied generations, per-link enforcement status and
   durably committed final receipts from persisted rows only, plus a fresh
   boot-scoped clock measurement. `POST receipts` records the highest committed
@@ -74,8 +90,16 @@ denial.
 A withdrawal from serving schedules the approved D7 behaviour: an immediate
 shared-core restart when `RestartXrayOnClientDisable` is on, otherwise a
 coalesced deadline on a dedicated one-second timer that no later edit or
-re-grant can postpone. A failed kill latches an unconfirmed denial and stops
-retrying. Panel stalls are outside this bound.
+re-grant can postpone. Panel stalls are outside this bound.
+
+A failed kill latches an unconfirmed denial and stops retrying. It is logged as
+an error, its drains stay `pending`, and time alone never kills again. A later
+withdrawal or failed removal, including one that enforcement registers again
+for the same link, re-arms one attempt; a confirmed stop then clears the latch
+and completes every retained drain. A failed start after a confirmed stop is
+not an unconfirmed denial: the drains stay due and the restart is retried. Both
+paths share one backoff, from one second doubling to thirty, counted from the
+end of the failed attempt.
 
 ## Retirement per enrolled set
 
@@ -111,6 +135,13 @@ staged transfers up to 64 MiB. Provisioning does not automate enrollment,
 track peer boot changes or publish a resync. An operator must establish the
 current boot and enrolled peer before dispatching leases. A higher pairing
 epoch clears old desired deliveries and leases on the master.
+
+Lease sequences belong to one pairing epoch. `PairAuthority` withdraws every
+grant of the closed epoch and restarts the replica's sequences in the same
+transaction, matching the master, whose lease rows are gone. A grant from the
+closed epoch cannot be replayed: the fence refuses its envelope, and its
+measurement is not current. Generation, membership, revision, window and
+receipt watermarks are kept, so the master must publish above them.
 
 ## Gates not claimed
 
