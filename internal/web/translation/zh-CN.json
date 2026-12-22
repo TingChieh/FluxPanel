@@ -2034,7 +2034,9 @@
         "high": "高危",
         "sharingConcurrent": "并发转借",
         "sharingDaily": "单日多网段",
-        "highHits": "{count} 次高危"
+        "highHits": "{count} 次高危",
+        "globalMode": "疑似全局模式",
+        "globalModeHint": "{dates}：大量国内网站的请求进入了代理，客户端可能开了全局模式。"
       },
       "alertTypes": {
         "sensitive_domain": "敏感违规内容",
@@ -2060,7 +2062,13 @@
         "ipsSection": "来源 IP 与同小时并发分布",
         "ownSourceFleet": "自家服务器",
         "ownSourceAdminTest": "管理员测试地址",
-        "ownSourceHint": "不是这个用户的使用地点，不计入地点和并发统计。"
+        "ownSourceHint": "不是这个用户的使用地点，不计入地点和并发统计。",
+        "cnTarget": "国内",
+        "cnPartial": "部分国内",
+        "cnHint": "按 geosite:cn 和 geoip:cn 判定。次数只说明请求到了入口；如果出口拦截国内目标，请求不会到达网站。",
+        "cnHits": "国内：{count}",
+        "globalModeTitle": "疑似开了全局模式：{dates}",
+        "globalModeAdvice": "这些天有大量国内网站的请求进入代理。请让用户把客户端切回规则模式：出口拦截国内目标时，国内应用会连不上；没有拦截时，它们会看到出口 IP。"
       },
       "alerts": {
         "onlyUnacked": "仅看未确认",

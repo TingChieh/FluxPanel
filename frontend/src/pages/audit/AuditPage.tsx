@@ -507,6 +507,7 @@ export default function AuditPage() {
         const hasConcurrent =
           row.concurrentSharingAlert || (row.sharingAlert && !row.dailySharingAlert);
         const hasDaily = row.dailySharingAlert;
+        const globalModeDates = row.globalModeDates ?? [];
         return (
           <Space wrap size={[4, 4]}>
             {row.highRiskHits > 0 && (
@@ -514,9 +515,20 @@ export default function AuditPage() {
             )}
             {hasConcurrent && <Tag color="volcano">{t('pages.audit.risk.sharingConcurrent')}</Tag>}
             {hasDaily && <Tag color="gold">{t('pages.audit.risk.sharingDaily')}</Tag>}
-            {row.highRiskHits === 0 && row.warnRiskHits === 0 && !hasConcurrent && !hasDaily && (
-              <Tag color="green">{t('pages.audit.risk.normal')}</Tag>
+            {globalModeDates.length > 0 && (
+              <Tooltip
+                title={t('pages.audit.risk.globalModeHint', { dates: globalModeDates.join(', ') })}
+              >
+                <Tag color="orange">{t('pages.audit.risk.globalMode')}</Tag>
+              </Tooltip>
             )}
+            {row.highRiskHits === 0 &&
+              row.warnRiskHits === 0 &&
+              !hasConcurrent &&
+              !hasDaily &&
+              globalModeDates.length === 0 && (
+                <Tag color="green">{t('pages.audit.risk.normal')}</Tag>
+              )}
           </Space>
         );
       },
@@ -721,6 +733,12 @@ export default function AuditPage() {
     },
   ];
 
+  const cnTag = (label: string) => (
+    <Tooltip title={t('pages.audit.detail.cnHint')}>
+      <Tag color="cyan">{label}</Tag>
+    </Tooltip>
+  );
+
   const domainColumns: ColumnsType<AuditDomainGroup> = [
     {
       title: t('pages.audit.columns.domain'),
@@ -735,6 +753,12 @@ export default function AuditPage() {
             {domain}
           </Typography.Text>
           {row.ruleHit && <Tag color="red">{row.ruleHit}</Tag>}
+          {row.cnHits > 0 &&
+            cnTag(
+              row.cnHits === row.hitCount
+                ? t('pages.audit.detail.cnTarget')
+                : t('pages.audit.detail.cnPartial'),
+            )}
         </Space>
       ),
     },
@@ -1284,7 +1308,20 @@ export default function AuditPage() {
               }
             >
               <Space orientation="vertical" size={16} style={{ width: '100%' }}>
+                {(detail?.globalModeDates ?? []).length > 0 && (
+                  <Alert
+                    type="warning"
+                    showIcon
+                    title={t('pages.audit.detail.globalModeTitle', {
+                      dates: detail?.globalModeDates.join(', '),
+                    })}
+                    description={t('pages.audit.detail.globalModeAdvice')}
+                  />
+                )}
                 <Space wrap>
+                  {detail &&
+                    detail.cnHits > 0 &&
+                    cnTag(t('pages.audit.detail.cnHits', { count: detail.cnHits }))}
                   {(detail?.categories || []).map((c) => (
                     <Tag key={c.category} color={categoryColor(c.category)}>
                       {categoryLabel(t, c.category)}: {c.hitCount} ({c.domainCount})
@@ -1315,6 +1352,12 @@ export default function AuditPage() {
                               title: t('pages.audit.columns.domain'),
                               dataIndex: 'domain',
                               key: 'domain',
+                              render: (domain: string, sub) => (
+                                <Space>
+                                  <span>{domain}</span>
+                                  {sub.cnTarget && cnTag(t('pages.audit.detail.cnTarget'))}
+                                </Space>
+                              ),
                             },
                             {
                               title: t('pages.audit.columns.port'),

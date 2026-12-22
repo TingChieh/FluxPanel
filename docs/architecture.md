@@ -493,6 +493,8 @@ Unresolved entries retain literal matching for unbound audit traffic. Ambiguous 
 Both decisions survive later saves and account changes. To reconsider a literal entry, remove and save it before adding it again, or explicitly add the account ID.
 The old `account:` prefix shares syntax with valid client emails. Legacy `account:` entries and new `account:<name>` entries that collide with an existing account fail closed (staying visible with matching disabled) unless both interpretations resolve unambiguously to the same account ID.
 Audit summary, client detail, and alert API responses also expose an additive `identity` discriminator (`account/<id>` for logical accounts, `raw/<email>` for unbound raw emails) alongside the display `email`, so clients and alerts with colliding names remain addressable separately.
+China targets (`cnTarget`, `cnHits`) and `globalModeDates` are derived at read time from `geosite:cn` / `geoip:cn` in the asset folder (`access_audit_cn.go`), so they cover stored history and nodes on older versions.
+A day counts as possible global mode when at least 20 distinct China root domains make up at least 20% of the client's hits.
 
 | Model                           | Table role                                | Notable fields                                                                                                                                                     |
 | ------------------------------- | ----------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
