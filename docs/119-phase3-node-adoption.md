@@ -151,6 +151,18 @@ A 422 to a snapshot or lease never blocks. A 409 leads to the readback even
 without a body, and so does a 2xx that reports a newer generation of the same
 inbound, which is how a node answers an apply it ignored.
 
+An answer counts only for the request it belongs to. Every write it causes is
+one statement that requires the authority and epoch of the request in
+`master_peer` and its generation and digest in `desired_inbound`, or its
+sequence and grant key in `master_lease`. An answer that arrives after a new
+pairing or generation changes nothing. A clock measurement counts only for the
+peer tuple and boot it was taken from. Only content of the current, enrolled
+pairing is dispatched, and `PublishDesired` refuses content of any other
+pairing. Every row is read again right before it is sent. A pass serves only the
+pairing it started with. The job reads node, authority and epoch together, and
+its connection refuses a call for another pairing and ends the pass. So a
+re-paired target never reaches its old node.
+
 Any other answer that cannot be used is `ErrLifecycleReply`: a 2xx that does
 not decode, has the wrong shape or status, is content-encoded or oversized,
 names another peer or does not match the request, and a 409 about another peer

@@ -69,16 +69,21 @@ func resetReplicaGrants(tx *gorm.DB, authorityID, targetID string) error {
 	 WHERE authority_id=? AND target_id=?`, authorityID, targetID).Error
 }
 
-// TargetNode resolves which node a provisioned target names.
-func TargetNode(targetID string) (int, error) {
-	var nodeID int
-	if err := database.GetDB().Raw("SELECT node_id FROM master_peer WHERE target_id=?", targetID).Scan(&nodeID).Error; err != nil {
-		return 0, err
+// TargetPeer resolves which node a provisioned target names, and the pairing
+// that holds for it, in one read. The peer's boot is left empty.
+func TargetPeer(targetID string) (int, lc.LifecyclePeer, error) {
+	var row struct {
+		NodeID      int    `gorm:"column:node_id"`
+		AuthorityID string `gorm:"column:authority_id"`
+		Epoch       int64  `gorm:"column:epoch"`
 	}
-	if nodeID <= 0 {
-		return 0, errRenewalInvalid
+	if err := database.GetDB().Raw("SELECT node_id,authority_id,epoch FROM master_peer WHERE target_id=?", targetID).Scan(&row).Error; err != nil {
+		return 0, lc.LifecyclePeer{}, err
 	}
-	return nodeID, nil
+	if row.NodeID <= 0 {
+		return 0, lc.LifecyclePeer{}, errRenewalInvalid
+	}
+	return row.NodeID, lc.LifecyclePeer{V: 1, AuthorityID: row.AuthorityID, Epoch: decimalInt(row.Epoch), TargetID: targetID}, nil
 }
 
 // ProvisionedTargets lists every target this panel may dispatch to.

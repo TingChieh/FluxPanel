@@ -35,7 +35,7 @@ type storeRPC struct {
 	confirm bool
 	// Hooks run when a request leaves the master and before its reply returns.
 	sendApply, sendLease, replyApply, replyLease func() error
-	sendSnapshot                                 func() error
+	sendSnapshot, replySnapshot                  func() error
 	leases                                       []lc.LifecycleLease
 	refused                                      int
 }
@@ -146,7 +146,10 @@ func (r *storeRPC) LifecycleSnapshot(_ context.Context, p lc.LifecyclePeer, next
 		return lc.LifecycleSnapshot{}, err
 	}
 	out, err := r.store.Snapshot(p, receive, reply, next)
-	return out, wireError(err)
+	if err != nil {
+		return out, wireError(err)
+	}
+	return out, hook(r.replySnapshot)
 }
 
 func (r *storeRPC) LifecycleReceipts(_ context.Context, b lc.LifecycleReceipts) (lc.LifecycleReceipts, error) {
@@ -204,7 +207,7 @@ func settleClients(t *testing.T, d *RenewalDispatcher, rpc *storeRPC, inbounds m
 		if err := rpc.store.Confirm("M", "B", inbound, 1, "ready", nil); err != nil {
 			t.Fatal(err)
 		}
-		d.settle("B", inbound, 1, a.Digest)
+		d.settle(a)
 	}
 }
 
@@ -308,7 +311,8 @@ func TestDispatchSettlesConfirmedGenerationAndIssuesLeases(t *testing.T) {
 		rpc.now = at
 		syncTarget(t, dispatcher, rpc)
 	}
-	if err := dispatcher.PublishDesired(desiredApply(t, "1", "1", true)); err != nil {
+	desired := desiredApply(t, "1", "1", true)
+	if err := dispatcher.PublishDesired(desired); err != nil {
 		t.Fatal(err)
 	}
 	sync(rpc.now)
@@ -352,7 +356,7 @@ func TestDispatchSettlesConfirmedGenerationAndIssuesLeases(t *testing.T) {
 	if seq != 2 {
 		t.Fatalf("lease sequence after refresh = %d, want 2", seq)
 	}
-	dispatcher.block("B", "i9")
+	dispatcher.block(desired)
 	sync(rpc.now + 6000)
 	if err := database.GetDB().Raw("SELECT lease_seq FROM master_lease").Scan(&seq).Error; err != nil || seq != 2 {
 		t.Fatalf("blocked target got lease %d %v", seq, err)
@@ -438,9 +442,9 @@ func TestPairingProvisionsTargetAndFence(t *testing.T) {
 	if err := PairTarget(7, "B", "M", 4, "once", 1_800_000_000_000); err != nil {
 		t.Fatal(err)
 	}
-	node, err := TargetNode("B")
-	if err != nil || node != 7 {
-		t.Fatalf("target node = %d %v", node, err)
+	node, peer, err := TargetPeer("B")
+	if want := (lc.LifecyclePeer{V: 1, AuthorityID: "M", Epoch: "4", TargetID: "B"}); err != nil || node != 7 || peer != want {
+		t.Fatalf("target peer = %d %+v %v", node, peer, err)
 	}
 	targets, err := ProvisionedTargets()
 	if err != nil || len(targets) != 1 || targets[0] != "B" {
@@ -518,7 +522,7 @@ func TestDispatchReplayAndKeyChange(t *testing.T) {
 	if _, err = r.store.Apply(a, r.now); err != nil {
 		t.Fatal(err)
 	}
-	d.settle("B", "i9", 2, a.Digest)
+	d.settle(a)
 	if g := attempt(1000); g.LeaseSeq != "3" || g.MemberRevision != "2" {
 		t.Fatalf("key change %+v", g)
 	}

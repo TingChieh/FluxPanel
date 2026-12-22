@@ -37,8 +37,10 @@ const (
 	rejectedRetryAtMS = blockedRetryAtMS - 1
 )
 
-// peerClock is the newest authenticated measurement of one target's clock.
+// peerClock is the newest authenticated measurement of one peer's clock. It says
+// nothing about another boot, epoch or node behind the same target.
 type peerClock struct {
+	Peer          lc.LifecyclePeer
 	MeasurementID string
 	OffsetMinMS   int64
 	OffsetMaxMS   int64
@@ -60,6 +62,9 @@ type leaseRefusal struct {
 type dispatchTarget struct {
 	id      string
 	running sync.Mutex
+	// peer is the pairing this pass serves. After a re-pairing the rest of the
+	// pass finds nothing to send, for its connection leads to the old node.
+	peer    lc.LifecyclePeer
 	clock   *peerClock
 	refused map[leaseLink]leaseRefusal
 }
@@ -91,7 +96,7 @@ func (d *RenewalDispatcher) target(id string) *dispatchTarget {
 
 // PublishDesired stores the next full payload for one target inbound. The
 // generation only ever increases, so a rejected dispatch is superseded rather
-// than retried forever.
+// than retried forever. Content built for a replaced pairing is refused.
 func (d *RenewalDispatcher) PublishDesired(a lc.LifecycleApply) error {
 	content, err := json.Marshal(a)
 	if err != nil {
@@ -101,6 +106,13 @@ func (d *RenewalDispatcher) PublishDesired(a lc.LifecycleApply) error {
 		return err
 	}
 	return database.GetDB().Transaction(func(tx *gorm.DB) error {
+		var paired bool
+		if err := tx.Raw("SELECT "+samePairing, requestArgs(a)).Scan(&paired).Error; err != nil {
+			return err
+		}
+		if !paired {
+			return fmt.Errorf("%w: target is paired differently", lc.ErrConflict)
+		}
 		var generation int64
 		if err := tx.Raw("SELECT generation FROM desired_inbound WHERE target_id=? AND inbound_id=?",
 			a.Lifecycle.TargetID, a.Lifecycle.InboundID).Scan(&generation).Error; err != nil {
@@ -117,6 +129,24 @@ func (d *RenewalDispatcher) PublishDesired(a lc.LifecycleApply) error {
 	})
 }
 
+// samePairing holds while the target is still paired as it was for a request.
+// A higher epoch always replaces the pairing, so the pair names one node.
+const samePairing = `EXISTS(SELECT 1 FROM master_peer WHERE target_id=@target AND authority_id=@authority AND epoch=@epoch)`
+
+// sameRequest selects the desired row a request was built from, or nothing once
+// that row or its pairing was replaced while the answer was on its way.
+const sameRequest = ` WHERE target_id=@target AND inbound_id=@inbound AND generation=@generation AND digest=@digest AND ` + samePairing
+
+func pairingArgs(p lc.LifecyclePeer) map[string]any {
+	return map[string]any{"target": p.TargetID, "authority": p.AuthorityID, "epoch": unsigned(p.Epoch)}
+}
+
+func requestArgs(a lc.LifecycleApply) map[string]any {
+	args := pairingArgs(a.Lifecycle.LifecyclePeer)
+	args["inbound"], args["generation"], args["digest"] = a.Lifecycle.InboundID, unsigned(a.Lifecycle.Generation), a.Digest
+	return args
+}
+
 // Sync renews the leases of settled inbounds, then dispatches every due
 // delivery. A target already being synced is left to that run.
 func (d *RenewalDispatcher) Sync(ctx context.Context, target string, rpc runtime.LifecycleRPC) error {
@@ -125,6 +155,10 @@ func (d *RenewalDispatcher) Sync(ctx context.Context, target string, rpc runtime
 		return nil
 	}
 	defer t.running.Unlock()
+	var err error
+	if _, t.peer, err = TargetPeer(target); err != nil {
+		return err
+	}
 	leasedMS := d.now()
 	errs := []error{d.refreshLeases(ctx, t, rpc)}
 	rows, err := dueDeliveries(target, d.now())
@@ -133,7 +167,7 @@ func (d *RenewalDispatcher) Sync(ctx context.Context, target string, rpc runtime
 		if ctx.Err() != nil {
 			break
 		}
-		errs = append(errs, d.deliver(ctx, t, rpc, row))
+		errs = append(errs, d.deliver(ctx, t, rpc, row.InboundID))
 		// A long queue of deliveries must not outlive the leases it waits beside.
 		if d.now()-leasedMS >= leaseRefreshMS {
 			leasedMS = d.now()
@@ -149,14 +183,14 @@ func (d *RenewalDispatcher) Sync(ctx context.Context, target string, rpc runtime
 // measure returns a clock measurement young enough to reach the peer before
 // it expires, pulling a snapshot when the last one is missing or too old.
 func (d *RenewalDispatcher) measure(ctx context.Context, t *dispatchTarget, rpc runtime.LifecycleRPC, a lc.LifecycleApply) (peerClock, error) {
-	if t.clock != nil {
+	if t.clock != nil && t.clock.Peer == a.Lifecycle.LifecyclePeer {
 		if age := d.now() - t.clock.MeasuredMS; age >= -clockBudgetMS && age <= leaseRefreshMS {
 			return *t.clock, nil
 		}
 	}
 	if _, err := d.snapshot(ctx, t, rpc, a.Lifecycle.LifecyclePeer, ""); err != nil {
 		if errors.Is(err, lc.ErrRefused) {
-			d.block(t.id, a.Lifecycle.InboundID)
+			d.block(a)
 		}
 		return peerClock{}, fmt.Errorf("%w: %w", errNoMeasurement, err)
 	}
@@ -173,28 +207,45 @@ func (d *RenewalDispatcher) snapshot(ctx context.Context, t *dispatchTarget, rpc
 	sent := d.now()
 	reply, err := rpc.LifecycleSnapshot(ctx, p, next)
 	if err == nil {
-		t.recordClock(reply, sent, d.now())
+		t.recordClock(p, reply, sent, d.now())
 	}
 	return reply, err
 }
 
+// delivery is one undelivered row. Its content is read when its turn comes.
 type delivery struct {
-	InboundID  string `gorm:"column:inbound_id"`
-	Generation int64  `gorm:"column:generation"`
-	Content    []byte `gorm:"column:content"`
-	Digest     string `gorm:"column:digest"`
-	RetryCount int64  `gorm:"column:retry_count"`
+	InboundID string `gorm:"column:inbound_id"`
 }
+
+// enrolledPairing holds for desired rows built for the current pairing, once the
+// peer enrolled. Before that it refuses everything, which must not count.
+const enrolledPairing = `EXISTS(SELECT 1 FROM master_peer WHERE target_id=@target AND enrolled=1
+ AND authority_id=json_extract(desired_inbound.content,'$.lifecycle.authorityId')
+ AND epoch=CAST(json_extract(desired_inbound.content,'$.lifecycle.epoch') AS INTEGER))`
+
+const dispatchable = ` FROM desired_inbound WHERE target_id=@target AND ack_generation<generation AND retry_at_ms<=@now AND ` + enrolledPairing
 
 // Deliveries that keep failing go last, so they cannot starve the others.
 func dueDeliveries(target string, nowMS int64) ([]delivery, error) {
 	var rows []delivery
-	err := database.GetDB().Raw(`SELECT inbound_id,generation,content,digest,retry_count FROM desired_inbound
-	 WHERE target_id=? AND ack_generation<generation AND retry_at_ms<=? ORDER BY retry_count,inbound_id`, target, nowMS).Scan(&rows).Error
+	err := database.GetDB().Raw("SELECT inbound_id"+dispatchable+" ORDER BY retry_count,inbound_id",
+		map[string]any{"target": target, "now": nowMS}).Scan(&rows).Error
 	return rows, err
 }
 
-func (d *RenewalDispatcher) deliver(ctx context.Context, t *dispatchTarget, rpc runtime.LifecycleRPC, row delivery) error {
+// deliver sends one inbound's payload as it stands now, not as it stood when the
+// pass began.
+func (d *RenewalDispatcher) deliver(ctx context.Context, t *dispatchTarget, rpc runtime.LifecycleRPC, inbound string) error {
+	var row struct {
+		Content    []byte `gorm:"column:content"`
+		RetryCount int64  `gorm:"column:retry_count"`
+	}
+	args := pairingArgs(t.peer)
+	args["inbound"], args["now"] = inbound, d.now()
+	if err := database.GetDB().Raw("SELECT content,retry_count"+dispatchable+" AND inbound_id=@inbound AND "+samePairing, args).Scan(&row).Error; err != nil || row.Content == nil {
+		// Settled, parked or paired again since the pass began.
+		return err
+	}
 	var a lc.LifecycleApply
 	if err := json.Unmarshal(row.Content, &a); err != nil {
 		return err
@@ -204,58 +255,59 @@ func (d *RenewalDispatcher) deliver(ctx context.Context, t *dispatchTarget, rpc 
 	reply, err := rpc.LifecycleApply(ctx, a)
 	received := d.now()
 	if err == nil {
-		t.recordClock(reply, sent, received)
-		// Only a confirmed runtime state settles the acknowledged generation.
+		t.recordClock(a.Lifecycle.LifecyclePeer, reply, sent, received)
 		for _, applied := range reply.Applied {
-			if applied.InboundID == row.InboundID && applied.Generation == decimalInt(row.Generation) &&
-				applied.Digest == row.Digest && applied.Runtime != "pending" {
-				d.settle(t.id, row.InboundID, row.Generation, row.Digest)
+			if confirms(applied, a) {
+				d.settle(a)
 			}
 		}
 		return nil
 	}
 	if errors.Is(err, lc.ErrRefused) {
-		d.block(t.id, row.InboundID)
+		d.block(a)
 		return nil
 	}
 	// An explicit 422, or our own encoder refusing bytes the peer would refuse too.
 	if errors.Is(err, lc.ErrInvalid) {
-		d.reject(t.id, row)
+		d.reject(a)
 		return nil
 	}
 	if errors.Is(err, lc.ErrConflict) {
-		settled, rerr := d.resolveConflict(ctx, t, rpc, row)
+		settled, rerr := d.resolveConflict(ctx, t, rpc, a)
 		if settled {
 			return nil
 		}
 		err = rerr
 	}
-	d.backoff(t.id, row.InboundID, row.RetryCount)
+	if errors.Is(ctx.Err(), context.Canceled) {
+		// The caller ended the pass, which says nothing about this delivery.
+		return nil
+	}
+	d.backoff(a, row.RetryCount)
 	if err != nil {
-		logger.Warningf("lifecycle dispatch to %s/%s failed: %v", t.id, row.InboundID, err)
+		logger.Warningf("lifecycle dispatch to %s/%s failed: %v", t.id, inbound, err)
 	}
 	return nil
+}
+
+// confirms reports whether the peer's runtime took exactly this payload. Only
+// that settles a generation, never a mere commit.
+func confirms(applied lc.LifecycleApplied, a lc.LifecycleApply) bool {
+	return applied.InboundID == a.Lifecycle.InboundID && applied.Generation == a.Lifecycle.Generation &&
+		applied.Digest == a.Digest && applied.Runtime != "pending"
 }
 
 // resolveConflict applies the readback rules: a superseded generation is
 // dropped, an already applied digest settles, and a peer that is unexpectedly
 // ahead fences that target for review.
-func (d *RenewalDispatcher) resolveConflict(ctx context.Context, t *dispatchTarget, rpc runtime.LifecycleRPC, row delivery) (bool, error) {
-	target, inbound, generation, digest := t.id, row.InboundID, row.Generation, row.Digest
-	var current struct {
-		Generation int64  `gorm:"column:generation"`
-		Content    []byte `gorm:"column:content"`
-	}
-	if err := database.GetDB().Raw("SELECT generation,content FROM desired_inbound WHERE target_id=? AND inbound_id=?", target, inbound).Scan(&current).Error; err != nil {
+func (d *RenewalDispatcher) resolveConflict(ctx context.Context, t *dispatchTarget, rpc runtime.LifecycleRPC, a lc.LifecycleApply) (bool, error) {
+	var current bool
+	if err := database.GetDB().Raw("SELECT EXISTS(SELECT 1 FROM desired_inbound"+sameRequest+")", requestArgs(a)).Scan(&current).Error; err != nil {
 		return false, err
 	}
-	if current.Generation != generation {
+	if !current {
 		// The rejected generation was superseded; the latest dispatch covers it.
 		return true, nil
-	}
-	var a lc.LifecycleApply
-	if err := json.Unmarshal(current.Content, &a); err != nil {
-		return false, err
 	}
 	seen := map[string]bool{}
 	for next := ""; !seen[next]; {
@@ -263,22 +315,19 @@ func (d *RenewalDispatcher) resolveConflict(ctx context.Context, t *dispatchTarg
 		snapshot, err := d.snapshot(ctx, t, rpc, a.Lifecycle.LifecyclePeer, next)
 		if err != nil {
 			if errors.Is(err, lc.ErrRefused) {
-				d.block(target, inbound)
+				d.block(a)
 				return true, nil
 			}
 			return false, err
 		}
 		for _, applied := range snapshot.Applied {
-			if applied.InboundID != inbound {
-				continue
-			}
-			if applied.Generation == decimalInt(generation) && applied.Digest == digest && applied.Runtime != "pending" {
-				d.settle(target, inbound, generation, digest)
+			if confirms(applied, a) {
+				d.settle(a)
 				return true, nil
 			}
-			if unsigned(applied.Generation) > generation {
+			if applied.InboundID == a.Lifecycle.InboundID && unsigned(applied.Generation) > unsigned(a.Lifecycle.Generation) {
 				// The peer is ahead of committed state: stop issuing and review.
-				d.block(target, inbound)
+				d.block(a)
 				return true, nil
 			}
 		}
@@ -290,48 +339,47 @@ func (d *RenewalDispatcher) resolveConflict(ctx context.Context, t *dispatchTarg
 	return false, lc.ErrConflict
 }
 
-func (d *RenewalDispatcher) settle(target, inbound string, generation int64, digest string) {
-	if err := database.GetDB().Exec(`UPDATE desired_inbound SET ack_generation=?,ack_digest=?,retry_count=0,retry_at_ms=0
-	 WHERE target_id=? AND inbound_id=? AND generation=? AND digest=?`, generation, digest, target, inbound, generation, digest).Error; err != nil {
-		logger.Warning("lifecycle ack settlement failed:", err)
+// conclude records what an answer means for the request it belongs to. A late
+// answer matches no row, so it cannot touch a newer generation or pairing.
+func (d *RenewalDispatcher) conclude(a lc.LifecycleApply, set string, retryAtMS int64) {
+	args := requestArgs(a)
+	args["at"] = retryAtMS
+	if err := database.GetDB().Exec("UPDATE desired_inbound SET "+set+sameRequest, args).Error; err != nil {
+		logger.Warningf("lifecycle verdict on %s/%s not recorded: %v", a.Lifecycle.TargetID, a.Lifecycle.InboundID, err)
 	}
 }
 
-func (d *RenewalDispatcher) backoff(target, inbound string, retries int64) {
+func (d *RenewalDispatcher) settle(a lc.LifecycleApply) {
+	d.conclude(a, "ack_generation=generation,ack_digest=digest,retry_count=0,retry_at_ms=@at", 0)
+}
+
+func (d *RenewalDispatcher) backoff(a lc.LifecycleApply, retries int64) {
 	delay := int64(1000) << min(retries, 6)
 	if delay > maxRetryMS {
 		delay = maxRetryMS
 	}
 	// Jitter keeps a fleet of retries from synchronizing.
 	delay = delay/2 + rand.Int63n(delay/2+1)
-	if err := database.GetDB().Exec("UPDATE desired_inbound SET retry_count=retry_count+1,retry_at_ms=? WHERE target_id=? AND inbound_id=?",
-		d.now()+delay, target, inbound).Error; err != nil {
-		logger.Warning("lifecycle retry scheduling failed:", err)
-	}
+	d.conclude(a, "retry_count=retry_count+1,retry_at_ms=@at", d.now()+delay)
 }
 
 // reject parks one payload the peer found invalid until its desired state
 // changes. The peer itself is healthy, so its other inbounds keep their leases.
-func (d *RenewalDispatcher) reject(target string, row delivery) {
-	logger.Warningf("lifecycle payload %s/%s generation %d was rejected as invalid", target, row.InboundID, row.Generation)
-	if err := database.GetDB().Exec("UPDATE desired_inbound SET retry_at_ms=? WHERE target_id=? AND inbound_id=? AND generation=?",
-		rejectedRetryAtMS, target, row.InboundID, row.Generation).Error; err != nil {
-		logger.Warning("lifecycle rejection failed:", err)
-	}
+func (d *RenewalDispatcher) reject(a lc.LifecycleApply) {
+	logger.Warningf("lifecycle payload %s/%s generation %s was rejected as invalid", a.Lifecycle.TargetID, a.Lifecycle.InboundID, a.Lifecycle.Generation)
+	d.conclude(a, "retry_at_ms=@at", rejectedRetryAtMS)
 }
 
 // block fences the whole target for review: no lease leaves until an operator
 // repairs it.
-func (d *RenewalDispatcher) block(target, inbound string) {
-	if err := database.GetDB().Exec("UPDATE desired_inbound SET retry_at_ms=? WHERE target_id=? AND inbound_id=?", blockedRetryAtMS, target, inbound).Error; err != nil {
-		logger.Warning("lifecycle block failed:", err)
-	}
+func (d *RenewalDispatcher) block(a lc.LifecycleApply) {
+	d.conclude(a, "retry_at_ms=@at", blockedRetryAtMS)
 }
 
 // recordClock bounds the peer's clock with its own answer: with master send
 // m0 and receive m3 and peer receive n1 and reply n2, the offset lies in
 // [n2-m3, n1-m0].
-func (t *dispatchTarget) recordClock(reply lc.LifecycleSnapshot, sentMS, receivedMS int64) {
+func (t *dispatchTarget) recordClock(p lc.LifecyclePeer, reply lc.LifecycleSnapshot, sentMS, receivedMS int64) {
 	if reply.MeasurementID == "" || receivedMS < sentMS || unsigned(reply.ReplyMS) < unsigned(reply.ReceiveMS) {
 		return
 	}
@@ -340,15 +388,12 @@ func (t *dispatchTarget) recordClock(reply lc.LifecycleSnapshot, sentMS, receive
 	if offsetMin > offsetMax || offsetMin < -clockBudgetMS || offsetMax > clockBudgetMS {
 		return
 	}
-	t.clock = &peerClock{MeasurementID: reply.MeasurementID, OffsetMinMS: offsetMin, OffsetMaxMS: offsetMax, MeasuredMS: receivedMS}
+	t.clock = &peerClock{Peer: p, MeasurementID: reply.MeasurementID, OffsetMinMS: offsetMin, OffsetMaxMS: offsetMax, MeasuredMS: receivedMS}
 }
 
-// leasable selects settled inbounds of an enrolled, unblocked target. It is
-// evaluated again under the writer before every issuance.
-const leasable = ` FROM desired_inbound WHERE target_id=@target AND ack_generation=generation
- AND EXISTS(SELECT 1 FROM master_peer WHERE target_id=@target AND enrolled=1
- AND authority_id=json_extract(desired_inbound.content,'$.lifecycle.authorityId')
- AND epoch=CAST(json_extract(desired_inbound.content,'$.lifecycle.epoch') AS INTEGER))
+// leasable selects settled inbounds of an enrolled, unblocked target under one
+// pairing. It is evaluated again under the writer before every issuance.
+const leasable = ` FROM desired_inbound WHERE target_id=@target AND ack_generation=generation AND ` + enrolledPairing + ` AND ` + samePairing + `
  AND NOT EXISTS(SELECT 1 FROM desired_inbound WHERE target_id=@target AND retry_at_ms=@blocked)`
 
 type leaseRow struct {
@@ -414,8 +459,9 @@ func (d *RenewalDispatcher) dueLeases(t *dispatchTarget) (batches, probes []leas
 	var rows []struct {
 		Content []byte `gorm:"column:content"`
 	}
-	if err = database.GetDB().Raw("SELECT content"+leasable+" ORDER BY inbound_id",
-		map[string]any{"target": t.id, "blocked": blockedRetryAtMS}).Scan(&rows).Error; err != nil {
+	args := pairingArgs(t.peer)
+	args["blocked"] = blockedRetryAtMS
+	if err = database.GetDB().Raw("SELECT content"+leasable+" ORDER BY inbound_id", args).Scan(&rows).Error; err != nil {
 		return nil, nil, err
 	}
 	nowMS := d.now()
@@ -566,15 +612,22 @@ func (d *RenewalDispatcher) lease(ctx context.Context, t *dispatchTarget, rpc ru
 	_, err = rpc.LifecycleLease(ctx, lc.LifecycleLease{LifecyclePeer: c.LifecyclePeer, InboundID: c.InboundID, Grants: grants})
 	if err != nil {
 		if errors.Is(err, lc.ErrRefused) {
-			d.block(t.id, c.InboundID)
+			d.block(b.apply)
 		}
 		return fmt.Errorf("lifecycle lease to %s/%s: %w", t.id, c.InboundID, err)
 	}
 	return database.GetDB().Transaction(func(tx *gorm.DB) error {
 		for _, g := range grants {
 			delete(t.refused, leaseLink{c.InboundID, g.ClientID})
-			if err := tx.Exec("UPDATE master_lease SET acknowledged=1 WHERE target_id=? AND inbound_id=? AND client_id=? AND lease_seq=?",
-				t.id, c.InboundID, g.ClientID, unsigned(g.LeaseSeq)).Error; err != nil {
+			key, err := grantKey(c.LifecyclePeer, g)
+			if err != nil {
+				return err
+			}
+			// Sequences restart with every epoch, so only the key tells two leases apart.
+			args := requestArgs(b.apply)
+			args["client"], args["seq"], args["key"] = g.ClientID, unsigned(g.LeaseSeq), key
+			if err := tx.Exec(`UPDATE master_lease SET acknowledged=1 WHERE target_id=@target AND inbound_id=@inbound
+			 AND client_id=@client AND lease_seq=@seq AND grant_key=@key AND `+samePairing, args).Error; err != nil {
 				return err
 			}
 		}
@@ -588,10 +641,10 @@ func (d *RenewalDispatcher) issue(target string, b leaseBatch, clock peerClock) 
 	var grants []lc.LifecycleGrant
 	c := b.apply.Lifecycle
 	err := database.GetDB().Transaction(func(tx *gorm.DB) error {
+		args := requestArgs(b.apply)
+		args["blocked"] = blockedRetryAtMS
 		var settled int64
-		if err := tx.Raw("SELECT count(*)"+leasable+" AND inbound_id=@inbound AND generation=@generation AND digest=@digest", map[string]any{
-			"target": target, "blocked": blockedRetryAtMS, "inbound": c.InboundID, "generation": unsigned(c.Generation), "digest": b.apply.Digest,
-		}).Scan(&settled).Error; err != nil || settled == 0 {
+		if err := tx.Raw("SELECT count(*)"+leasable+" AND inbound_id=@inbound AND generation=@generation AND digest=@digest", args).Scan(&settled).Error; err != nil || settled == 0 {
 			return err
 		}
 		prior, err := leaseRows(tx, target, c.InboundID, b.clients())
@@ -617,15 +670,24 @@ func (d *RenewalDispatcher) issue(target string, b leaseBatch, clock peerClock) 
 }
 
 func leaseKey(a lc.LifecycleApply, m lc.LifecycleMember) (lc.LifecycleGrant, string, error) {
-	key := lc.LifecycleGrant{
+	grant := lc.LifecycleGrant{
 		ClientID: m.ClientID, Membership: m.Membership, MemberRevision: m.MemberRevision,
 		EnableEpoch: a.Lifecycle.EnableEpoch, Window: m.Window,
 	}
+	key, err := grantKey(a.Lifecycle.LifecyclePeer, grant)
+	return grant, key, err
+}
+
+// grantKey names the link state a grant covers, without its sequence or times.
+func grantKey(p lc.LifecyclePeer, g lc.LifecycleGrant) (string, error) {
 	raw, err := json.Marshal(struct {
 		Peer lc.LifecyclePeer
 		Key  lc.LifecycleGrant
-	}{a.Lifecycle.LifecyclePeer, key})
-	return key, string(raw), err
+	}{p, lc.LifecycleGrant{
+		ClientID: g.ClientID, Membership: g.Membership, MemberRevision: g.MemberRevision,
+		EnableEpoch: g.EnableEpoch, Window: g.Window,
+	}})
+	return string(raw), err
 }
 
 // leaseUntil caps a lease issued now at every applicable deadline.
