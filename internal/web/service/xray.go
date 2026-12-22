@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/TingChieh/FluxPanel/internal/config"
+	"github.com/TingChieh/FluxPanel/internal/database"
 	"github.com/TingChieh/FluxPanel/internal/database/model"
 	"github.com/TingChieh/FluxPanel/internal/logger"
 	"github.com/TingChieh/FluxPanel/internal/util/json_util"
@@ -206,7 +207,7 @@ func (s *XrayService) GetXrayConfig() (*xray.Config, error) {
 	if err != nil {
 		return nil, err
 	}
-	adopted, err := adoptedInboundIDs()
+	adopted, err := adoptedInboundIDs(database.GetDB())
 	if err != nil {
 		return nil, err
 	}

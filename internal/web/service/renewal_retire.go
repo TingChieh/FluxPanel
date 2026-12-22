@@ -9,7 +9,6 @@ import (
 
 	"github.com/TingChieh/FluxPanel/internal/database"
 	"github.com/TingChieh/FluxPanel/internal/database/model"
-	"github.com/TingChieh/FluxPanel/internal/xray"
 )
 
 // ErrManagedByLifecycle reports a legacy write to a resource an enrolled
@@ -49,9 +48,9 @@ func managedLifecycleSet(db *gorm.DB) (map[int64]bool, map[string]bool, error) {
 
 // adoptedInboundIDs lists every row bound to an incarnation, fenced peers included:
 // their settings hold the only list of credentials that may serve.
-func adoptedInboundIDs() (map[int]bool, error) {
+func adoptedInboundIDs(db *gorm.DB) (map[int]bool, error) {
 	var ids []int
-	if err := database.GetDB().Raw("SELECT local_inbound_id FROM replica_inbound WHERE local_inbound_id IS NOT NULL").Scan(&ids).Error; err != nil {
+	if err := db.Raw("SELECT local_inbound_id FROM replica_inbound WHERE local_inbound_id IS NOT NULL").Scan(&ids).Error; err != nil {
 		return nil, err
 	}
 	adopted := make(map[int]bool, len(ids))
@@ -77,39 +76,6 @@ func releaseDeletedInbounds(db *gorm.DB) error {
 // unbindLocalInbound forgets a deleted row, whose id SQLite may hand to an unrelated inbound.
 func unbindLocalInbound(tx *gorm.DB, id int) error {
 	return tx.Exec("UPDATE replica_inbound SET local_inbound_id=NULL WHERE local_inbound_id=?", id).Error
-}
-
-// dropMigratedClientRows deletes the legacy rows an earlier migrate derived from adopted
-// inbounds. A client attached anywhere else, or nowhere, is a local one and stays.
-func dropMigratedClientRows(db *gorm.DB, emails []string) error {
-	return db.Transaction(func(tx *gorm.DB) error {
-		for _, batch := range chunkStrings(emails, sqlInChunk) {
-			var rows []model.ClientRecord
-			if err := tx.Raw(`SELECT c.id,c.email FROM clients c WHERE lower(c.email) IN ?
-			 AND EXISTS(SELECT 1 FROM client_inbounds ci WHERE ci.client_id=c.id)
-			 AND NOT EXISTS(SELECT 1 FROM client_inbounds ci WHERE ci.client_id=c.id AND ci.inbound_id NOT IN (
-			  SELECT i.local_inbound_id FROM replica_inbound i JOIN replica_fence f ON f.authority_id=i.authority_id AND f.target_id=i.target_id
-			  WHERE i.local_inbound_id IS NOT NULL AND `+enrolledFence+`))`, batch).Scan(&rows).Error; err != nil {
-				return err
-			}
-			for _, row := range rows {
-				for _, link := range []any{&model.ClientInbound{}, &model.ClientExternalLink{}} {
-					if err := tx.Where("client_id = ?", row.Id).Delete(link).Error; err != nil {
-						return err
-					}
-				}
-				for _, usage := range []any{&xray.ClientTraffic{}, &model.ClientGlobalTraffic{}} {
-					if err := tx.Where("email = ?", row.Email).Delete(usage).Error; err != nil {
-						return err
-					}
-				}
-				if err := tx.Delete(&model.ClientRecord{}, row.Id).Error; err != nil {
-					return err
-				}
-			}
-		}
-		return nil
-	})
 }
 
 // guardManagedInbound refuses a legacy write to an adopted inbound.
