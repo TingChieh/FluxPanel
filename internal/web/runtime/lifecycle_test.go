@@ -2,6 +2,7 @@ package runtime
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -48,7 +49,7 @@ func TestLifecycleRequiresFreshVerifiedProbeAndBoundReply(t *testing.T) {
 	p := lifecycle.LifecyclePeer{V: 1, AuthorityID: "a", Epoch: "1", TargetID: "t", BootID: "b"}
 	ctx := context.Background()
 	master := NewRemote(&node, nil)
-	for i, want := range []error{nil, ErrLifecycleTransport, ErrLifecycleCapability, ErrLifecycleTransport, lifecycle.ErrConflict} {
+	for i, want := range []error{nil, ErrLifecycleTransport, ErrLifecycleCapability, ErrLifecycleTransport, ErrLifecycleReply} {
 		step.Store(int32(i))
 		snapshot, err := master.LifecycleSnapshot(ctx, p, "")
 		if !errors.Is(err, want) || i == 0 && snapshot.MeasurementID != "m" {
@@ -156,19 +157,25 @@ func TestLifecycleChunkAndApplyReply(t *testing.T) {
 	apply := &lifecycle.LifecycleApply{Lifecycle: lifecycle.LifecycleConfig{LifecyclePeer: p, InboundID: "i", Generation: "2"}, Digest: digest}
 	snapshot := tuple + `"measurementId":"missing","receiveMs":"1","replyMs":"2","applied":[{"inboundId":"i","generation":"2","digest":"` + digest + `","runtime":"denied"}],"usage":[],"finalAcks":[]}`
 	pending := strings.Replace(snapshot, "denied", "pending", 1)
+	// A node that already holds a newer generation ignores the apply and says so.
+	ahead := strings.Replace(snapshot, `"generation":"2"`, `"generation":"10"`, 1)
+	behind := strings.Replace(snapshot, `"generation":"2"`, `"generation":"1"`, 1)
 	for _, tc := range []struct {
 		status int
 		raw    string
 		want   error
 	}{
 		{202, missing, nil},
-		{200, missing, lifecycle.ErrInvalid},
-		{202, strings.Replace(missing, "[1]", "[2]", 1), lifecycle.ErrConflict},
+		{200, missing, ErrLifecycleReply},
+		{202, strings.Replace(missing, "[1]", "[2]", 1), ErrLifecycleReply},
 		{202, pending, nil},
 		{200, snapshot, nil},
-		{200, pending, lifecycle.ErrConflict},
-		{202, snapshot, lifecycle.ErrConflict},
-		{200, strings.Replace(snapshot, digest, strings.Repeat("b", 64), 1), lifecycle.ErrConflict},
+		{200, pending, ErrLifecycleReply},
+		{202, snapshot, ErrLifecycleReply},
+		{200, strings.Replace(snapshot, digest, strings.Repeat("b", 64), 1), ErrLifecycleReply},
+		{200, ahead, lifecycle.ErrConflict},
+		{200, behind, ErrLifecycleReply},
+		{409, strings.Replace(conflict, `"i"`, `"j"`, 1), ErrLifecycleReply},
 	} {
 		var result LifecycleChunkResult
 		err := lifecycleReply(tc.status, []byte(tc.raw), p, chunk, &result)
@@ -181,10 +188,124 @@ func TestLifecycleChunkAndApplyReply(t *testing.T) {
 		raw    string
 		want   error
 	}{
-		{200, snapshot, nil}, {202, pending, nil}, {409, conflict, lifecycle.ErrConflict}, {409, strings.Replace(conflict, `"B"`, `"C"`, 1), lifecycle.ErrInvalid}, {422, "", lifecycle.ErrInvalid},
+		{200, snapshot, nil},
+		{202, pending, nil},
+		{200, ahead, lifecycle.ErrConflict},
+		{200, behind, ErrLifecycleReply},
+		{409, conflict, lifecycle.ErrConflict},
+		{409, "", lifecycle.ErrConflict},
+		{409, "{}", lifecycle.ErrConflict},
+		{409, strings.Replace(conflict, `"B"`, `"C"`, 1), ErrLifecycleReply},
+		{409, strings.Replace(conflict, `"i"`, `"j"`, 1), ErrLifecycleReply},
+		{422, "", lifecycle.ErrInvalid},
 	} {
 		if err := lifecycleReply(tc.status, []byte(tc.raw), p, apply, &lifecycle.LifecycleSnapshot{}); !errors.Is(err, tc.want) {
 			t.Errorf("apply %d %s: %v", tc.status, tc.raw, err)
+		}
+	}
+}
+
+// A sender parks, splits or blocks on a verdict, so no reply that merely cannot
+// be used may look like one, and no unreadable body may hide one.
+func TestLifecycleUnusableRepliesAreNoVerdicts(t *testing.T) {
+	type answer struct {
+		status   int
+		encoding string
+		body     string
+	}
+	var next atomic.Pointer[answer]
+	s := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/panel/api/server/status" {
+			w.Header().Set(wirecodec.CapsHeader, lifecycle.Capability)
+			_, _ = w.Write([]byte(`{"success":true}`))
+			return
+		}
+		a := next.Load()
+		if a.encoding != "" {
+			w.Header().Set("Content-Encoding", a.encoding)
+		}
+		w.WriteHeader(a.status)
+		_, _ = w.Write([]byte(a.body))
+	}))
+	defer s.Close()
+	u, _ := url.Parse(s.URL)
+	port, _ := strconv.Atoi(u.Port())
+	master := NewRemote(&model.Node{Id: 65, Address: u.Hostname(), Port: port, Scheme: "https", TlsVerifyMode: "pin", PinnedCertSha256: wirecodec.Sha256Hex(s.Certificate().Raw), AllowPrivateAddress: true, ApiToken: "token", Enable: true}, nil)
+	ctx := t.Context()
+	p := lifecycle.LifecyclePeer{V: 1, AuthorityID: "M", Epoch: "4", TargetID: "B", BootID: "b"}
+	const tuple = `{"v":1,"authorityId":"M","epoch":"4","targetId":"B","bootId":"b",`
+	apply := lifecycle.LifecycleApply{
+		Inbound:   lifecycle.LifecycleInbound{Total: "0", ExpiryTime: "0", Port: 443, Protocol: "vless", Tag: "t", ShareAddrStrategy: "node", Settings: `{"clients":[]}`, StreamSettings: "{}", Sniffing: "{}", TrafficReset: "never"},
+		Lifecycle: lifecycle.LifecycleConfig{LifecyclePeer: p, InboundID: "i", Generation: "2", Operation: "replace", EnableEpoch: "1", Members: []lifecycle.LifecycleMember{}, Removed: []lifecycle.LifecycleRemoval{}, InitialLeases: []lifecycle.LifecycleGrant{}},
+	}
+	var err error
+	if apply.Digest, err = apply.ConfigDigest(); err != nil {
+		t.Fatal(err)
+	}
+	chunk := lifecycle.LifecycleChunk{LifecyclePeer: p, InboundID: "i", Generation: "2", Digest: apply.Digest, TransferID: "tr", TransferHash: wirecodec.Sha256Hex([]byte("abc")), Count: 1, TotalLength: 3, Data: "YWJj"}
+	grant := lifecycle.LifecycleGrant{ClientID: "c", Membership: "1", MemberRevision: "1", EnableEpoch: "1", Window: "0", LeaseSeq: "2", MeasurementID: "m", OffsetMinMS: "-2", OffsetMaxMS: "2", IssuedMS: "1", UntilMS: "30001"}
+	lease := lifecycle.LifecycleLease{LifecyclePeer: p, InboundID: "i", Grants: []lifecycle.LifecycleGrant{grant}}
+	receipts := lifecycle.LifecycleReceipts{LifecyclePeer: p, Receipts: []lifecycle.LifecycleReceipt{{ClientID: "c", SourceID: "B", StreamID: "s", Window: "0", Seq: "2"}}}
+	enroll := lifecycle.LifecycleEnroll{V: 1, AuthorityID: "M", Epoch: "4", TargetID: "B", RequestID: "r", Nonce: "n", Capability: lifecycle.Capability}
+	encode := func(v any) string {
+		raw, err := json.Marshal(v)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(raw)
+	}
+	snapshot := func(applied string) string {
+		return tuple + `"measurementId":"m","receiveMs":"1","replyMs":"2","applied":[` + applied + `],"usage":[],"finalAcks":[]}`
+	}
+	ack := `{"inboundId":"i","generation":"2","digest":"` + apply.Digest + `","runtime":"denied"}`
+	for _, rpc := range []struct {
+		name string
+		call func() error
+		good string
+		// stray is well formed but answers something this request never asked.
+		stray string
+	}{
+		{"enroll", func() error { _, err := master.LifecycleEnroll(ctx, enroll); return err }, tuple + `"requestId":"r","capability":"client-lifecycle-v1","measurementId":"m","receiveMs":"1","replyMs":"2"}`, tuple + `"requestId":"r2","capability":"client-lifecycle-v1","measurementId":"m","receiveMs":"1","replyMs":"2"}`},
+		{"apply", func() error { _, err := master.LifecycleApply(ctx, apply); return err }, snapshot(ack), snapshot("")},
+		{"chunk", func() error { _, err := master.LifecycleChunk(ctx, chunk); return err }, snapshot(ack), snapshot("")},
+		{"lease", func() error { _, err := master.LifecycleLease(ctx, lease); return err }, encode(lease), strings.Replace(encode(lease), `"leaseSeq":"2"`, `"leaseSeq":"1"`, 1)},
+		{"snapshot", func() error { _, err := master.LifecycleSnapshot(ctx, p, ""); return err }, snapshot(""), encode(lease)},
+		{"receipts", func() error { _, err := master.LifecycleReceipts(ctx, receipts); return err }, encode(receipts), strings.Replace(encode(receipts), `"seq":"2"`, `"seq":"1"`, 1)},
+	} {
+		oversized := rpc.good + strings.Repeat(" ", lifecycle.MaxBody)
+		for _, tc := range []struct {
+			name string
+			answer
+			want error
+		}{
+			{"good", answer{200, "", rpc.good}, nil},
+			{"empty object", answer{200, "", "{}"}, ErrLifecycleReply},
+			{"not JSON", answer{200, "", "<html>"}, ErrLifecycleReply},
+			{"null", answer{200, "", "null"}, ErrLifecycleReply},
+			{"accepted", answer{202, "", rpc.good}, ErrLifecycleReply},
+			{"encoded", answer{200, "br", rpc.good}, ErrLifecycleReply},
+			{"oversized", answer{200, "", oversized}, ErrLifecycleReply},
+			{"another peer", answer{200, "", strings.Replace(rpc.good, `"epoch":"4"`, `"epoch":"3"`, 1)}, ErrLifecycleReply},
+			{"uncorrelated", answer{200, "", rpc.stray}, ErrLifecycleReply},
+			{"refused", answer{403, "br", "{}"}, lifecycle.ErrRefused},
+			{"refused oversized", answer{501, "", oversized}, lifecycle.ErrRefused},
+			{"invalid", answer{422, "br", "{}"}, lifecycle.ErrInvalid},
+			{"conflict", answer{409, "br", "{}"}, lifecycle.ErrConflict},
+			{"too large", answer{413, "br", "{}"}, lifecycle.ErrTooLarge},
+			{"disabled", answer{503, "br", "{}"}, lifecycle.ErrDisabled},
+		} {
+			t.Run(rpc.name+"/"+tc.name, func(t *testing.T) {
+				next.Store(&tc.answer)
+				err := rpc.call()
+				if !errors.Is(err, tc.want) {
+					t.Fatalf("got %v, want %v", err, tc.want)
+				}
+				for _, verdict := range []error{lifecycle.ErrInvalid, lifecycle.ErrConflict, lifecycle.ErrRefused, lifecycle.ErrTooLarge, lifecycle.ErrDisabled, ErrLifecycleReply} {
+					if errors.Is(err, verdict) != errors.Is(tc.want, verdict) {
+						t.Errorf("%v also reads as %v", err, verdict)
+					}
+				}
+			})
 		}
 	}
 }

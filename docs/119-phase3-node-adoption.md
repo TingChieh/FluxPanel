@@ -169,9 +169,53 @@ A blocked or refusing peer gets no leases for any inbound. A payload the peer
 rejects as invalid parks only its own inbound until the desired state changes.
 Retries use jittered exponential backoff from one to sixty seconds.
 
+Only an explicit status is a verdict, whatever its body looks like: 403 or 501
+blocks the target, and 422 to an apply parks that payload. So does a payload
+that fails the master's own encoder, which applies the same rules as the node.
+A 422 to a snapshot or lease never blocks. A 409 leads to the readback even
+without a body, and so does a 2xx that reports a newer generation of the same
+inbound, which is how a node answers an apply it ignored.
+
+An answer counts only for the request it belongs to. Every write it causes is
+one statement that requires the authority and epoch of the request in
+`master_peer` and its generation and digest in `desired_inbound`, or its
+sequence and grant key in `master_lease`. An answer that arrives after a new
+pairing or generation changes nothing. A clock measurement counts only for the
+peer tuple and boot it was taken from. Only content of the current, enrolled
+pairing is dispatched, and `PublishDesired` refuses content of any other
+pairing. Every row is read again right before it is sent. A pass serves only the
+pairing it started with. The job reads node, authority and epoch together, and
+its connection refuses a call for another pairing and ends the pass. So a
+re-paired target never reaches its old node.
+
+Any other answer that cannot be used is `ErrLifecycleReply`: a 2xx that does
+not decode, has the wrong shape or status, is content-encoded or oversized,
+names another peer or does not match the request, and a 409 about another peer
+or inbound. It acknowledges, parks and blocks nothing. The apply is retried with
+backoff, and a lease batch is neither split nor counted as refused.
+
 Each sync renews the leases of settled inbounds first, then dispatches due
 deliveries and returns to the leases whenever five seconds pass in between. A
 failure in one phase or inbound never skips the others.
+
+Undelivered inbounds of a target wait in one queue, kept in memory. An inbound
+joins at the tail when it is first seen unacknowledged and returns there after
+its turn, whether the node confirmed, stayed pending, failed or timed out. A new
+generation keeps the place, and so does an inbound that waits out its backoff.
+Each gets at most one turn per pass. A delivery cut off by the end of the pass
+had no turn: it stays first and gets no backoff.
+
+On a slow node the leases alone can fill a pass. If no due delivery got its turn,
+the next pass leads with exactly one, which counts as a turn even if it runs out
+of time, and renews the leases afterwards. A delivery starts behind leases only
+if the pass has more time left than the last delivery took, or than the
+ten-second request timeout while none was timed. Otherwise the time goes to the
+oldest leases. A lease is not issued either when the pass cannot outlast the
+request, because issuing moves it to the end of the queue. In simulation, with
+one second per request, no lease lapses while renewing all of them fills a whole
+pass and a delivery takes up to eight seconds, or while they take 13 seconds and
+every delivery times out after ten. Beyond that a node is too slow for its
+number of inbounds, and leases can lapse.
 
 Lease issuance persists sequence and issuance time before dispatch and never
 re-dates a queued lease. It renews a confirmed lease once per five-second tick
@@ -198,8 +242,9 @@ seconds, or rejoins them when its grant key changes.
 
 The dispatch job starts every target on its own and never waits for one, so a
 dead node cannot make cron skip a tick. Eight slots bound the local work and
-are released during network waits. A target stops after 15 seconds and never
-runs twice at once. `PairTarget` and `PairAuthority` are the operator
+are released during network waits. A target stops after 14 seconds, just before
+the third tick, so its next pass starts on that tick instead of one later. It
+never runs twice at once. `PairTarget` and `PairAuthority` are the operator
 provisioning steps; they create pairing state and grant no authority.
 
 The master dispatcher accepts single-body applies below 8 MiB. Sending

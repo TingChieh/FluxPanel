@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/TingChieh/FluxPanel/internal/crypto/nodetoken"
@@ -20,7 +21,12 @@ import (
 var (
 	ErrLifecycleTransport  = errors.New("lifecycle requires verified HTTPS without redirects")
 	ErrLifecycleCapability = errors.New("node did not negotiate client-lifecycle-v1")
+	// ErrLifecycleReply means the peer answered but its reply proves nothing. It
+	// never matches a verdict through errors.Is, so the sender just retries.
+	ErrLifecycleReply = errors.New("unusable lifecycle reply")
 )
+
+func unusableReply(reason string) error { return fmt.Errorf("%w: %s", ErrLifecycleReply, reason) }
 
 func (r *Remote) lifecycleClient() (*http.Client, error) {
 	n := r.node
@@ -109,11 +115,11 @@ func (r *Remote) lifecycleCall(ctx context.Context, path string, p lifecycle.Lif
 		}
 		defer resp.Body.Close()
 		if resp.Header.Get("Content-Encoding") != "" {
-			return nil, 0, nil, lifecycle.ErrInvalid
+			return nil, resp.StatusCode, resp.Header, unusableReply("unrequested content encoding")
 		}
 		b, err := readCappedBody(resp.Body, lifecycle.MaxBody-1)
 		if errors.Is(err, errRemoteResponseTooLarge) {
-			return nil, 0, nil, lifecycle.ErrTooLarge
+			err = unusableReply("body exceeds limit")
 		}
 		return b, resp.StatusCode, resp.Header, err
 	}
@@ -127,10 +133,15 @@ func (r *Remote) lifecycleCall(ctx context.Context, path string, p lifecycle.Lif
 		return ErrLifecycleCapability
 	}
 	reply, status, _, err := send(method, "node/lifecycle/v1/"+path, raw)
-	if err != nil {
+	if err != nil && !errors.Is(err, ErrLifecycleReply) {
 		return err
 	}
-	return lifecycleReply(status, reply, p, body, dst)
+	// A verdict lies in the status alone, so an unreadable body cannot hide it.
+	verdict := lifecycleReply(status, reply, p, body, dst)
+	if err != nil && errors.Is(verdict, ErrLifecycleReply) {
+		return err
+	}
+	return verdict
 }
 
 // Missing indices never count as an apply ACK. A final chunk may instead
@@ -140,8 +151,9 @@ type LifecycleChunkResult struct {
 	Applied *lifecycle.LifecycleSnapshot
 }
 
+// lifecycleReply maps one HTTP answer to an error. Only an explicit status is a
+// verdict on the request; a reply that fails any check is ErrLifecycleReply.
 func lifecycleReply(status int, reply []byte, p lifecycle.LifecyclePeer, body lifecycle.Message, dst any) error {
-	out, _ := dst.(lifecycle.Message)
 	switch status {
 	case http.StatusServiceUnavailable:
 		return lifecycle.ErrDisabled
@@ -151,81 +163,104 @@ func lifecycleReply(status int, reply []byte, p lifecycle.LifecyclePeer, body li
 	case http.StatusRequestEntityTooLarge:
 		return lifecycle.ErrTooLarge
 	case http.StatusConflict:
-		if req, ok := body.(*lifecycle.LifecycleApply); ok {
-			var conflict lifecycle.LifecycleConflict
-			if err := lifecycle.Decode(reply, &conflict); err != nil {
-				return err
-			}
-			if conflict.LifecyclePeer != p || conflict.InboundID != req.Lifecycle.InboundID {
-				return lifecycle.ErrInvalid
-			}
+		inbound := ""
+		switch req := body.(type) {
+		case *lifecycle.LifecycleApply:
+			inbound = req.Lifecycle.InboundID
+		case *lifecycle.LifecycleChunk:
+			inbound = req.InboundID
+		}
+		// The body is optional, but one about something else answers another request.
+		var conflict lifecycle.LifecycleConflict
+		if inbound != "" && lifecycle.Decode(reply, &conflict) == nil && (conflict.LifecyclePeer != p || conflict.InboundID != inbound) {
+			return unusableReply("conflict names another peer or inbound")
 		}
 		return lifecycle.ErrConflict
 	case http.StatusUnprocessableEntity:
 		return lifecycle.ErrInvalid
 	case http.StatusOK, http.StatusAccepted:
-		if result, ok := dst.(*LifecycleChunkResult); ok {
-			var shape struct {
-				Missing json.RawMessage `json:"missing"`
-			}
-			if json.Unmarshal(reply, &shape) != nil {
-				return lifecycle.ErrInvalid
-			}
-			if status == http.StatusAccepted && shape.Missing != nil {
-				result.Missing = new(lifecycle.LifecycleMissing)
-				out = result.Missing
-			} else {
-				result.Applied = new(lifecycle.LifecycleSnapshot)
-				out = result.Applied
-			}
-		} else if _, apply := body.(*lifecycle.LifecycleApply); status == http.StatusAccepted && !apply {
-			return lifecycle.ErrInvalid
+		return lifecycleResult(status, reply, p, body, dst)
+	}
+	return fmt.Errorf("lifecycle RPC returned HTTP %d", status)
+}
+
+// lifecycleResult accepts a 2xx body only when it has the expected shape and
+// answers exactly this request.
+func lifecycleResult(status int, reply []byte, p lifecycle.LifecyclePeer, body lifecycle.Message, dst any) error {
+	out, _ := dst.(lifecycle.Message)
+	if result, ok := dst.(*LifecycleChunkResult); ok {
+		var shape struct {
+			Missing json.RawMessage `json:"missing"`
 		}
-	default:
-		return fmt.Errorf("lifecycle RPC returned HTTP %d", status)
+		if json.Unmarshal(reply, &shape) != nil {
+			return unusableReply("not a JSON object")
+		}
+		if status == http.StatusAccepted && shape.Missing != nil {
+			result.Missing = new(lifecycle.LifecycleMissing)
+			out = result.Missing
+		} else {
+			result.Applied = new(lifecycle.LifecycleSnapshot)
+			out = result.Applied
+		}
+	} else if _, apply := body.(*lifecycle.LifecycleApply); status == http.StatusAccepted && !apply {
+		return unusableReply("unexpected HTTP 202")
 	}
 	if err := lifecycle.Decode(reply, out); err != nil {
-		return err
+		return unusableReply(err.Error())
 	}
+	var correlated error
 	switch got := out.(type) {
 	case *lifecycle.LifecycleEnrollment:
 		p.BootID = got.BootID
 		if got.RequestID != body.(*lifecycle.LifecycleEnroll).RequestID {
-			return lifecycle.ErrConflict
+			return unusableReply("enrollment answers another request")
 		}
-		return p.Match(got.LifecyclePeer)
+		correlated = p.Match(got.LifecyclePeer)
 	case *lifecycle.LifecycleMissing:
 		chunk := body.(*lifecycle.LifecycleChunk)
 		if got.TransferID != chunk.TransferID || slices.Max(got.Missing) >= chunk.Count {
-			return lifecycle.ErrConflict
+			return unusableReply("missing parts of another transfer")
 		}
-		return p.Match(got.LifecyclePeer)
+		correlated = p.Match(got.LifecyclePeer)
 	case *lifecycle.LifecycleSnapshot:
-		if err := p.Match(got.LifecyclePeer); err != nil {
-			return err
+		if correlated = p.Match(got.LifecyclePeer); correlated != nil {
+			break
 		}
-		var id, generation, digest string
 		switch req := body.(type) {
 		case *lifecycle.LifecycleApply:
-			id, generation, digest = req.Lifecycle.InboundID, req.Lifecycle.Generation, req.Digest
+			return appliedReply(status, got.Applied, req.Lifecycle.InboundID, req.Lifecycle.Generation, req.Digest)
 		case *lifecycle.LifecycleChunk:
-			id, generation, digest = req.InboundID, req.Generation, req.Digest
-		default:
+			return appliedReply(status, got.Applied, req.InboundID, req.Generation, req.Digest)
+		}
+	case *lifecycle.LifecycleLease:
+		correlated = got.CheckAck(*body.(*lifecycle.LifecycleLease))
+	case *lifecycle.LifecycleReceipts:
+		correlated = got.CheckAck(*body.(*lifecycle.LifecycleReceipts))
+	default:
+		return unusableReply("unknown shape")
+	}
+	if correlated != nil {
+		return unusableReply(correlated.Error())
+	}
+	return nil
+}
+
+// appliedReply looks for the ACK of one apply. A peer that ignored it because it
+// already holds a newer generation reports that one, which is a real conflict.
+func appliedReply(status int, applied []lifecycle.LifecycleApplied, inbound, generation, digest string) error {
+	for _, ack := range applied {
+		if ack.InboundID != inbound || (status == http.StatusAccepted) != (ack.Runtime == "pending") {
+			continue
+		}
+		if ack.Generation == generation && ack.Digest == digest {
 			return nil
 		}
-		for _, ack := range got.Applied {
-			if ack.InboundID == id && ack.Generation == generation && ack.Digest == digest && (status == http.StatusAccepted) == (ack.Runtime == "pending") {
-				return nil
-			}
+		held, _ := strconv.ParseInt(ack.Generation, 10, 64)
+		if sent, err := strconv.ParseInt(generation, 10, 64); err == nil && held > sent {
+			return lifecycle.ErrConflict
 		}
-		return lifecycle.ErrConflict
-	case *lifecycle.LifecycleLease:
-		return got.CheckAck(*body.(*lifecycle.LifecycleLease))
-	case *lifecycle.LifecycleReceipts:
-		return got.CheckAck(*body.(*lifecycle.LifecycleReceipts))
-	default:
-		return lifecycle.ErrInvalid
 	}
+	return unusableReply("apply not acknowledged")
 }
 
 func (r *Remote) LifecycleEnroll(ctx context.Context, e lifecycle.LifecycleEnroll) (lifecycle.LifecycleEnrollment, error) {
