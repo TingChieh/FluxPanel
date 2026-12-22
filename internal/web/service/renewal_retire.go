@@ -25,17 +25,11 @@ const (
 // managedLifecycleSet returns the local inbound rows and client emails this panel holds
 // for an enrolled peer. A removed link counts until its withdrawal is confirmed.
 func managedLifecycleSet(db *gorm.DB) (map[int64]bool, map[string]bool, error) {
-	inbounds := map[int64]bool{}
-	emails := map[string]bool{}
-	var ids []int64
-	if err := db.Raw(`SELECT i.local_inbound_id FROM replica_inbound i
-	 JOIN replica_fence f ON f.authority_id=i.authority_id AND f.target_id=i.target_id
-	 WHERE i.local_inbound_id IS NOT NULL AND ` + enrolledFence).Scan(&ids).Error; err != nil {
+	inbounds, err := managedInboundIDs(db)
+	if err != nil {
 		return nil, nil, err
 	}
-	for _, id := range ids {
-		inbounds[id] = true
-	}
+	emails := map[string]bool{}
 	var names []string
 	if err := managedEmailQuery(db).Scan(&names).Error; err != nil {
 		return nil, nil, err
@@ -44,6 +38,21 @@ func managedLifecycleSet(db *gorm.DB) (map[int64]bool, map[string]bool, error) {
 		emails[strings.ToLower(name)] = true
 	}
 	return inbounds, emails, nil
+}
+
+// managedInboundIDs lists only the rows an enrolled authority owns right now.
+func managedInboundIDs(db *gorm.DB) (map[int64]bool, error) {
+	var ids []int64
+	if err := db.Raw(`SELECT i.local_inbound_id FROM replica_inbound i
+	 JOIN replica_fence f ON f.authority_id=i.authority_id AND f.target_id=i.target_id
+	 WHERE i.local_inbound_id IS NOT NULL AND ` + enrolledFence).Scan(&ids).Error; err != nil {
+		return nil, err
+	}
+	inbounds := make(map[int64]bool, len(ids))
+	for _, id := range ids {
+		inbounds[id] = true
+	}
+	return inbounds, nil
 }
 
 // adoptedInboundIDs lists every row bound to an incarnation, fenced peers included:
@@ -80,8 +89,14 @@ func unbindLocalInbound(tx *gorm.DB, id int) error {
 
 // guardManagedInbound refuses a legacy write to an adopted inbound.
 func guardManagedInbound(ids ...int64) error {
-	inbounds, _, err := managedLifecycleSet(database.GetDB())
-	if err != nil || len(inbounds) == 0 {
+	return guardManagedInboundTx(database.GetDB(), ids...)
+}
+
+// guardManagedInboundTx repeats the check under the write lock: a peer can enroll between
+// a writer's first guard and its transaction.
+func guardManagedInboundTx(tx *gorm.DB, ids ...int64) error {
+	inbounds, err := managedInboundIDs(tx)
+	if err != nil {
 		return err
 	}
 	for _, id := range ids {
@@ -121,8 +136,7 @@ func ManagedLifecycleEmails() (map[string]bool, error) {
 
 // ManagedLifecycleInboundIDs lists the adopted inbound rows for legacy jobs.
 func ManagedLifecycleInboundIDs() (map[int64]bool, error) {
-	inbounds, _, err := managedLifecycleSet(database.GetDB())
-	return inbounds, err
+	return managedInboundIDs(database.GetDB())
 }
 
 func int64s(ids []int) []int64 {

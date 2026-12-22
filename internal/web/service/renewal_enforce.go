@@ -91,6 +91,10 @@ func (e *ReplicaEnforcer) Enforce(ctx context.Context, nowMS int64) error {
 }
 
 func (e *ReplicaEnforcer) enforceOne(ctx context.Context, plan replica.InboundPlan, nowMS int64) error {
+	if plan.LocalInboundID != nil {
+		// A legacy write that began before enrollment still owes the core its change.
+		defer lockInbound(int(*plan.LocalInboundID)).Unlock()
+	}
 	ib, err := e.boundInbound(plan)
 	if err != nil {
 		return err
