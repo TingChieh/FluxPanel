@@ -208,6 +208,7 @@ func transfer(tx *sql.Tx, src, dst *nodetoken.Codec, r *Report) error {
 		"INSERT INTO edge.settings(key,value) VALUES('subEnable','false')",
 		"INSERT INTO edge.settings(key,value) SELECT key,value FROM main.settings WHERE key IN (" + forwardingKeys + ")",
 		"DELETE FROM main.settings WHERE key IN ('xrayTemplateConfig','accessAuditCursor')",
+		"INSERT OR IGNORE INTO edge.core_client_names(email,inbound_tag) SELECT email,inbound_tag FROM main.core_client_names",
 		"DELETE FROM main.inbound_reach_grants WHERE inbound_id IN (SELECT id FROM edge.inbounds)",
 		`UPDATE edge.client_traffics AS t SET inbound_id=(SELECT min(b.inbound_id) FROM edge.client_inbounds b JOIN edge.clients c ON c.id=b.client_id WHERE c.email=t.email)
    WHERE inbound_id NOT IN (SELECT id FROM edge.inbounds)`,

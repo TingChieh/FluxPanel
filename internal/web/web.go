@@ -546,6 +546,9 @@ func (s *Server) start(restartXray bool) (err error) {
 
 	go network.ServeHTTP(s.httpServer, listener, "Web server")
 
+	if err := s.settingService.LoadInboundNameHistory(); err != nil {
+		logger.Warning("load the per-inbound core names failed:", err)
+	}
 	s.startTask(restartXray, loc)
 	if err := service.EnforceReplicated(s.ctx, time.Now().UnixMilli()); err != nil {
 		logger.Warning("lifecycle recovery pending:", err)
@@ -582,6 +585,9 @@ func (s *Server) stop(stopXray bool) error {
 	}
 	if err := service.PersistSystemMetrics(); err != nil {
 		logger.Warning("persist system metrics on shutdown failed:", err)
+	}
+	if err := service.SaveNewInboundNames(); err != nil {
+		logger.Warning("save the per-inbound core names on shutdown failed:", err)
 	}
 	if err := service.FlushTrafficLedger(); err != nil {
 		logger.Warning("flush traffic ledger on shutdown failed:", err)

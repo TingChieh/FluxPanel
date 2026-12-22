@@ -63,6 +63,7 @@ func fixture(t *testing.T) (Options, *nodetoken.Codec, *nodetoken.Codec) {
 	stream, err := src.EncryptBound([]byte("inbounds/stream_settings"), `{"network":"tcp"}`)
 	must(t, err)
 	must(t, db.Exec(`INSERT INTO settings(key,value) VALUES ('xrayInboundNamesSince',?),('restartXrayOnClientDisable','false')`, sourceNamesSince).Error)
+	must(t, db.Exec(`INSERT INTO core_client_names(email,inbound_tag) VALUES ('removed','edge-in')`).Error)
 	must(t, db.Exec(`INSERT INTO nodes(id,name,address,enable) VALUES(1,'existing','old.example.org',1)`).Error)
 	must(t, db.Exec(`INSERT INTO inbounds(id,user_id,port,protocol,tag,settings,stream_settings,node_id,enable,up,down) VALUES(2,1,12345,'vless','edge-in',?,?,NULL,1,60,140),(3,1,12345,'vless','old-in',?,?,1,1,40,60)`, body, stream, body, stream).Error)
 	must(t, db.Exec(`INSERT INTO client_accounts(id,name) VALUES(1,'account')`).Error)
@@ -135,6 +136,7 @@ func TestSplitAndSync(t *testing.T) {
 	check(t, db, "value LIKE '%exit%' FROM settings WHERE key='xrayTemplateConfig'")
 	// The node resumes the source's access log, whose lines already carry per-inbound names.
 	check(t, db, "count(*)=1 AND min(value)=? FROM settings WHERE key='xrayInboundNamesSince'", sourceNamesSince)
+	check(t, db, "count(*)=1 FROM core_client_names WHERE email='removed' AND inbound_tag='edge-in'")
 	check(t, db, "count(*)=1 AND min(value)='false' FROM settings WHERE key='restartXrayOnClientDisable'")
 	var hash string
 	must(t, db.QueryRowContext(t.Context(), "SELECT token FROM api_tokens WHERE scope='node-sync'").Scan(&hash))

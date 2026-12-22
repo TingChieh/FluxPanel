@@ -19,6 +19,9 @@ func NewAccessAuditIngestJob() *AccessAuditIngestJob {
 }
 
 func (j *AccessAuditIngestJob) Run() {
+	if err := service.SaveNewInboundNames(); err != nil {
+		logger.Warning("save the per-inbound core names failed:", err)
+	}
 	if _, err := j.auditService.IngestNow(); err != nil {
 		logger.Warning("access audit ingest failed:", err)
 	}

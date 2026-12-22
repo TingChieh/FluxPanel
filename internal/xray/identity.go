@@ -16,11 +16,15 @@ import (
 
 const inboundIdentitySep = "/"
 
-type panelIdentity struct{ email, inboundTag string }
+// PanelIdentity is the panel email and inbound tag behind one per-inbound core name.
+type PanelIdentity struct{ Email, InboundTag string }
 
-// coreNames maps every per-inbound name this process handed the core back to its owner.
+// coreNames maps every per-inbound name this panel handed the core back to its owner.
 // A name built by string rules alone is ambiguous for legacy emails that hold a "/".
 var coreNames sync.Map
+
+// coreNamesUnsaved is set by a name issued since the panel last saved the names.
+var coreNamesUnsaved atomic.Bool
 
 // InboundIdentity is the name a panel client carries in the core on one inbound; callers pass
 // panel emails, never core names. Xray keys user counters by name, which splits them per inbound.
@@ -30,16 +34,36 @@ func InboundIdentity(email, inboundTag string) string {
 		return email
 	}
 	name := email + inboundIdentitySep + inboundTag
-	coreNames.Store(name, panelIdentity{email, inboundTag})
+	if _, known := coreNames.LoadOrStore(name, PanelIdentity{email, inboundTag}); !known {
+		coreNamesUnsaved.Store(true)
+	}
 	return name
 }
 
+// InboundNamesUnsaved reports whether a name was issued since the last successful save.
+func InboundNamesUnsaved() bool { return coreNamesUnsaved.Load() }
+
+// SaveInboundNames hands save every name issued so far; a failed save leaves them unsaved.
+func SaveInboundNames(save func([]PanelIdentity) error) error {
+	coreNamesUnsaved.Store(false)
+	var issued []PanelIdentity
+	coreNames.Range(func(_, id any) bool {
+		issued = append(issued, id.(PanelIdentity))
+		return true
+	})
+	if err := save(issued); err != nil {
+		coreNamesUnsaved.Store(true)
+		return err
+	}
+	return nil
+}
+
 // SplitInboundIdentity maps a core user name back to the panel email and inbound tag. A name
-// this process never issued (old core, pre-upgrade log line, "/locked") is a bare email.
+// this panel never issued (old core, pre-upgrade log line, "/locked") is a bare email.
 func SplitInboundIdentity(name string) (email, inboundTag string) {
 	if id, ok := coreNames.Load(name); ok {
-		owner := id.(panelIdentity)
-		return owner.email, owner.inboundTag
+		owner := id.(PanelIdentity)
+		return owner.Email, owner.InboundTag
 	}
 	return name, ""
 }
