@@ -6,6 +6,7 @@ export type Protocol = string;
 export type StopReason = string;
 export type addrFamily = number;
 export type auditFleetIPs = Record<string, unknown>;
+export type portRanges = number[][];
 export type staticEgressResolver = string;
 export type trafficLocalApplyAction = number;
 export type transportBits = number;

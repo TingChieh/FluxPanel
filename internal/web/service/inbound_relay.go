@@ -31,6 +31,7 @@ const (
 	reachFallbackType  = "fallback type"
 	reachFallbackDest  = "fallback dest"
 	reachCustomSockopt = "customSockopt"
+	reachRealityTarget = "REALITY target"
 )
 
 // localReaches lists what an inbound's listen and fallbacks reach on this host, and the dests
@@ -69,23 +70,10 @@ func localReaches(ib *model.Inbound) (reaches []pushReach, provable []string, er
 	return reaches, provable, nil
 }
 
-// namesReservedPort reports whether a host:port target uses a control port; unreadable
-// ports and an unreadable reservation both count.
-func namesReservedPort(target string) bool {
-	_, portText, err := net.SplitHostPort(strings.TrimSpace(target))
-	if err != nil {
-		return false
-	}
-	port, err := strconv.ParseUint(portText, 10, 16)
-	if err != nil {
-		return true
-	}
-	reserved, err := reservedLocalPorts()
-	return err != nil || reserved(uint16(port))
-}
-
-// lookupRelayHost resolves a fallback's public name; tests swap it for a fixed answer.
+// lookupRelayHost resolves a relay target's public name; tests swap it for a fixed answer.
 var lookupRelayHost = net.DefaultResolver.LookupNetIP
+
+const relayLookupTimeout = 3 * time.Second
 
 // checkPushedRelayNames refuses a pushed fallback whose public name resolves to this host or
 // its network now. A name that fails to resolve, or rebinds later, still passes: the core redials.
@@ -103,7 +91,7 @@ func checkPushedRelayNames(settings string) error {
 		if _, err := netip.ParseAddr(host); err == nil {
 			continue
 		}
-		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), relayLookupTimeout)
 		addrs, _ := lookupRelayHost(ctx, "ip", host)
 		cancel()
 		for _, addr := range addrs {
@@ -128,9 +116,30 @@ func fallbackReachesHost(dest string, reserved func(uint16) bool) bool {
 	return namesInternalHost(host)
 }
 
+// portRanges is a set of ports as inclusive low-high pairs.
+type portRanges [][2]int
+
+func (ranges portRanges) contain(port uint16) bool {
+	return slices.ContainsFunc(ranges, func(r [2]int) bool { return int(port) >= r[0] && int(port) <= r[1] })
+}
+
 // reservedLocalPorts covers the panel, subscription and core control listeners: a public
-// name may resolve to this host by dial time, so their ports are refused whatever the host.
+// name may resolve to this host by dial time, so a fallback may not use one whatever the host.
 func reservedLocalPorts() (func(uint16) bool, error) {
+	panel, err := panelPorts()
+	if err != nil {
+		return nil, err
+	}
+	control, err := coreControlPorts()
+	if err != nil {
+		return nil, err
+	}
+	return slices.Concat(panel, control).contain, nil
+}
+
+// panelPorts are the web panel's and subscription server's own: ordinary public ports such
+// as 443, which other hosts serve too.
+func panelPorts() (portRanges, error) {
 	var settings SettingService
 	panel, err := settings.GetPort()
 	if err != nil {
@@ -140,12 +149,19 @@ func reservedLocalPorts() (func(uint16) bool, error) {
 	if err != nil {
 		return nil, err
 	}
-	ranges := [][2]int{{panel, panel}, {sub, sub}}
+	ranges := portRanges{{panel, panel}, {sub, sub}}
 	if port, set, err := config.GetPortOverride(); err != nil {
 		return nil, err
 	} else if set {
 		ranges = append(ranges, [2]int{port, port})
 	}
+	return ranges, nil
+}
+
+// coreControlPorts are the core's API, metrics, egress bridges and template inbounds, which
+// only this host is meant to reach.
+func coreControlPorts() (portRanges, error) {
+	var ranges portRanges
 	for _, text := range xrayOwnPorts() {
 		if port, err := strconv.Atoi(text); err == nil {
 			ranges = append(ranges, [2]int{port, port})
@@ -157,7 +173,7 @@ func reservedLocalPorts() (func(uint16) bool, error) {
 			ranges = append(ranges, [2]int{ib.Port, ib.Port})
 		}
 	}
-	template, err := settings.GetXrayConfigTemplate()
+	template, err := (&SettingService{}).GetXrayConfigTemplate()
 	if err != nil {
 		return nil, err
 	}
@@ -170,15 +186,13 @@ func reservedLocalPorts() (func(uint16) bool, error) {
 		return nil, err
 	}
 	for _, ib := range tmpl.Inbounds {
-		portRanges, err := templatePortRanges(ib.Port)
+		fromTemplate, err := templatePortRanges(ib.Port)
 		if err != nil {
 			return nil, err
 		}
-		ranges = append(ranges, portRanges...)
+		ranges = append(ranges, fromTemplate...)
 	}
-	return func(port uint16) bool {
-		return slices.ContainsFunc(ranges, func(r [2]int) bool { return int(port) >= r[0] && int(port) <= r[1] })
-	}, nil
+	return ranges, nil
 }
 
 // templatePortRanges reads a template inbound's port the way the core does: a number, or a

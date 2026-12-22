@@ -1,11 +1,14 @@
 package service
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"net/netip"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/TingChieh/FluxPanel/internal/database/model"
@@ -107,13 +110,22 @@ func validatePushedInbound(inbound, stored *model.Inbound) error {
 		allowed = hostReaches(stored)
 	}
 	for _, r := range reaches {
-		if !slices.Contains(allowed, r) {
-			return common.NewErrorf("a pushed inbound may not set %s to %q on this node", r.field, r.value)
+		if slices.Contains(allowed, r) {
+			continue
 		}
+		if r.field == reachRealityTarget {
+			if err := checkPushedRealityTarget(r.value); err != nil {
+				return fmt.Errorf("a pushed inbound may not set %s to %q on this node: %w", r.field, r.value, err)
+			}
+			continue
+		}
+		return common.NewErrorf("a pushed inbound may not set %s to %q on this node", r.field, r.value)
 	}
 	return checkPushedRelayNames(inbound.Settings)
 }
 
+// hostReaches lists every REALITY target, public or not: judging one may need a DNS lookup,
+// which a target the node already stores must never wait on.
 func hostReaches(inbound *model.Inbound) []pushReach {
 	var reaches []pushReach
 	add := func(field string, leaf jsonLeaf) {
@@ -146,9 +158,7 @@ func hostReaches(inbound *model.Inbound) []pushReach {
 		case slices.Contains(leaf.path, "finalmask") && leaf.endsWith("type") && lower == "realm":
 			add("finalmask", leaf)
 		case leaf.endsWith("realitysettings", "target") || leaf.endsWith("realitysettings", "dest"):
-			if !isPublicRelayTarget(leaf.value) || namesReservedPort(leaf.value) {
-				add("REALITY target", leaf)
-			}
+			add(reachRealityTarget, leaf)
 		}
 	}
 	for _, leaf := range jsonLeaves(inbound.Settings) {
@@ -174,4 +184,95 @@ func isPublicRelayTarget(target string) bool {
 		return false
 	}
 	return !namesInternalHost(host)
+}
+
+// checkPushedRealityTarget refuses a target on this host. Core control ports are refused for
+// any host, since a public name may move here later; panel ports only while it leads here.
+func checkPushedRealityTarget(target string) error {
+	if !isPublicRelayTarget(target) {
+		return errors.New("it names this host or its network")
+	}
+	host, portText, err := net.SplitHostPort(strings.TrimSpace(target))
+	if err != nil {
+		return err
+	}
+	port, err := strconv.ParseUint(portText, 10, 16)
+	if err != nil {
+		return fmt.Errorf("its port is not a number from 0 to 65535: %w", err)
+	}
+	control, err := coreControlPorts()
+	if err != nil {
+		return fmt.Errorf("the core control ports are unreadable: %w", err)
+	}
+	if control.contain(uint16(port)) {
+		return errors.New("its port is a control port of this node's core")
+	}
+	panel, err := panelPorts()
+	if err != nil {
+		return fmt.Errorf("the panel and subscription ports are unreadable: %w", err)
+	}
+	if !panel.contain(uint16(port)) {
+		return nil
+	}
+	return checkHostIsElsewhere(host)
+}
+
+// ErrTargetUnresolved marks a refusal a later push may clear, unlike one about the target itself.
+var ErrTargetUnresolved = errors.New("its name does not resolve")
+
+// checkHostIsElsewhere refuses a host that is, or resolves now to, an address of this host or
+// its network. It fails closed: an unresolved name could be this host by the time it is dialed.
+func checkHostIsElsewhere(host string) error {
+	own, err := hostAddrs()
+	if err != nil {
+		return fmt.Errorf("this host's own addresses are unreadable: %w", err)
+	}
+	if addr, err := netip.ParseAddr(host); err == nil {
+		if own[addr.Unmap().WithZone("")] {
+			return errors.New("it is an address of this host, on its panel or subscription port")
+		}
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), relayLookupTimeout)
+	defer cancel()
+	addrs, err := lookupRelayHost(ctx, "ip", host)
+	if err != nil {
+		return fmt.Errorf("its port is this node's panel or subscription port and %w: %w", ErrTargetUnresolved, err)
+	}
+	if len(addrs) == 0 {
+		return fmt.Errorf("its port is this node's panel or subscription port and %w", ErrTargetUnresolved)
+	}
+	for _, addr := range addrs {
+		addr = addr.Unmap().WithZone("")
+		if own[addr] || isBlockedIP(net.IP(addr.AsSlice())) {
+			return fmt.Errorf("its name resolves to %s on this host or its network, on the panel or subscription port", addr)
+		}
+	}
+	return nil
+}
+
+// localInterfaceAddrs lists this host's addresses; tests swap it for a fixed answer.
+var localInterfaceAddrs = net.InterfaceAddrs
+
+// hostAddrs is every address known to lead to this host: its interfaces', and the public
+// ones the status lookup found, which behind NAT no interface carries.
+func hostAddrs() (map[netip.Addr]bool, error) {
+	interfaces, err := localInterfaceAddrs()
+	if err != nil {
+		return nil, err
+	}
+	own := map[netip.Addr]bool{}
+	for _, addr := range interfaces {
+		if prefix, err := netip.ParsePrefix(addr.String()); err == nil {
+			own[prefix.Addr().Unmap()] = true
+		}
+	}
+	if public := panelPublicIPs.Load(); public != nil {
+		for _, text := range public {
+			if addr, err := netip.ParseAddr(text); err == nil {
+				own[addr.Unmap()] = true
+			}
+		}
+	}
+	return own, nil
 }

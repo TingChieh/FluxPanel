@@ -204,7 +204,7 @@ func validateLifecycle(c *gin.Context) {
 			return
 		}
 		if verr := service.ValidateLifecycleInbound(assembled.Inbound); verr != nil {
-			c.AbortWithStatus(http.StatusUnprocessableEntity)
+			abortLifecycle(c, path, peer, store, verr, lifecycle.LifecycleApply{})
 			return
 		}
 		applyLifecycle(c, peer, store, assembled, receive)
@@ -289,7 +289,7 @@ func abortLifecycle(c *gin.Context, path string, peer lifecycle.LifecyclePeer, s
 		c.AbortWithStatus(http.StatusRequestEntityTooLarge)
 	case errors.Is(err, lifecycle.ErrRefused), errors.Is(err, errLifecyclePrincipal), errors.Is(err, replica.ErrNotEnrolled), errors.Is(err, replica.ErrFenced):
 		c.AbortWithStatus(http.StatusForbidden)
-	case errors.Is(err, replica.ErrMode):
+	case errors.Is(err, replica.ErrMode), errors.Is(err, service.ErrTargetUnresolved):
 		c.AbortWithStatus(http.StatusServiceUnavailable)
 	case errors.Is(err, lifecycle.ErrConflict), errors.Is(err, replica.ErrLocalDeny):
 		if path == lifecyclePath+"apply" {
@@ -368,7 +368,9 @@ func decodeLifecycle(path string, raw []byte, peer lifecycle.LifecyclePeer, nonc
 		if err := match(a.Lifecycle.LifecyclePeer); err != nil {
 			return nil, err
 		}
-		if err := service.ValidateLifecycleInbound(a.Inbound); err != nil {
+		if err := service.ValidateLifecycleInbound(a.Inbound); errors.Is(err, service.ErrTargetUnresolved) {
+			return nil, err
+		} else if err != nil {
 			return nil, lifecycle.ErrInvalid
 		}
 		return &a, nil
