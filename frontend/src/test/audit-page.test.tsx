@@ -727,4 +727,85 @@ describe('AuditPage', () => {
     expect(within(counted).queryByText('Own server')).toBeNull();
     expect(within(counted).queryByText('Admin test address')).toBeNull();
   });
+
+  it('flags a global-mode client and marks which destinations are in China', async () => {
+    const client = {
+      email: 'roamer',
+      identity: 'raw/roamer',
+      totalHits: 30,
+      uniqueRootDomains: 3,
+      uniqueIps: 1,
+      uniqueSubnets: 1,
+      maxConcurrentSubnets: 1,
+      sharingAlert: false,
+      concurrentSharingAlert: false,
+      dailySharingAlert: false,
+      highRiskHits: 0,
+      warnRiskHits: 0,
+      unackedAlerts: 0,
+      topDomains: [],
+      lastSeen: 1763540000,
+      nodeIds: [0],
+      globalModeDates: ['2026-11-18', '2026-11-19'],
+    };
+    const domain = (rootDomain: string, hitCount: number, cnHits: number) => ({
+      rootDomain,
+      category: 'other',
+      riskLevel: 0,
+      ruleHit: '',
+      hitCount,
+      cnHits,
+      firstSeen: 1763540000,
+      lastSeen: 1763540000,
+      subdomains: [],
+    });
+    stubAuditBackend(
+      [],
+      [],
+      [client, { ...client, email: 'steady', identity: 'raw/steady', globalModeDates: [] }],
+      {
+        clientDetails: {
+          'raw/roamer': {
+            email: 'roamer',
+            identity: 'raw/roamer',
+            date: '2026-11-19',
+            days: 1,
+            hideNoise: true,
+            totalHits: 30,
+            noiseHits: 0,
+            cnHits: 14,
+            globalModeDates: ['2026-11-18', '2026-11-19'],
+            uniqueSubnets: 1,
+            maxConcurrentSubnets: 1,
+            categories: [],
+            domains: [
+              domain('feishu.cn', 10, 10),
+              domain('bing.com', 12, 4),
+              domain('github.com', 8, 0),
+            ],
+            sourceIps: [],
+            alerts: [],
+          },
+        },
+      },
+    );
+
+    renderAuditPage();
+    const rows = (await screen.findAllByRole('button', { name: /Inspect/ })).map(
+      (button) => button.closest('tr') as HTMLElement,
+    );
+    expect(within(rows[0]).getByText('Possible global mode')).toBeTruthy();
+    expect(within(rows[0]).queryByText('Normal')).toBeNull();
+    expect(within(rows[1]).queryByText('Possible global mode')).toBeNull();
+    expect(within(rows[1]).getByText('Normal')).toBeTruthy();
+
+    fireEvent.click(within(rows[0]).getByRole('button', { name: /Inspect/ }));
+    const drawer = await screen.findByRole('dialog');
+    await within(drawer).findByText('Possible global mode: 2026-11-18, 2026-11-19');
+    expect(within(drawer).getByText('China: 14')).toBeTruthy();
+    const rowText = (name: string) => within(drawer).getByText(name).closest('tr')?.textContent;
+    expect(rowText('feishu.cn')).toMatch(/^feishu\.cnChina/);
+    expect(rowText('bing.com')).toMatch(/^bing\.comPartly China/);
+    expect(rowText('github.com')).not.toContain('China');
+  });
 });

@@ -222,10 +222,12 @@ export type AuditCategoryStat = z.infer<typeof AuditCategoryStatSchema>;
 export const AuditClientDetailResponseSchema = z.object({
   alerts: z.array(z.lazy(() => AccessAuditAlertSchema)),
   categories: z.array(z.lazy(() => AuditCategoryStatSchema)),
+  cnHits: z.number().int(),
   date: z.string(),
   days: z.number().int(),
   domains: z.array(z.lazy(() => AuditDomainGroupSchema)),
   email: z.string(),
+  globalModeDates: z.array(z.string()),
   hideNoise: z.boolean(),
   identity: z.string(),
   maxConcurrentSubnets: z.number().int(),
@@ -255,6 +257,7 @@ export const AuditClientSummarySchema = z.object({
   concurrentSharingAlert: z.boolean(),
   dailySharingAlert: z.boolean(),
   email: z.string(),
+  globalModeDates: z.array(z.string()),
   highRiskHits: z.number().int(),
   identity: z.string(),
   lastSeen: z.number().int(),
@@ -351,6 +354,7 @@ export type AuditDigestPreview = z.infer<typeof AuditDigestPreviewSchema>;
 
 export const AuditDomainGroupSchema = z.object({
   category: z.string(),
+  cnHits: z.number().int(),
   firstSeen: z.number().int(),
   hitCount: z.number().int(),
   lastSeen: z.number().int(),
@@ -417,6 +421,7 @@ export type AuditSourceSummary = z.infer<typeof AuditSourceSummarySchema>;
 
 export const AuditSubdomainItemSchema = z.object({
   category: z.string(),
+  cnTarget: z.boolean(),
   domain: z.string(),
   emails: z.array(z.string()).optional(),
   firstSeen: z.number().int(),

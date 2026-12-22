@@ -194,10 +194,12 @@ export interface AuditCategoryStat {
 export interface AuditClientDetailResponse {
   alerts: AccessAuditAlert[];
   categories: AuditCategoryStat[];
+  cnHits: number;
   date: string;
   days: number;
   domains: AuditDomainGroup[];
   email: string;
+  globalModeDates: string[];
   hideNoise: boolean;
   identity: string;
   maxConcurrentSubnets: number;
@@ -225,6 +227,7 @@ export interface AuditClientSummary {
   concurrentSharingAlert: boolean;
   dailySharingAlert: boolean;
   email: string;
+  globalModeDates: string[];
   highRiskHits: number;
   identity: string;
   lastSeen: number;
@@ -313,6 +316,7 @@ export interface AuditDigestPreview {
 
 export interface AuditDomainGroup {
   category: string;
+  cnHits: number;
   firstSeen: number;
   hitCount: number;
   lastSeen: number;
@@ -373,6 +377,7 @@ export interface AuditSourceSummary {
 
 export interface AuditSubdomainItem {
   category: string;
+  cnTarget: boolean;
   domain: string;
   emails?: string[];
   firstSeen: number;

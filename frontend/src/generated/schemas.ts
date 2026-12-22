@@ -752,6 +752,11 @@ export const SCHEMAS: Record<string, unknown> = {
         },
         "type": "array"
       },
+      "cnHits": {
+        "example": 0,
+        "format": "int64",
+        "type": "integer"
+      },
       "date": {
         "example": "2026-11-19",
         "type": "string"
@@ -769,6 +774,15 @@ export const SCHEMAS: Record<string, unknown> = {
       "email": {
         "example": "alice",
         "type": "string"
+      },
+      "globalModeDates": {
+        "example": [
+          "2026-11-19"
+        ],
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
       },
       "hideNoise": {
         "example": true,
@@ -816,10 +830,12 @@ export const SCHEMAS: Record<string, unknown> = {
     "required": [
       "alerts",
       "categories",
+      "cnHits",
       "date",
       "days",
       "domains",
       "email",
+      "globalModeDates",
       "hideNoise",
       "identity",
       "maxConcurrentSubnets",
@@ -910,6 +926,15 @@ export const SCHEMAS: Record<string, unknown> = {
         "example": "alice",
         "type": "string"
       },
+      "globalModeDates": {
+        "example": [
+          "2026-11-19"
+        ],
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      },
       "highRiskHits": {
         "example": 0,
         "format": "int64",
@@ -975,6 +1000,7 @@ export const SCHEMAS: Record<string, unknown> = {
       "concurrentSharingAlert",
       "dailySharingAlert",
       "email",
+      "globalModeDates",
       "highRiskHits",
       "identity",
       "lastSeen",
@@ -1337,6 +1363,11 @@ export const SCHEMAS: Record<string, unknown> = {
         "example": "ai_dev",
         "type": "string"
       },
+      "cnHits": {
+        "example": 0,
+        "format": "int64",
+        "type": "integer"
+      },
       "firstSeen": {
         "example": 1763510000,
         "format": "int64",
@@ -1372,6 +1403,7 @@ export const SCHEMAS: Record<string, unknown> = {
     },
     "required": [
       "category",
+      "cnHits",
       "firstSeen",
       "hitCount",
       "lastSeen",
@@ -1609,6 +1641,10 @@ export const SCHEMAS: Record<string, unknown> = {
         "example": "ai_dev",
         "type": "string"
       },
+      "cnTarget": {
+        "example": false,
+        "type": "boolean"
+      },
       "domain": {
         "example": "api.github.com",
         "type": "string"
@@ -1672,6 +1708,7 @@ export const SCHEMAS: Record<string, unknown> = {
     },
     "required": [
       "category",
+      "cnTarget",
       "domain",
       "firstSeen",
       "hitCount",

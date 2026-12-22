@@ -199,11 +199,13 @@ export const EXAMPLES: Record<string, unknown> = {
         "hitCount": 420
       }
     ],
+    "cnHits": 0,
     "date": "2026-11-19",
     "days": 1,
     "domains": [
       {
         "category": "ai_dev",
+        "cnHits": 0,
         "firstSeen": 1763510000,
         "hitCount": 240,
         "lastSeen": 1763540000,
@@ -213,6 +215,7 @@ export const EXAMPLES: Record<string, unknown> = {
         "subdomains": [
           {
             "category": "ai_dev",
+            "cnTarget": false,
             "domain": "api.github.com",
             "emails": [
               "alice__exit-a",
@@ -237,6 +240,9 @@ export const EXAMPLES: Record<string, unknown> = {
       }
     ],
     "email": "alice",
+    "globalModeDates": [
+      "2026-11-19"
+    ],
     "hideNoise": true,
     "identity": "account/1",
     "maxConcurrentSubnets": 1,
@@ -284,6 +290,9 @@ export const EXAMPLES: Record<string, unknown> = {
     "concurrentSharingAlert": false,
     "dailySharingAlert": false,
     "email": "alice",
+    "globalModeDates": [
+      "2026-11-19"
+    ],
     "highRiskHits": 0,
     "identity": "account/1",
     "lastSeen": 1763540000,
@@ -427,6 +436,7 @@ export const EXAMPLES: Record<string, unknown> = {
   },
   "AuditDomainGroup": {
     "category": "ai_dev",
+    "cnHits": 0,
     "firstSeen": 1763510000,
     "hitCount": 240,
     "lastSeen": 1763540000,
@@ -436,6 +446,7 @@ export const EXAMPLES: Record<string, unknown> = {
     "subdomains": [
       {
         "category": "ai_dev",
+        "cnTarget": false,
         "domain": "api.github.com",
         "emails": [
           "alice__exit-a",
@@ -528,6 +539,7 @@ export const EXAMPLES: Record<string, unknown> = {
   },
   "AuditSubdomainItem": {
     "category": "ai_dev",
+    "cnTarget": false,
     "domain": "api.github.com",
     "emails": [
       "alice__exit-a",
@@ -555,6 +567,9 @@ export const EXAMPLES: Record<string, unknown> = {
         "concurrentSharingAlert": false,
         "dailySharingAlert": false,
         "email": "alice",
+        "globalModeDates": [
+          "2026-11-19"
+        ],
         "highRiskHits": 0,
         "identity": "account/1",
         "lastSeen": 1763540000,

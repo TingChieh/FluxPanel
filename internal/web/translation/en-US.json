@@ -2034,7 +2034,9 @@
         "high": "High Risk",
         "sharingConcurrent": "Concurrent Sharing",
         "sharingDaily": "Daily Multi-Network",
-        "highHits": "{count} high-risk"
+        "highHits": "{count} high-risk",
+        "globalMode": "Possible global mode",
+        "globalModeHint": "{dates}: requests to many sites in China entered the proxy. The client may be in global mode."
       },
       "alertTypes": {
         "sensitive_domain": "Sensitive Content",
@@ -2060,7 +2062,13 @@
         "ipsSection": "Source IPs & Hourly Concurrency",
         "ownSourceFleet": "Own server",
         "ownSourceAdminTest": "Admin test address",
-        "ownSourceHint": "Not one of this client's locations, so it is left out of its location and concurrency counts."
+        "ownSourceHint": "Not one of this client's locations, so it is left out of its location and concurrency counts.",
+        "cnTarget": "China",
+        "cnPartial": "Partly China",
+        "cnHint": "Matched by geosite:cn or geoip:cn. Hits only show that requests reached the entry. If the exit blocks targets in China, they never reach the site.",
+        "cnHits": "China: {count}",
+        "globalModeTitle": "Possible global mode: {dates}",
+        "globalModeAdvice": "Requests to many sites in China entered the proxy on these days. Ask the user to switch the client back to rule mode. If the exit blocks targets in China, their apps cannot connect. If it does not, those apps see the exit IP."
       },
       "alerts": {
         "onlyUnacked": "Unacknowledged only",

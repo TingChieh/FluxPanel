@@ -778,6 +778,11 @@
             },
             "type": "array"
           },
+          "cnHits": {
+            "example": 0,
+            "format": "int64",
+            "type": "integer"
+          },
           "date": {
             "example": "2026-11-19",
             "type": "string"
@@ -795,6 +800,15 @@
           "email": {
             "example": "alice",
             "type": "string"
+          },
+          "globalModeDates": {
+            "example": [
+              "2026-11-19"
+            ],
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
           },
           "hideNoise": {
             "example": true,
@@ -842,10 +856,12 @@
         "required": [
           "alerts",
           "categories",
+          "cnHits",
           "date",
           "days",
           "domains",
           "email",
+          "globalModeDates",
           "hideNoise",
           "identity",
           "maxConcurrentSubnets",
@@ -936,6 +952,15 @@
             "example": "alice",
             "type": "string"
           },
+          "globalModeDates": {
+            "example": [
+              "2026-11-19"
+            ],
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
           "highRiskHits": {
             "example": 0,
             "format": "int64",
@@ -1001,6 +1026,7 @@
           "concurrentSharingAlert",
           "dailySharingAlert",
           "email",
+          "globalModeDates",
           "highRiskHits",
           "identity",
           "lastSeen",
@@ -1363,6 +1389,11 @@
             "example": "ai_dev",
             "type": "string"
           },
+          "cnHits": {
+            "example": 0,
+            "format": "int64",
+            "type": "integer"
+          },
           "firstSeen": {
             "example": 1763510000,
             "format": "int64",
@@ -1398,6 +1429,7 @@
         },
         "required": [
           "category",
+          "cnHits",
           "firstSeen",
           "hitCount",
           "lastSeen",
@@ -1635,6 +1667,10 @@
             "example": "ai_dev",
             "type": "string"
           },
+          "cnTarget": {
+            "example": false,
+            "type": "boolean"
+          },
           "domain": {
             "example": "api.github.com",
             "type": "string"
@@ -1698,6 +1734,7 @@
         },
         "required": [
           "category",
+          "cnTarget",
           "domain",
           "firstSeen",
           "hitCount",
@@ -20051,6 +20088,9 @@
                         "concurrentSharingAlert": false,
                         "dailySharingAlert": false,
                         "email": "alice",
+                        "globalModeDates": [
+                          "2026-11-19"
+                        ],
                         "highRiskHits": 0,
                         "identity": "account/1",
                         "lastSeen": 1763540000,
@@ -20204,11 +20244,13 @@
                         "hitCount": 420
                       }
                     ],
+                    "cnHits": 0,
                     "date": "2026-11-19",
                     "days": 1,
                     "domains": [
                       {
                         "category": "ai_dev",
+                        "cnHits": 0,
                         "firstSeen": 1763510000,
                         "hitCount": 240,
                         "lastSeen": 1763540000,
@@ -20218,6 +20260,7 @@
                         "subdomains": [
                           {
                             "category": "ai_dev",
+                            "cnTarget": false,
                             "domain": "api.github.com",
                             "emails": [
                               "alice__exit-a",
@@ -20242,6 +20285,9 @@
                       }
                     ],
                     "email": "alice",
+                    "globalModeDates": [
+                      "2026-11-19"
+                    ],
                     "hideNoise": true,
                     "identity": "account/1",
                     "maxConcurrentSubnets": 1,
@@ -20387,11 +20433,13 @@
                         "hitCount": 420
                       }
                     ],
+                    "cnHits": 0,
                     "date": "2026-11-19",
                     "days": 1,
                     "domains": [
                       {
                         "category": "ai_dev",
+                        "cnHits": 0,
                         "firstSeen": 1763510000,
                         "hitCount": 240,
                         "lastSeen": 1763540000,
@@ -20401,6 +20449,7 @@
                         "subdomains": [
                           {
                             "category": "ai_dev",
+                            "cnTarget": false,
                             "domain": "api.github.com",
                             "emails": [
                               "alice__exit-a",
@@ -20425,6 +20474,9 @@
                       }
                     ],
                     "email": "alice",
+                    "globalModeDates": [
+                      "2026-11-19"
+                    ],
                     "hideNoise": true,
                     "identity": "account/1",
                     "maxConcurrentSubnets": 1,

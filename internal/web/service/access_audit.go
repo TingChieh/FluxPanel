@@ -119,6 +119,7 @@ type AuditClientSummary struct {
 	TopDomains             []string `json:"topDomains"`
 	LastSeen               int64    `json:"lastSeen" example:"1763540000"`
 	NodeIds                []int    `json:"nodeIds"`
+	GlobalModeDates        []string `json:"globalModeDates" example:"[\"2026-11-19\"]"`
 }
 
 // AuditSourceSummary is one audit source (this panel or a node) in the window,
@@ -161,6 +162,7 @@ type AuditSubdomainItem struct {
 	Outbounds []string `json:"outbounds,omitempty" example:"[\"to-exit-a\",\"to-exit-b\"]"`
 	Emails    []string `json:"emails,omitempty" example:"[\"alice__exit-a\",\"alice__exit-b\"]"`
 	Category  string   `json:"category" example:"ai_dev"`
+	CNTarget  bool     `json:"cnTarget" example:"false"`
 	RiskLevel int      `json:"riskLevel" example:"0"`
 	RuleHit   string   `json:"ruleHit" example:""`
 	HitCount  int64    `json:"hitCount" example:"120"`
@@ -176,6 +178,7 @@ type AuditDomainGroup struct {
 	RiskLevel  int                  `json:"riskLevel" example:"0"`
 	RuleHit    string               `json:"ruleHit" example:""`
 	HitCount   int64                `json:"hitCount" example:"240"`
+	CNHits     int64                `json:"cnHits" example:"0"`
 	FirstSeen  int64                `json:"firstSeen" example:"1763510000"`
 	LastSeen   int64                `json:"lastSeen" example:"1763540000"`
 	Subdomains []AuditSubdomainItem `json:"subdomains"`
@@ -205,6 +208,8 @@ type AuditClientDetailResponse struct {
 	HideNoise            bool                     `json:"hideNoise" example:"true"`
 	TotalHits            int64                    `json:"totalHits" example:"1250"`
 	NoiseHits            int64                    `json:"noiseHits" example:"300"`
+	CNHits               int64                    `json:"cnHits" example:"0"`
+	GlobalModeDates      []string                 `json:"globalModeDates" example:"[\"2026-11-19\"]"`
 	UniqueSubnets        int                      `json:"uniqueSubnets" example:"1"`
 	MaxConcurrentSubnets int                      `json:"maxConcurrentSubnets" example:"1"`
 	Categories           []AuditCategoryStat      `json:"categories"`
@@ -1230,6 +1235,7 @@ func (s *AccessAuditService) GetSummary(dateStr string, days int, nodeID int) (A
 		rootHits      map[string]int64
 		nonNoiseRoots map[string]int64
 		nodes         map[int]struct{}
+		cnUsage       auditCNUsage
 	}
 	byClient := make(map[auditIdentityKey]*clientAcc)
 	getAcc := func(key auditIdentityKey, display string) *clientAcc {
@@ -1241,14 +1247,17 @@ func (s *AccessAuditService) GetSummary(dateStr string, days int, nodeID int) (A
 			rootHits:      make(map[string]int64),
 			nonNoiseRoots: make(map[string]int64),
 			nodes:         make(map[int]struct{}),
+			cnUsage:       newAuditCNUsage(),
 		}
 		byClient[key] = a
 		return a
 	}
 
+	cnTargets := auditCNTargets(dailyRows)
 	for _, r := range dailyRows {
 		k, display := idMap.resolveRawKey(r.Email)
 		a := getAcc(k, display)
+		a.cnUsage.add(r, cnTargets)
 		a.nodes[r.NodeId] = struct{}{}
 		a.summary.TotalHits += r.HitCount
 		resp.TotalHits += r.HitCount
@@ -1305,6 +1314,7 @@ func (s *AccessAuditService) GetSummary(dateStr string, days int, nodeID int) (A
 	for k, acc := range byClient {
 		acc.summary.UniqueRootDomains = len(acc.rootHits)
 		acc.summary.NodeIds = sortedNodeIDs(acc.nodes)
+		acc.summary.GlobalModeDates = acc.cnUsage.globalModeDates()
 		acc.summary.TopDomains = topKeysByCount(acc.nonNoiseRoots, 5)
 		if len(acc.summary.TopDomains) == 0 {
 			acc.summary.TopDomains = topKeysByCount(acc.rootHits, 5)
@@ -1408,6 +1418,8 @@ func (s *AccessAuditService) readClientDetail(db *gorm.DB, cfg AuditConfig, flee
 		Domains:    []AuditDomainGroup{},
 		SourceIPs:  []AuditClientIPView{},
 		Alerts:     []model.AccessAuditAlert{},
+
+		GlobalModeDates: []string{},
 	}
 	if db == nil || email == "" {
 		return resp, nil
@@ -1460,7 +1472,14 @@ func (s *AccessAuditService) readClientDetail(db *gorm.DB, cfg AuditConfig, flee
 	groups := make(map[string]*AuditDomainGroup)
 	subByGroup := make(map[string]map[string]*AuditSubdomainItem)
 
+	cnTargets := auditCNTargets(dailyRows)
+	cnUsage := newAuditCNUsage()
 	for _, r := range dailyRows {
+		cnUsage.add(r, cnTargets)
+		_, isCN := cnTargets[r.Domain]
+		if isCN {
+			resp.CNHits += r.HitCount
+		}
 		resp.TotalHits += r.HitCount
 		if r.Category == AuditCatNoise {
 			resp.NoiseHits += r.HitCount
@@ -1490,6 +1509,9 @@ func (s *AccessAuditService) readClientDetail(db *gorm.DB, cfg AuditConfig, flee
 			subByGroup[r.RootDomain] = make(map[string]*AuditSubdomainItem)
 		}
 		g.HitCount += r.HitCount
+		if isCN {
+			g.CNHits += r.HitCount
+		}
 		if r.RiskLevel > g.RiskLevel {
 			g.RiskLevel = r.RiskLevel
 			g.RuleHit = r.RuleHit
@@ -1542,6 +1564,7 @@ func (s *AccessAuditService) readClientDetail(db *gorm.DB, cfg AuditConfig, flee
 				Port:      r.Port,
 				Outbound:  r.Outbound,
 				Category:  r.Category,
+				CNTarget:  isCN,
 				RiskLevel: r.RiskLevel,
 				RuleHit:   r.RuleHit,
 				HitCount:  r.HitCount,
@@ -1551,6 +1574,7 @@ func (s *AccessAuditService) readClientDetail(db *gorm.DB, cfg AuditConfig, flee
 		}
 	}
 
+	resp.GlobalModeDates = cnUsage.globalModeDates()
 	for cat, hits := range catHits {
 		resp.Categories = append(resp.Categories, AuditCategoryStat{
 			Category:    cat,
