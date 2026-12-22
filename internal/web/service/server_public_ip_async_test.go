@@ -72,7 +72,11 @@ func stubPublicIPServices(t *testing.T, respond publicIPTestTransport) {
 	http.DefaultTransport = respond
 	publicIPv4Services = []string{"https://ipv4.example.test/primary", "https://ipv4.example.test/fallback"}
 	publicIPv6Services = []string{"https://ipv6.example.test/primary", "https://ipv6.example.test/fallback"}
-	t.Cleanup(func() { http.DefaultTransport, publicIPv4Services, publicIPv6Services = oldTransport, old4, old6 })
+	oldPublic := panelPublicIPs.Load()
+	t.Cleanup(func() {
+		http.DefaultTransport, publicIPv4Services, publicIPv6Services = oldTransport, old4, old6
+		panelPublicIPs.Store(oldPublic)
+	})
 }
 
 func publicIPResponse(status int, body string) (*http.Response, error) {
