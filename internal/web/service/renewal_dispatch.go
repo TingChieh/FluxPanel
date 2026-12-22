@@ -473,9 +473,8 @@ func (d *RenewalDispatcher) dueLeases(t *dispatchTarget) (batches, probes []leas
 	return batches, probes, nil
 }
 
-// refreshLeases renews every due link of a settled inbound. The peer installs
-// a request all-or-nothing, so a refused batch is halved until the bad grant
-// stands alone, after all other batches had their turn.
+// refreshLeases renews every due link of a settled inbound. The peer refuses a batch whole,
+// so one is halved until the bad grant stands alone, after all others had their turn.
 func (d *RenewalDispatcher) refreshLeases(ctx context.Context, t *dispatchTarget, rpc runtime.LifecycleRPC) error {
 	batches, probes, err := d.dueLeases(t)
 	if err != nil {
