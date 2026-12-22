@@ -185,6 +185,7 @@ func TestLifecycleRealityTargetOnAPanelPort(t *testing.T) {
 	setupConflictDB(t)
 	useCoreRuntime(t)
 	saveTestSettings(t, map[string]string{"subPort": "443"})
+	useHostAddrs(t, "203.0.113.7", "198.51.100.7")
 	useRelayResolver(t, map[string]string{"www.example.com": "192.0.2.10", "loopback.example.com": "127.0.0.1"})
 	for target, want := range map[string]string{
 		"www.example.com:443":      "",
