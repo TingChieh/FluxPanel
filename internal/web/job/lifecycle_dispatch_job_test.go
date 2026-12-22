@@ -156,11 +156,17 @@ func TestLifecycleDispatchDeadNodesDoNotDelayAHealthyOne(t *testing.T) {
 
 func TestLifecycleDispatchBoundsAHangingTarget(t *testing.T) {
 	j, nodes := dispatchNodes(t, 1, 50*time.Millisecond)
-	j.Run()
+	// So short a pass has no room behind the leases; the next one leads with the
+	// delivery. The same holds after the first one timed out.
+	run := func() {
+		j.sync(runtime.GetManager(), "t00")
+		j.Run()
+	}
+	run()
 	awaitApply(t, nodes[0], "the target was never dispatched")
 	awaitIdle(t, j, nodes)
 	makeDue(t)
-	j.Run()
+	run()
 	awaitApply(t, nodes[0], "the target was not retried after its deadline")
 }
 

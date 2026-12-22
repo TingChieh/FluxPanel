@@ -32,10 +32,17 @@ const (
 	// Extra requests one pass may spend isolating refused grants.
 	maxLeaseProbes = 64
 	maxRetryMS     = 60000
+	// The transport's own timeout: what a delivery may take until one was timed,
+	// and all that is ever set aside for the next one.
+	maxTurnMS = 10000
 	// One blocked row withholds the target's leases, a rejected row only its own.
 	blockedRetryAtMS  = int64(math.MaxInt64)
 	rejectedRetryAtMS = blockedRetryAtMS - 1
 )
+
+// DispatchPassLimit bounds one Sync. It ends just before the third five-second
+// tick: a pass that missed it would add an idle tick to a 28-second lease.
+const DispatchPassLimit = 14 * time.Second
 
 // peerClock is the newest authenticated measurement of one peer's clock. It says
 // nothing about another boot, epoch or node behind the same target.
@@ -57,16 +64,27 @@ type leaseRefusal struct {
 	retryMS int64
 }
 
-// dispatchTarget is only touched by the single Sync holding running. A nil
-// clock means the peer may hold a newer measurement than the last one read.
+// dispatchTarget is only touched by the single Sync holding running.
 type dispatchTarget struct {
 	id      string
 	running sync.Mutex
-	// peer is the pairing this pass serves. After a re-pairing the rest of the
-	// pass finds nothing to send, for its connection leads to the old node.
-	peer    lc.LifecyclePeer
+	pairedState
+}
+
+// pairedState is everything remembered about the peer of one pairing. The next
+// pairing starts afresh, for it may name another node.
+type pairedState struct {
+	peer lc.LifecyclePeer
+	// A nil clock means the peer may hold a newer measurement than the last read.
 	clock   *peerClock
 	refused map[leaseLink]leaseRefusal
+	// queue holds the place of every undelivered inbound, longest waiting first.
+	queue []string
+	// starved means the last pass had no room for any due delivery.
+	starved bool
+	// How long the last delivery and the last confirmed lease request took, to
+	// tell whether the pass still has room for another one.
+	turnMS, leaseMS int64
 }
 
 // RenewalDispatcher publishes desired inbound state, dispatches it to an
@@ -88,15 +106,14 @@ func (d *RenewalDispatcher) target(id string) *dispatchTarget {
 	defer d.mu.Unlock()
 	t := d.targets[id]
 	if t == nil {
-		t = &dispatchTarget{id: id, refused: map[leaseLink]leaseRefusal{}}
+		t = &dispatchTarget{id: id}
 		d.targets[id] = t
 	}
 	return t
 }
 
-// PublishDesired stores the next full payload for one target inbound. The
-// generation only ever increases, so a rejected dispatch is superseded rather
-// than retried forever. Content built for a replaced pairing is refused.
+// PublishDesired stores the next full payload for one target inbound. It refuses
+// a generation that does not increase and content built for a replaced pairing.
 func (d *RenewalDispatcher) PublishDesired(a lc.LifecycleApply) error {
 	content, err := json.Marshal(a)
 	if err != nil {
@@ -147,37 +164,110 @@ func requestArgs(a lc.LifecycleApply) map[string]any {
 	return args
 }
 
-// Sync renews the leases of settled inbounds, then dispatches every due
-// delivery. A target already being synced is left to that run.
+// Sync renews the leases of settled inbounds, then gives each due delivery one
+// turn. A target already being synced is left to that run.
 func (d *RenewalDispatcher) Sync(ctx context.Context, target string, rpc runtime.LifecycleRPC) error {
 	t := d.target(target)
 	if !t.running.TryLock() {
 		return nil
 	}
 	defer t.running.Unlock()
-	var err error
-	if _, t.peer, err = TargetPeer(target); err != nil {
+	// The pass serves this pairing to its end. After a re-pairing it finds nothing
+	// more to send, for its connection leads to the old node.
+	_, peer, err := TargetPeer(target)
+	if err != nil {
 		return err
 	}
-	leasedMS := d.now()
-	errs := []error{d.refreshLeases(ctx, t, rpc)}
-	rows, err := dueDeliveries(target, d.now())
-	errs = append(errs, err)
-	for _, row := range rows {
-		if ctx.Err() != nil {
-			break
-		}
-		errs = append(errs, d.deliver(ctx, t, rpc, row.InboundID))
-		// A long queue of deliveries must not outlive the leases it waits beside.
-		if d.now()-leasedMS >= leaseRefreshMS {
-			leasedMS = d.now()
-			errs = append(errs, d.refreshLeases(ctx, t, rpc))
-		}
+	if peer != t.peer {
+		t.pairedState = pairedState{peer: peer, refused: map[leaseLink]leaseRefusal{}, turnMS: maxTurnMS}
 	}
-	if len(rows) > 0 && ctx.Err() == nil {
+	var errs []error
+	var due []string
+	leasedMS := int64(0)
+	refresh := func() {
+		leasedMS = d.now()
 		errs = append(errs, d.refreshLeases(ctx, t, rpc))
 	}
+	// Leases that fill whole passes yield the head of the next one to a delivery.
+	lead := t.starved
+	if !lead {
+		refresh()
+	}
+	if rows, err := dueDeliveries(target, rejectedRetryAtMS-1); err != nil {
+		errs = append(errs, err)
+	} else {
+		due = t.line(rows, d.now())
+	}
+	turns, full := 0, false
+	for _, inbound := range due {
+		first := lead && turns == 0
+		if ctx.Err() != nil || !first && d.room(ctx) <= t.turnMS {
+			full = true
+			break
+		}
+		began := d.now()
+		served, err := d.deliver(ctx, t, rpc, inbound, first)
+		errs = append(errs, err)
+		if !served {
+			if full = ctx.Err() != nil; full {
+				t.turnMS = maxTurnMS
+			}
+			continue
+		}
+		turns++
+		t.turnMS = min(d.now()-began, maxTurnMS)
+		t.requeue(inbound)
+		// A long queue of deliveries must not outlive the leases it waits beside.
+		if d.now()-leasedMS >= leaseRefreshMS {
+			refresh()
+		}
+	}
+	t.starved = full && turns == 0
+	if (lead || len(due) > 0) && ctx.Err() == nil {
+		refresh()
+	}
 	return errors.Join(errs...)
+}
+
+// line gives every waiting row a place and lists the due ones in order. A place
+// outlives backoff and new generations, and is lost once nothing waits.
+func (t *dispatchTarget) line(rows []delivery, nowMS int64) []string {
+	waiting := make(map[string]bool, len(rows))
+	for _, row := range rows {
+		waiting[row.InboundID] = row.RetryAtMS <= nowMS
+	}
+	placed := make(map[string]bool, len(rows))
+	t.queue = slices.DeleteFunc(t.queue, func(inbound string) bool {
+		_, ok := waiting[inbound]
+		placed[inbound] = ok
+		return !ok
+	})
+	for _, row := range rows {
+		if !placed[row.InboundID] {
+			t.queue = append(t.queue, row.InboundID)
+		}
+	}
+	var due []string
+	for _, inbound := range t.queue {
+		if waiting[inbound] {
+			due = append(due, inbound)
+		}
+	}
+	return due
+}
+
+// room is the time this pass has left. A request that needs longer is doomed and
+// would only waste what older leases can still use.
+func (d *RenewalDispatcher) room(ctx context.Context) int64 {
+	deadline, ok := ctx.Deadline()
+	if !ok {
+		return math.MaxInt64
+	}
+	return deadline.UnixMilli() - d.now()
+}
+
+func (t *dispatchTarget) requeue(inbound string) {
+	t.queue = append(slices.DeleteFunc(t.queue, func(id string) bool { return id == inbound }), inbound)
 }
 
 // measure returns a clock measurement young enough to reach the peer before
@@ -215,6 +305,7 @@ func (d *RenewalDispatcher) snapshot(ctx context.Context, t *dispatchTarget, rpc
 // delivery is one undelivered row. Its content is read when its turn comes.
 type delivery struct {
 	InboundID string `gorm:"column:inbound_id"`
+	RetryAtMS int64  `gorm:"column:retry_at_ms"`
 }
 
 // enrolledPairing holds for desired rows built for the current pairing, once the
@@ -225,17 +316,18 @@ const enrolledPairing = `EXISTS(SELECT 1 FROM master_peer WHERE target_id=@targe
 
 const dispatchable = ` FROM desired_inbound WHERE target_id=@target AND ack_generation<generation AND retry_at_ms<=@now AND ` + enrolledPairing
 
-// Deliveries that keep failing go last, so they cannot starve the others.
+// dueDeliveries lists what may be sent at one time. Rows seen together for the
+// first time queue up in this order, so failing ones stay behind after a restart.
 func dueDeliveries(target string, nowMS int64) ([]delivery, error) {
 	var rows []delivery
-	err := database.GetDB().Raw("SELECT inbound_id"+dispatchable+" ORDER BY retry_count,inbound_id",
+	err := database.GetDB().Raw("SELECT inbound_id,retry_at_ms"+dispatchable+" ORDER BY retry_count,inbound_id",
 		map[string]any{"target": target, "now": nowMS}).Scan(&rows).Error
 	return rows, err
 }
 
-// deliver sends one inbound's payload as it stands now, not as it stood when the
-// pass began.
-func (d *RenewalDispatcher) deliver(ctx context.Context, t *dispatchTarget, rpc runtime.LifecycleRPC, inbound string) error {
+// deliver sends one inbound's payload as it stands now and reports whether that
+// was its turn. A lead delivery had the whole pass, so running out counts.
+func (d *RenewalDispatcher) deliver(ctx context.Context, t *dispatchTarget, rpc runtime.LifecycleRPC, inbound string, lead bool) (bool, error) {
 	var row struct {
 		Content    []byte `gorm:"column:content"`
 		RetryCount int64  `gorm:"column:retry_count"`
@@ -244,11 +336,11 @@ func (d *RenewalDispatcher) deliver(ctx context.Context, t *dispatchTarget, rpc 
 	args["inbound"], args["now"] = inbound, d.now()
 	if err := database.GetDB().Raw("SELECT content,retry_count"+dispatchable+" AND inbound_id=@inbound AND "+samePairing, args).Scan(&row).Error; err != nil || row.Content == nil {
 		// Settled, parked or paired again since the pass began.
-		return err
+		return false, err
 	}
 	var a lc.LifecycleApply
 	if err := json.Unmarshal(row.Content, &a); err != nil {
-		return err
+		return true, err
 	}
 	t.clock = nil
 	sent := d.now()
@@ -261,33 +353,33 @@ func (d *RenewalDispatcher) deliver(ctx context.Context, t *dispatchTarget, rpc 
 				d.settle(a)
 			}
 		}
-		return nil
+		return true, nil
 	}
 	if errors.Is(err, lc.ErrRefused) {
 		d.block(a)
-		return nil
+		return true, nil
 	}
 	// An explicit 422, or our own encoder refusing bytes the peer would refuse too.
 	if errors.Is(err, lc.ErrInvalid) {
 		d.reject(a)
-		return nil
+		return true, nil
 	}
 	if errors.Is(err, lc.ErrConflict) {
 		settled, rerr := d.resolveConflict(ctx, t, rpc, a)
 		if settled {
-			return nil
+			return true, nil
 		}
 		err = rerr
 	}
-	if errors.Is(ctx.Err(), context.Canceled) {
-		// The caller ended the pass, which says nothing about this delivery.
-		return nil
+	if ended := ctx.Err(); err != nil && ended != nil && (!lead || errors.Is(ended, context.Canceled)) {
+		// Cut off by the pass, not by the peer: keep the place and add no backoff.
+		return false, nil
 	}
 	d.backoff(a, row.RetryCount)
 	if err != nil {
 		logger.Warningf("lifecycle dispatch to %s/%s failed: %v", t.id, inbound, err)
 	}
-	return nil
+	return true, nil
 }
 
 // confirms reports whether the peer's runtime took exactly this payload. Only
@@ -297,9 +389,8 @@ func confirms(applied lc.LifecycleApplied, a lc.LifecycleApply) bool {
 		applied.Digest == a.Digest && applied.Runtime != "pending"
 }
 
-// resolveConflict applies the readback rules: a superseded generation is
-// dropped, an already applied digest settles, and a peer that is unexpectedly
-// ahead fences that target for review.
+// resolveConflict drops a superseded generation, settles an already applied digest
+// and fences a target whose peer is unexpectedly ahead for review.
 func (d *RenewalDispatcher) resolveConflict(ctx context.Context, t *dispatchTarget, rpc runtime.LifecycleRPC, a lc.LifecycleApply) (bool, error) {
 	var current bool
 	if err := database.GetDB().Raw("SELECT EXISTS(SELECT 1 FROM desired_inbound"+sameRequest+")", requestArgs(a)).Scan(&current).Error; err != nil {
@@ -535,6 +626,9 @@ func (d *RenewalDispatcher) refreshLeases(ctx context.Context, t *dispatchTarget
 			remeasured, t.clock = true, nil
 			err = d.lease(ctx, t, rpc, b)
 		}
+		if errors.Is(err, errPassFull) {
+			return errors.Join(errs...)
+		}
 		if refusedGrant(err) {
 			split = append(split, d.divide(t, b)...)
 		} else if err != nil {
@@ -551,6 +645,9 @@ func (d *RenewalDispatcher) refreshLeases(ctx context.Context, t *dispatchTarget
 		b := stack[len(stack)-1]
 		stack = stack[:len(stack)-1]
 		err := d.lease(ctx, t, rpc, b)
+		if errors.Is(err, errPassFull) {
+			break
+		}
 		if refusedGrant(err) {
 			stack = append(stack, d.divide(t, b)...)
 		} else if err != nil {
@@ -563,7 +660,10 @@ func (d *RenewalDispatcher) refreshLeases(ctx context.Context, t *dispatchTarget
 	return errors.Join(errs...)
 }
 
-var errNoMeasurement = errors.New("lifecycle target has no usable clock measurement")
+var (
+	errNoMeasurement = errors.New("lifecycle target has no usable clock measurement")
+	errPassFull      = errors.New("no time left in this lifecycle pass")
+)
 
 func refusedGrant(err error) bool {
 	return !errors.Is(err, errNoMeasurement) &&
@@ -604,11 +704,16 @@ func (d *RenewalDispatcher) lease(ctx context.Context, t *dispatchTarget, rpc ru
 	if err != nil {
 		return err
 	}
+	// Issuing moves a lease to the end of the queue, so never issue one in vain.
+	if d.room(ctx) < t.leaseMS {
+		return errPassFull
+	}
 	grants, err := d.issue(t.id, b, clock)
 	if err != nil || len(grants) == 0 {
 		return err
 	}
 	c := b.apply.Lifecycle
+	sent := d.now()
 	_, err = rpc.LifecycleLease(ctx, lc.LifecycleLease{LifecyclePeer: c.LifecyclePeer, InboundID: c.InboundID, Grants: grants})
 	if err != nil {
 		if errors.Is(err, lc.ErrRefused) {
@@ -616,6 +721,7 @@ func (d *RenewalDispatcher) lease(ctx context.Context, t *dispatchTarget, rpc ru
 		}
 		return fmt.Errorf("lifecycle lease to %s/%s: %w", t.id, c.InboundID, err)
 	}
+	t.leaseMS = d.now() - sent
 	return database.GetDB().Transaction(func(tx *gorm.DB) error {
 		for _, g := range grants {
 			delete(t.refused, leaseLink{c.InboundID, g.ClientID})

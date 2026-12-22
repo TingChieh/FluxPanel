@@ -173,6 +173,25 @@ Each sync renews the leases of settled inbounds first, then dispatches due
 deliveries and returns to the leases whenever five seconds pass in between. A
 failure in one phase or inbound never skips the others.
 
+Undelivered inbounds of a target wait in one queue, kept in memory. An inbound
+joins at the tail when it is first seen unacknowledged and returns there after
+its turn, whether the node confirmed, stayed pending, failed or timed out. A new
+generation keeps the place, and so does an inbound that waits out its backoff.
+Each gets at most one turn per pass. A delivery cut off by the end of the pass
+had no turn: it stays first and gets no backoff.
+
+On a slow node the leases alone can fill a pass. If no due delivery got its turn,
+the next pass leads with exactly one, which counts as a turn even if it runs out
+of time, and renews the leases afterwards. A delivery starts behind leases only
+if the pass has more time left than the last delivery took, or than the
+ten-second request timeout while none was timed. Otherwise the time goes to the
+oldest leases. A lease is not issued either when the pass cannot outlast the
+request, because issuing moves it to the end of the queue. In simulation, with
+one second per request, no lease lapses while renewing all of them fills a whole
+pass and a delivery takes up to eight seconds, or while they take 13 seconds and
+every delivery times out after ten. Beyond that a node is too slow for its
+number of inbounds, and leases can lapse.
+
 Lease issuance persists sequence and issuance time before dispatch and never
 re-dates a queued lease. It renews a confirmed lease once per five-second tick
 and caps each grant at the applicable deadlines. An unconfirmed grant is
@@ -198,8 +217,9 @@ seconds, or rejoins them when its grant key changes.
 
 The dispatch job starts every target on its own and never waits for one, so a
 dead node cannot make cron skip a tick. Eight slots bound the local work and
-are released during network waits. A target stops after 15 seconds and never
-runs twice at once. `PairTarget` and `PairAuthority` are the operator
+are released during network waits. A target stops after 14 seconds, just before
+the third tick, so its next pass starts on that tick instead of one later. It
+never runs twice at once. `PairTarget` and `PairAuthority` are the operator
 provisioning steps; they create pairing state and grant no authority.
 
 The master dispatcher accepts single-body applies below 8 MiB. Sending

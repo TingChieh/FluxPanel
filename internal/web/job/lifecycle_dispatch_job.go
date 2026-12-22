@@ -12,11 +12,7 @@ import (
 	"github.com/TingChieh/FluxPanel/internal/web/service"
 )
 
-const (
-	lifecycleDispatchConcurrency = 8
-	// With the five-second tick this stays well inside a 28-second lease.
-	lifecycleDispatchTimeout = 15 * time.Second
-)
+const lifecycleDispatchConcurrency = 8
 
 // LifecycleDispatchJob delivers committed desired state to every provisioned
 // target and refreshes its authority leases.
@@ -30,7 +26,7 @@ func NewLifecycleDispatchJob() *LifecycleDispatchJob {
 	return &LifecycleDispatchJob{
 		dispatcher: service.NewRenewalDispatcher(),
 		slots:      make(chan struct{}, lifecycleDispatchConcurrency),
-		timeout:    lifecycleDispatchTimeout,
+		timeout:    service.DispatchPassLimit,
 	}
 }
 

@@ -48,9 +48,8 @@ func pairAgain(t *testing.T, r *storeRPC) {
 	}
 }
 
-// A request of epoch 4 is in flight while the target is paired again and the
-// same generation is published for epoch 5. Whatever the answer says, it is
-// about the old pairing.
+// While a request of epoch 4 is in flight, epoch 5 publishes the same generation.
+// Whatever the answer says, it is about the old pairing.
 func TestDispatchLateAnswerLeavesTheNewPairingAlone(t *testing.T) {
 	for _, tc := range []struct {
 		name string
