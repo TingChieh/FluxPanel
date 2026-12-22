@@ -7,6 +7,7 @@ import (
 	"crypto/subtle"
 	"encoding/json"
 	"errors"
+	"maps"
 	"strconv"
 	"sync"
 	"time"
@@ -31,6 +32,9 @@ const (
 	MeasurementTTL  = 10000
 	maxNonceLifeMS  = 600000
 	MaxStatusReport = lc.MaxEntries - 1
+
+	denyLease    = "lease_expired"
+	denyDeadline = "deadline_expired"
 )
 
 // Fence mirrors one replica_fence row.
@@ -58,45 +62,47 @@ type Measurement struct {
 	ReplyMS   int64
 }
 
-// Clock holds the boot-scoped identity and the newest measurement answer. It
+type peerKey struct{ authority, target string }
+
+// Clock holds the boot-scoped identity and each peer's newest measurement. It
 // outlives a single database handle so a restart still withdraws every grant.
 type Clock struct {
 	bootID string
 
-	mu          sync.Mutex
-	measurement *Measurement
-	sequence    int64
-	anchor      time.Time
-	wallMS      int64
+	mu           sync.Mutex
+	measurements map[peerKey]Measurement
+	sequence     int64
+	anchor       time.Time
+	wallMS       int64
 }
 
 func NewClock(bootID string) (*Clock, error) {
 	if !lc.ValidID(bootID) {
 		return nil, lc.ErrInvalid
 	}
-	return &Clock{bootID: bootID}, nil
+	return &Clock{bootID: bootID, measurements: map[peerKey]Measurement{}}, nil
 }
 
 func (c *Clock) BootID() string { return c.bootID }
 
-// measure records a fresh boot-scoped answer and returns it. Every grant must
-// echo the newest one, so an old or foreign measurement cannot extend access.
-func (c *Clock) measure(receiveMS, replyMS int64) Measurement {
+// measure records a fresh answer for one peer. Every grant must echo its own
+// peer's newest one, so an old or foreign measurement cannot extend access.
+func (c *Clock) measure(p lc.LifecyclePeer, receiveMS, replyMS int64) Measurement {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	// An answer past its TTL can no longer back a grant, so silent peers cost nothing.
+	maps.DeleteFunc(c.measurements, func(_ peerKey, old Measurement) bool { return replyMS-old.ReplyMS > MeasurementTTL })
 	c.sequence++
 	m := Measurement{ID: c.bootID + "-" + strconv.FormatInt(c.sequence, 10), ReceiveMS: receiveMS, ReplyMS: replyMS}
-	c.measurement = &m
+	c.measurements[peerKey{p.AuthorityID, p.TargetID}] = m
 	return m
 }
 
-func (c *Clock) currentMeasurement() (Measurement, bool) {
+func (c *Clock) currentMeasurement(p lc.LifecyclePeer) (Measurement, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.measurement == nil {
-		return Measurement{}, false
-	}
-	return *c.measurement, true
+	m, ok := c.measurements[peerKey{p.AuthorityID, p.TargetID}]
+	return m, ok
 }
 
 type Store struct {
@@ -114,28 +120,47 @@ func New(db *gorm.DB, clock *Clock) (*Store, error) {
 func (s *Store) BootID() string { return s.clock.BootID() }
 
 // Measure records a boot-scoped clock exchange answer for a reply envelope.
-func (s *Store) Measure(receiveMS, replyMS int64) Measurement {
-	return s.clock.measure(receiveMS, replyMS)
+// Call it only for an enrolled peer that this request has authenticated.
+func (s *Store) Measure(p lc.LifecyclePeer, receiveMS, replyMS int64) Measurement {
+	return s.clock.measure(p, receiveMS, replyMS)
 }
 
 // Conflict reports the versions this panel actually holds, so a sender can
 // resolve against current state instead of the bytes it tried to send.
-func (s *Store) Conflict(p lc.LifecyclePeer, inboundID, clientID, generation, memberRevision string) lc.LifecycleConflict {
+func (s *Store) Conflict(p lc.LifecyclePeer, inboundID, clientID, generation, memberRevision string) (lc.LifecycleConflict, error) {
 	out := lc.LifecycleConflict{LifecyclePeer: p, InboundID: inboundID, Generation: generation, ClientID: clientID, MemberRevision: memberRevision}
 	var row inboundRow
-	if err := s.db.Table("replica_inbound").Where("authority_id=? AND target_id=? AND inbound_id=?", p.AuthorityID, p.TargetID, inboundID).Take(&row).Error; err == nil {
+	if ok, err := found(s.db.Table("replica_inbound").Where("authority_id=? AND target_id=? AND inbound_id=?", p.AuthorityID, p.TargetID, inboundID), &row); err != nil {
+		return out, err
+	} else if ok {
 		out.Generation = decimal(row.Generation)
 	}
 	var member memberRow
-	if err := s.db.Table("replica_member").Where("authority_id=? AND target_id=? AND client_id=?", p.AuthorityID, p.TargetID, clientID).Take(&member).Error; err == nil {
+	if ok, err := found(s.db.Table("replica_member").Where("authority_id=? AND target_id=? AND client_id=?", p.AuthorityID, p.TargetID, clientID), &member); err != nil {
+		return out, err
+	} else if ok {
 		out.MemberRevision = decimal(member.MemberRevision)
 	}
-	return out
+	return out, nil
+}
+
+// found separates an absent row from a storage failure: only absence may turn
+// into a protocol verdict, because a sender treats that verdict as final.
+func found(query *gorm.DB, dst any) (bool, error) {
+	err := query.Take(dst).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return false, nil
+	}
+	return err == nil, err
 }
 
 func (s *Store) fence(tx *gorm.DB, authority, target string) (*Fence, error) {
 	var f Fence
-	if err := tx.Table("replica_fence").Where("authority_id=? AND target_id=?", authority, target).Take(&f).Error; err != nil {
+	ok, err := found(tx.Table("replica_fence").Where("authority_id=? AND target_id=?", authority, target), &f)
+	if err != nil {
+		return nil, err
+	}
+	if !ok {
 		return nil, ErrNotEnrolled
 	}
 	return &f, nil

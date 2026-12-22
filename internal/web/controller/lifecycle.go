@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"gorm.io/gorm"
 
 	"github.com/TingChieh/FluxPanel/internal/database"
 	"github.com/TingChieh/FluxPanel/internal/database/model"
@@ -76,6 +77,11 @@ func requireLifecyclePrincipal(c *gin.Context) {
 	p := lifecycle.LifecyclePeer{V: 1, AuthorityID: c.GetHeader("X-Lifecycle-Authority"), TargetID: c.GetHeader("X-Lifecycle-Target"), Epoch: c.GetHeader("X-Lifecycle-Epoch"), BootID: c.GetHeader("X-Lifecycle-Boot")}
 	var f lifecyclePrincipal
 	row := database.GetDB().Table("replica_fence").Where("authority_id=? AND target_id=?", p.AuthorityID, p.TargetID).Take(&f)
+	if row.Error != nil && !errors.Is(row.Error, gorm.ErrRecordNotFound) {
+		logger.Warning("lifecycle principal lookup failed:", row.Error)
+		c.AbortWithStatus(http.StatusServiceUnavailable)
+		return
+	}
 	if row.Error != nil || !f.matches(c) || f.Protocol != lifecycle.Capability || strconv.FormatInt(f.Epoch, 10) != p.Epoch {
 		deny()
 		return
@@ -163,9 +169,9 @@ func validateLifecycle(c *gin.Context) {
 			abortLifecycle(c, path, peer, store, err, lifecycle.LifecycleApply{})
 			return
 		}
+		// Enrollment is committed; one broken inbound must not hide it from the peer.
 		if err = service.EnforceReplicated(c.Request.Context(), time.Now().UnixMilli()); err != nil {
-			c.AbortWithStatus(http.StatusServiceUnavailable)
-			return
+			logger.Warning("lifecycle enforcement after enroll failed:", err)
 		}
 		writeLifecycle(c, http.StatusOK, &reply)
 	case *lifecycle.LifecycleApply:
@@ -203,8 +209,8 @@ func validateLifecycle(c *gin.Context) {
 			c.AbortWithStatus(http.StatusUnprocessableEntity)
 			return
 		}
-		if verr := service.ValidateLifecycleInbound(assembled.Inbound); verr != nil {
-			c.AbortWithStatus(http.StatusUnprocessableEntity)
+		if verr := checkLifecycleInbound(assembled.Inbound); verr != nil {
+			abortLifecycle(c, path, peer, store, verr, lifecycle.LifecycleApply{})
 			return
 		}
 		applyLifecycle(c, peer, store, assembled, receive)
@@ -254,7 +260,7 @@ func applyLifecycle(c *gin.Context, peer lifecycle.LifecyclePeer, store *replica
 	if len(statuses) > replica.MaxStatusReport {
 		statuses = statuses[:replica.MaxStatusReport]
 	}
-	measurement := store.Measure(receive, time.Now().UnixMilli())
+	measurement := store.Measure(peer, receive, time.Now().UnixMilli())
 	reply := lifecycle.LifecycleSnapshot{
 		LifecyclePeer: peer, MeasurementID: measurement.ID,
 		ReceiveMS: strconv.FormatInt(measurement.ReceiveMS, 10), ReplyMS: strconv.FormatInt(measurement.ReplyMS, 10),
@@ -283,6 +289,8 @@ func writeLifecycle(c *gin.Context, status int, reply lifecycle.Message) {
 	c.Data(status, "application/json", raw)
 }
 
+// Only a verdict on the message itself is final for the sender. Everything
+// this panel failed to do answers 503, which the master retries.
 func abortLifecycle(c *gin.Context, path string, peer lifecycle.LifecyclePeer, store *replica.Store, err error, applied lifecycle.LifecycleApply) {
 	switch {
 	case errors.Is(err, lifecycle.ErrTooLarge):
@@ -297,7 +305,12 @@ func abortLifecycle(c *gin.Context, path string, peer lifecycle.LifecyclePeer, s
 			if len(applied.Lifecycle.Members) > 0 {
 				client, revision = applied.Lifecycle.Members[0].ClientID, applied.Lifecycle.Members[0].MemberRevision
 			}
-			conflict := store.Conflict(peer, applied.Lifecycle.InboundID, client, applied.Lifecycle.Generation, revision)
+			conflict, cerr := store.Conflict(peer, applied.Lifecycle.InboundID, client, applied.Lifecycle.Generation, revision)
+			if cerr != nil {
+				logger.Warning("lifecycle conflict readback failed:", cerr)
+				c.AbortWithStatus(http.StatusServiceUnavailable)
+				return
+			}
 			if raw, merr := json.Marshal(conflict); merr == nil && lifecycle.Decode(raw, &conflict) == nil {
 				c.Data(http.StatusConflict, "application/json", raw)
 				c.Abort()
@@ -308,11 +321,20 @@ func abortLifecycle(c *gin.Context, path string, peer lifecycle.LifecyclePeer, s
 	case errors.Is(err, lifecycle.ErrInvalid):
 		c.AbortWithStatus(http.StatusUnprocessableEntity)
 	default:
-		c.AbortWithStatus(http.StatusUnprocessableEntity)
+		logger.Warningf("lifecycle %s failed: %v", strings.TrimPrefix(path, lifecyclePath), err)
+		c.AbortWithStatus(http.StatusServiceUnavailable)
 	}
 }
 
 var errLifecyclePrincipal = errors.New("lifecycle principal mismatch")
+
+func checkLifecycleInbound(b lifecycle.LifecycleInbound) error {
+	err := service.ValidateLifecycleInbound(b)
+	if err == nil || errors.Is(err, service.ErrLifecycleReadState) {
+		return err
+	}
+	return lifecycle.ErrInvalid
+}
 
 func decodeLifecycle(path string, raw []byte, peer lifecycle.LifecyclePeer, nonce string) (lifecycle.Message, error) {
 	match := func(got lifecycle.LifecyclePeer) error {
@@ -349,7 +371,7 @@ func decodeLifecycle(path string, raw []byte, peer lifecycle.LifecyclePeer, nonc
 			TransferID json.RawMessage `json:"transferId"`
 		}
 		if err := json.Unmarshal(raw, &kind); err != nil {
-			return nil, err
+			return nil, lifecycle.ErrInvalid
 		}
 		if kind.TransferID != nil {
 			var chunk lifecycle.LifecycleChunk
@@ -368,8 +390,8 @@ func decodeLifecycle(path string, raw []byte, peer lifecycle.LifecyclePeer, nonc
 		if err := match(a.Lifecycle.LifecyclePeer); err != nil {
 			return nil, err
 		}
-		if err := service.ValidateLifecycleInbound(a.Inbound); err != nil {
-			return nil, lifecycle.ErrInvalid
+		if err := checkLifecycleInbound(a.Inbound); err != nil {
+			return nil, err
 		}
 		return &a, nil
 	}

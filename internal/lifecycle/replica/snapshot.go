@@ -44,7 +44,7 @@ func (s *Store) Snapshot(p lc.LifecyclePeer, receiveMS, replyMS int64, next stri
 		if _, err := s.bound(tx, p); err != nil {
 			return err
 		}
-		out.MeasurementID = s.clock.measure(receiveMS, replyMS).ID
+		out.MeasurementID = s.clock.measure(p, receiveMS, replyMS).ID
 		base, err := json.Marshal(out)
 		if err != nil {
 			return err
@@ -187,9 +187,9 @@ func (s *Store) Expire(nowMS int64) ([]lc.LifecycleStatus, error) {
 			}
 			reason := ""
 			if expired[memberID{l.AuthorityID, l.TargetID, l.ClientID}] {
-				reason = "lease_expired"
+				reason = denyLease
 			} else if !deadlineLive(m, nowMS) {
-				reason = "deadline_expired"
+				reason = denyDeadline
 			}
 			if member.LocalDeny {
 				reason = member.DenyReason

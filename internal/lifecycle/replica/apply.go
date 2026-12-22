@@ -115,7 +115,10 @@ func (s *Store) Apply(a lc.LifecycleApply, nowMS int64) (ApplyResult, error) {
 			return err
 		}
 		var prior inboundRow
-		hasPrior := tx.Table("replica_inbound").Where("authority_id=? AND target_id=? AND inbound_id=?", c.AuthorityID, c.TargetID, c.InboundID).Take(&prior).Error == nil
+		hasPrior, err := found(tx.Table("replica_inbound").Where("authority_id=? AND target_id=? AND inbound_id=?", c.AuthorityID, c.TargetID, c.InboundID), &prior)
+		if err != nil {
+			return err
+		}
 		if hasPrior && unsigned(c.Generation) < prior.Generation {
 			// A stale dispatch never rolls policy back. Report current versions.
 			out.Stale = true
@@ -180,7 +183,7 @@ func (s *Store) Apply(a lc.LifecycleApply, nowMS int64) (ApplyResult, error) {
 			row.AuthorityID, row.TargetID, row.InboundID, row.Generation, row.EnableEpoch, row.Enabled, row.Deleted, row.Digest, row.AppliedGeneration, row.RuntimeStatus, row.Content).Error; err != nil {
 			return err
 		}
-		if err = s.installMembers(tx, c, members); err != nil {
+		if err = s.installMembers(tx, c, members, s.clock.enforcementTime(nowMS)); err != nil {
 			return err
 		}
 		if err = s.installLeases(tx, f, a, nowMS); err != nil {
@@ -204,8 +207,9 @@ func (s *Store) Apply(a lc.LifecycleApply, nowMS int64) (ApplyResult, error) {
 // that check to a removed link.
 func checkMember(tx *gorm.DB, p lc.LifecyclePeer, m lc.LifecycleMember) error {
 	var prior memberRow
-	if err := tx.Table("replica_member").Where("authority_id=? AND target_id=? AND client_id=?", p.AuthorityID, p.TargetID, m.ClientID).Take(&prior).Error; err != nil {
-		return nil
+	ok, err := found(tx.Table("replica_member").Where("authority_id=? AND target_id=? AND client_id=?", p.AuthorityID, p.TargetID, m.ClientID), &prior)
+	if err != nil || !ok {
+		return err
 	}
 	var old lc.LifecycleMember
 	if err := json.Unmarshal([]byte(prior.Policy), &old); err != nil {
@@ -230,7 +234,7 @@ func checkMember(tx *gorm.DB, p lc.LifecyclePeer, m lc.LifecycleMember) error {
 	return nil
 }
 
-func (s *Store) installMembers(tx *gorm.DB, c lc.LifecycleConfig, members map[string]lc.LifecycleMember) error {
+func (s *Store) installMembers(tx *gorm.DB, c lc.LifecycleConfig, members map[string]lc.LifecycleMember, enforcedMS int64) error {
 	var links []linkRow
 	if err := tx.Table("replica_link").Where("authority_id=? AND target_id=? AND inbound_id=?", c.AuthorityID, c.TargetID, c.InboundID).Find(&links).Error; err != nil {
 		return err
@@ -241,7 +245,10 @@ func (s *Store) installMembers(tx *gorm.DB, c lc.LifecycleConfig, members map[st
 	}
 	for id, m := range members {
 		var prior memberRow
-		hasMember := tx.Table("replica_member").Where("authority_id=? AND target_id=? AND client_id=?", c.AuthorityID, c.TargetID, id).Take(&prior).Error == nil
+		hasMember, err := found(tx.Table("replica_member").Where("authority_id=? AND target_id=? AND client_id=?", c.AuthorityID, c.TargetID, id), &prior)
+		if err != nil {
+			return err
+		}
 		raw, err := marshal(m)
 		if err != nil {
 			return err
@@ -258,6 +265,12 @@ func (s *Store) installMembers(tx *gorm.DB, c lc.LifecycleConfig, members map[st
 				unsigned(m.Window), unsigned(m.Period), unsigned(m.Policy.Spent), raw, c.AuthorityID, c.TargetID, id).Error; err != nil {
 				return err
 			}
+		}
+		if hasMember && prior.LocalDeny && prior.DenyReason == denyDeadline && unsigned(m.MemberRevision) > prior.MemberRevision && deadlineLive(m, enforcedMS) {
+			if err = liftDeadlineDenial(tx, c.LifecyclePeer, m); err != nil {
+				return err
+			}
+			prior.LocalDeny, prior.DenyReason = false, ""
 		}
 		key := GrantKey{
 			AuthorityID: c.AuthorityID, Epoch: c.Epoch, TargetID: c.TargetID, BootID: c.BootID, InboundID: c.InboundID,
@@ -345,6 +358,22 @@ func (s *Store) installMembers(tx *gorm.DB, c lc.LifecycleConfig, members map[st
 		}
 	}
 	return nil
+}
+
+// liftDeadlineDenial applies a newer authority revision whose deadlines are
+// live. The latch is per client, so sibling inbounds stop reporting it too.
+func liftDeadlineDenial(tx *gorm.DB, p lc.LifecyclePeer, m lc.LifecycleMember) error {
+	if err := tx.Exec("UPDATE replica_member SET local_deny=0,deny_reason='' WHERE authority_id=? AND target_id=? AND client_id=?",
+		p.AuthorityID, p.TargetID, m.ClientID).Error; err != nil {
+		return err
+	}
+	if err := tx.Exec(`UPDATE replica_link SET status=json_set(status,'$.reason',CASE WHEN (SELECT i.enabled FROM replica_inbound i
+	 WHERE i.authority_id=replica_link.authority_id AND i.target_id=replica_link.target_id AND i.inbound_id=replica_link.inbound_id)=1 THEN ? ELSE ? END)
+	 WHERE authority_id=? AND target_id=? AND client_id=? AND removed=0 AND json_extract(status,'$.reason')=?`,
+		denyReason(m, true, memberRow{}, false), denyReason(m, false, memberRow{}, false), p.AuthorityID, p.TargetID, m.ClientID, denyDeadline).Error; err != nil {
+		return err
+	}
+	return markPending(tx, p.AuthorityID, p.TargetID, m.ClientID)
 }
 
 func denyReason(m lc.LifecycleMember, enabled bool, prior memberRow, hasMember bool) string {

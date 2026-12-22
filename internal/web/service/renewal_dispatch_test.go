@@ -36,7 +36,7 @@ func (r *storeRPC) LifecycleApply(_ context.Context, a lc.LifecycleApply) (lc.Li
 	if err != nil {
 		return lc.LifecycleSnapshot{}, err
 	}
-	m := r.store.Measure(r.now-10, r.now)
+	m := r.store.Measure(a.Lifecycle.LifecyclePeer, r.now-10, r.now)
 	return lc.LifecycleSnapshot{
 		LifecyclePeer: a.Lifecycle.LifecyclePeer, MeasurementID: m.ID,
 		ReceiveMS: decimalInt(m.ReceiveMS), ReplyMS: decimalInt(m.ReplyMS),

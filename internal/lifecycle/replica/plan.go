@@ -43,7 +43,9 @@ func (s *Store) Plan(authority, target, inbound string, nowMS int64) (InboundPla
 	var out InboundPlan
 	err := s.db.Transaction(func(tx *gorm.DB) error {
 		var row inboundRow
-		if err := tx.Table("replica_inbound").Where("authority_id=? AND target_id=? AND inbound_id=?", authority, target, inbound).Take(&row).Error; err != nil {
+		if ok, err := found(tx.Table("replica_inbound").Where("authority_id=? AND target_id=? AND inbound_id=?", authority, target, inbound), &row); err != nil {
+			return err
+		} else if !ok {
 			return lc.ErrConflict
 		}
 		if err := json.Unmarshal(row.Content, &out.Apply); err != nil {
@@ -109,7 +111,9 @@ func (s *Store) BindLocalInbound(authority, target, inbound string, localID int6
 // Applied reports the durable runtime status of one adopted inbound.
 func (s *Store) Applied(authority, target, inbound string) (lc.LifecycleApplied, error) {
 	var row inboundRow
-	if err := s.db.Table("replica_inbound").Where("authority_id=? AND target_id=? AND inbound_id=?", authority, target, inbound).Take(&row).Error; err != nil {
+	if ok, err := found(s.db.Table("replica_inbound").Where("authority_id=? AND target_id=? AND inbound_id=?", authority, target, inbound), &row); err != nil {
+		return lc.LifecycleApplied{}, err
+	} else if !ok {
 		return lc.LifecycleApplied{}, lc.ErrConflict
 	}
 	return lc.LifecycleApplied{InboundID: row.InboundID, Generation: decimal(row.Generation), Digest: row.Digest, Runtime: row.RuntimeStatus}, nil
