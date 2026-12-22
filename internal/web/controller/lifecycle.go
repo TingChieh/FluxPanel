@@ -297,7 +297,7 @@ func abortLifecycle(c *gin.Context, path string, peer lifecycle.LifecyclePeer, s
 		c.AbortWithStatus(http.StatusRequestEntityTooLarge)
 	case errors.Is(err, lifecycle.ErrRefused), errors.Is(err, errLifecyclePrincipal), errors.Is(err, replica.ErrNotEnrolled), errors.Is(err, replica.ErrFenced):
 		c.AbortWithStatus(http.StatusForbidden)
-	case errors.Is(err, replica.ErrMode):
+	case errors.Is(err, replica.ErrMode), errors.Is(err, service.ErrTargetUnresolved):
 		c.AbortWithStatus(http.StatusServiceUnavailable)
 	case errors.Is(err, lifecycle.ErrConflict), errors.Is(err, replica.ErrLocalDeny):
 		if path == lifecyclePath+"apply" {
@@ -330,7 +330,7 @@ var errLifecyclePrincipal = errors.New("lifecycle principal mismatch")
 
 func checkLifecycleInbound(b lifecycle.LifecycleInbound) error {
 	err := service.ValidateLifecycleInbound(b)
-	if err == nil || errors.Is(err, service.ErrLifecycleReadState) {
+	if err == nil || errors.Is(err, service.ErrPanelStateUnreadable) || errors.Is(err, service.ErrTargetUnresolved) {
 		return err
 	}
 	return lifecycle.ErrInvalid
