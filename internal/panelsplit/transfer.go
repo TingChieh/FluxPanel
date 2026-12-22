@@ -170,7 +170,7 @@ func copyRows(tx *sql.Tx, table, filter string) error {
 	return err
 }
 
-const forwardingKeys = "'xrayTemplateConfig','timeLocation','accessAuditConfig','accessAuditCursor','xrayInboundNamesSince','ipLimitAllowlist'"
+const forwardingKeys = "'xrayTemplateConfig','timeLocation','accessAuditConfig','accessAuditCursor','xrayInboundNamesSince','ipLimitAllowlist','restartXrayOnClientDisable'"
 
 func transfer(tx *sql.Tx, src, dst *nodetoken.Codec, r *Report) error {
 	for _, t := range []struct{ table, filter string }{
