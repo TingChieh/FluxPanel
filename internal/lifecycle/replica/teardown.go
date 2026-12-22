@@ -3,7 +3,13 @@ package replica
 import (
 	"context"
 	"errors"
+	"fmt"
+	"maps"
+	"slices"
 	"sync"
+	"time"
+
+	"github.com/TingChieh/FluxPanel/internal/logger"
 )
 
 // CoreControl is the process control this panel has over its own core.
@@ -14,6 +20,12 @@ type CoreControl interface {
 	// StartCore starts a fresh core from the current filtered grants.
 	StartCore(ctx context.Context) error
 }
+
+// A re-armed kill must still land inside D7's thirty second window.
+const (
+	teardownRetryMinMS = 1000
+	teardownRetryMaxMS = 30000
+)
 
 // ErrUnconfirmedDenial reports a withdrawal whose session drain could not be
 // enforced. The caller must isolate the target out of band.
@@ -31,7 +43,10 @@ type Teardown struct {
 	mu       sync.Mutex
 	due      map[string]int64
 	earliest int64
-	failed   bool
+	// failed latches an unconfirmed kill until a later registration re-arms it.
+	failed, rearmed bool
+	attempts        int
+	retryAtMS       int64
 }
 
 func NewTeardown(restartOnDisable bool, core CoreControl) (*Teardown, error) {
@@ -55,6 +70,7 @@ func (t *Teardown) Withdraw(key string, nowMS int64) int64 {
 }
 
 func (t *Teardown) schedule(key string, deadline int64) int64 {
+	t.rearmed = true
 	if existing, ok := t.due[key]; ok && existing <= deadline {
 		return existing
 	}
@@ -66,36 +82,56 @@ func (t *Teardown) schedule(key string, deadline int64) int64 {
 }
 
 // Run restarts the core when its deadline has arrived. It reports whether a
-// restart happened.
+// restart happened; a failed one keeps every drain due and backs off.
 func (t *Teardown) Run(ctx context.Context, nowMS int64) (bool, error) {
 	t.runMu.Lock()
 	defer t.runMu.Unlock()
 	t.mu.Lock()
-	if t.failed || len(t.due) == 0 || nowMS < t.earliest {
+	if len(t.due) == 0 || nowMS < t.earliest || nowMS < t.retryAtMS || (t.failed && !t.rearmed) {
 		t.mu.Unlock()
 		return false, nil
 	}
-	t.due = map[string]int64{}
-	t.earliest = 0
+	draining := t.due
+	t.due, t.earliest, t.rearmed = map[string]int64{}, 0, false
 	t.mu.Unlock()
-	if err := t.core.StopCore(ctx); err != nil {
-		t.mu.Lock()
-		t.failed = true
-		t.mu.Unlock()
-		return false, errors.Join(ErrUnconfirmedDenial, err)
+	began := time.Now()
+	stopErr := t.core.StopCore(ctx)
+	var startErr error
+	if stopErr == nil {
+		startErr = t.core.StartCore(ctx)
 	}
-	if err := t.core.StartCore(ctx); err != nil {
-		t.mu.Lock()
-		t.failed = true
-		t.mu.Unlock()
-		return false, errors.Join(ErrUnconfirmedDenial, err)
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.failed = stopErr != nil
+	if stopErr == nil && startErr == nil {
+		t.attempts, t.retryAtMS = 0, 0
+		return true, nil
 	}
-
-	return true, nil
+	t.retain(draining)
+	backoff := min(int64(teardownRetryMinMS)<<min(t.attempts, 5), teardownRetryMaxMS)
+	t.attempts++
+	t.retryAtMS = nowMS + time.Since(began).Milliseconds() + backoff
+	if stopErr != nil {
+		logger.Errorf("lifecycle denial unconfirmed: the core did not stop, %d drains stay pending and need external isolation: %v", len(t.due), stopErr)
+		return false, errors.Join(ErrUnconfirmedDenial, stopErr)
+	}
+	logger.Errorf("lifecycle restart failed: the core is stopped, retrying in %d ms: %v", backoff, startErr)
+	return false, fmt.Errorf("restart core after withdrawal: %w", startErr)
 }
 
-// Failed reports a denial that could not be confirmed and must not be retried
-// silently.
+// retain puts an unfinished run's drains back beside those registered while it
+// ran. An outstanding deadline is never postponed.
+func (t *Teardown) retain(draining map[string]int64) {
+	for key, deadline := range draining {
+		if newer, ok := t.due[key]; !ok || deadline < newer {
+			t.due[key] = deadline
+		}
+	}
+	t.earliest = slices.Min(slices.Collect(maps.Values(t.due)))
+}
+
+// Failed reports a denial that could not be confirmed. Time alone never
+// retries it; only a later registration does.
 func (t *Teardown) Failed() bool {
 	t.mu.Lock()
 	defer t.mu.Unlock()

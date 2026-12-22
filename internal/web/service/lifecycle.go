@@ -1,9 +1,15 @@
 package service
 
 import (
+	"errors"
+
 	"github.com/TingChieh/FluxPanel/internal/database/model"
 	"github.com/TingChieh/FluxPanel/internal/lifecycle"
 )
+
+// ErrPanelStateUnreadable marks a check this panel could not run, which says
+// nothing about the payload it was given.
+var ErrPanelStateUnreadable = errors.New("panel state is unreadable")
 
 // Passive readers have no installed V1 incarnation to grandfather.
 func ValidateLifecycleInbound(b lifecycle.LifecycleInbound) error {
@@ -18,7 +24,7 @@ func ValidateLifecycleInbound(b lifecycle.LifecycleInbound) error {
 	}
 	reaches, _, err := localReaches(ib)
 	if err != nil {
-		return err
+		return errors.Join(ErrPanelStateUnreadable, err)
 	}
 	if len(reaches) > 0 {
 		return pushedReachError(reaches[0], "no lifecycle reach evidence")

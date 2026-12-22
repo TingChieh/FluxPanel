@@ -24,7 +24,7 @@ func (s *Store) installLeases(tx *gorm.DB, f *Fence, a lc.LifecycleApply, nowMS 
 	if len(a.Lifecycle.InitialLeases) == 0 || f.Mode != "active" {
 		return nil
 	}
-	m, ok := s.clock.currentMeasurement()
+	m, ok := s.clock.currentMeasurement(a.Lifecycle.LifecyclePeer)
 	if !ok || nowMS < m.ReplyMS || nowMS-m.ReplyMS > MeasurementTTL {
 		return nil
 	}
@@ -71,11 +71,12 @@ func (s *Store) Lease(l lc.LifecycleLease, nowMS int64) (lc.LifecycleLease, erro
 
 func (s *Store) grant(tx *gorm.DB, p lc.LifecyclePeer, inboundID string, g lc.LifecycleGrant, nowMS int64) error {
 	var row linkRow
-	if err := tx.Table("replica_link").Where("authority_id=? AND target_id=? AND inbound_id=? AND client_id=?",
-		p.AuthorityID, p.TargetID, inboundID, g.ClientID).Take(&row).Error; err != nil {
-		return lc.ErrConflict
+	ok, err := found(tx.Table("replica_link").Where("authority_id=? AND target_id=? AND inbound_id=? AND client_id=?",
+		p.AuthorityID, p.TargetID, inboundID, g.ClientID), &row)
+	if err != nil {
+		return err
 	}
-	if row.Removed {
+	if !ok || row.Removed {
 		return lc.ErrConflict
 	}
 	var key GrantKey
@@ -87,11 +88,19 @@ func (s *Store) grant(tx *gorm.DB, p lc.LifecyclePeer, inboundID string, g lc.Li
 		return lc.ErrConflict
 	}
 	var inbound inboundRow
-	if err := tx.Table("replica_inbound").Where("authority_id=? AND target_id=? AND inbound_id=?", p.AuthorityID, p.TargetID, inboundID).Take(&inbound).Error; err != nil {
+	if ok, err = found(tx.Table("replica_inbound").Where("authority_id=? AND target_id=? AND inbound_id=?", p.AuthorityID, p.TargetID, inboundID), &inbound); err != nil {
+		return err
+	} else if !ok {
 		return lc.ErrConflict
 	}
 	var member memberRow
-	if err := tx.Table("replica_member").Where("authority_id=? AND target_id=? AND client_id=?", p.AuthorityID, p.TargetID, g.ClientID).Take(&member).Error; err != nil {
+	if ok, err = found(tx.Table("replica_member").Where("authority_id=? AND target_id=? AND client_id=?", p.AuthorityID, p.TargetID, g.ClientID), &member); err != nil {
+		return err
+	} else if !ok {
+		return lc.ErrConflict
+	}
+	// A link still on an older revision waits for its own inbound payload.
+	if unsigned(key.MemberRevision) != member.MemberRevision {
 		return lc.ErrConflict
 	}
 	var m lc.LifecycleMember
@@ -100,12 +109,12 @@ func (s *Store) grant(tx *gorm.DB, p lc.LifecyclePeer, inboundID string, g lc.Li
 	}
 	// Transport-only denial lifts on a fresh matching lease; a policy stop,
 	// a local emergency stop and a closed gate never do.
-	if member.LocalDeny && member.DenyReason != "lease_expired" {
+	if member.LocalDeny && member.DenyReason != denyLease {
 		return ErrLocalDeny
 	}
 	// A transport-only denial is exactly what a fresh lease may lift.
 	transport := member
-	if transport.LocalDeny && transport.DenyReason == "lease_expired" {
+	if transport.LocalDeny && transport.DenyReason == denyLease {
 		transport.LocalDeny = false
 	}
 	if !eligible(inbound, row, m, transport, nowMS) {
@@ -126,8 +135,8 @@ func (s *Store) grant(tx *gorm.DB, p lc.LifecyclePeer, inboundID string, g lc.Li
 		return nil
 	}
 	status.OffsetMinMS, status.OffsetMaxMS = unsigned(g.OffsetMinMS), unsigned(g.OffsetMaxMS)
-	measurement, ok := s.clock.currentMeasurement()
-	if !ok || g.MeasurementID != measurement.ID || nowMS < measurement.ReplyMS || nowMS-measurement.ReplyMS > MeasurementTTL {
+	measurement, measured := s.clock.currentMeasurement(p)
+	if !measured || g.MeasurementID != measurement.ID || nowMS < measurement.ReplyMS || nowMS-measurement.ReplyMS > MeasurementTTL {
 		return lc.ErrConflict
 	}
 	effective := s.clock.enforcementTime(nowMS)

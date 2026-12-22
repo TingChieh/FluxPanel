@@ -1481,10 +1481,16 @@ func (s *InboundService) delInbound(id int) (bool, func(), error) {
 // deleteInboundRow removes an inbound and every row keyed by its id; SQLite
 // hands a freed id out again, so anything left behind binds to the next inbound.
 func (s *InboundService) deleteInboundRow(tx *gorm.DB, id int) error {
+	if err := guardManagedInboundTx(tx, int64(id)); err != nil {
+		return err
+	}
 	if err := s.clientService.DetachInbound(tx, id); err != nil {
 		return err
 	}
 	if err := tx.Delete(model.Inbound{}, id).Error; err != nil {
+		return err
+	}
+	if err := unbindLocalInbound(tx, id); err != nil {
 		return err
 	}
 	if err := tx.Where("inbound_id = ?", id).Delete(&model.InboundReachGrant{}).Error; err != nil {
@@ -1656,6 +1662,7 @@ func (s *InboundService) SetInboundEnable(id int, enable bool) (bool, error) {
 	}
 
 	defer InvalidateSubData()
+	defer lockInbound(id).Unlock()
 	inbound, err := s.GetInbound(id)
 	if err != nil {
 		return false, err
@@ -1669,6 +1676,9 @@ func (s *InboundService) SetInboundEnable(id int, enable bool) (bool, error) {
 	// The flag and the masters a child proves are read in one writer turn, so a push
 	// proving a fallback against this child lands either before it or not at all.
 	if err := runSerializedTx(func(tx *gorm.DB) error {
+		if err := guardManagedInboundTx(tx, int64(id)); err != nil {
+			return err
+		}
 		// Enabling puts this row's ports into the running config, and the guards ran
 		// only if it was saved: a restored or hand-edited row reaches it unchecked.
 		if enable && inbound.NodeID == nil {
@@ -1782,6 +1792,7 @@ func (s *InboundService) UpdateInbound(inbound *model.Inbound) (*model.Inbound, 
 	if err := guardInboundPayload(inbound, ""); err != nil {
 		return inbound, false, err
 	}
+	defer lockInbound(inbound.Id).Unlock()
 	inbound.TrafficResetDay = normalizeTrafficResetDay(inbound.TrafficResetDay)
 	// Normalize streamSettings based on protocol
 	s.normalizeStreamSettings(inbound)
@@ -1858,6 +1869,9 @@ func (s *InboundService) UpdateInbound(inbound *model.Inbound) (*model.Inbound, 
 	var postCommitApply func()
 
 	txErr := runSerializedTx(func(tx *gorm.DB) error {
+		if err := guardManagedInboundTx(tx, int64(inbound.Id)); err != nil {
+			return err
+		}
 		// Re-read inside the writer: a traffic tick since the read above moved the
 		// counters and may have renewed or disabled clients.
 		stored := &model.Inbound{}

@@ -2,10 +2,12 @@ package replica
 
 import (
 	"encoding/json"
+	"fmt"
 	"sync"
 
 	"gorm.io/gorm"
 
+	"github.com/TingChieh/FluxPanel/internal/database/model"
 	lc "github.com/TingChieh/FluxPanel/internal/lifecycle"
 	"github.com/TingChieh/FluxPanel/internal/xray"
 )
@@ -64,12 +66,17 @@ func (s *Store) Enroll(e lc.LifecycleEnroll, receiveMS, replyMS int64) (lc.Lifec
 			 WHERE authority_id=? AND target_id=? AND pairing_state='prepaired'`, s.clock.BootID(), e.AuthorityID, e.TargetID).Error; err != nil {
 				return err
 			}
+			// The local admin could edit these rows until now, so none of them is confirmed.
+			if err = tx.Exec(`UPDATE replica_inbound SET runtime_status='pending' WHERE authority_id=? AND target_id=? AND local_inbound_id IS NOT NULL`, e.AuthorityID, e.TargetID).Error; err != nil {
+				return err
+			}
 		default:
 			return ErrNotEnrolled
 		}
-		m := s.clock.measure(receiveMS, replyMS)
+		peer := lc.LifecyclePeer{V: 1, AuthorityID: e.AuthorityID, Epoch: e.Epoch, TargetID: e.TargetID, BootID: s.clock.BootID()}
+		m := s.clock.measure(peer, receiveMS, replyMS)
 		reply = lc.LifecycleEnrollment{
-			LifecyclePeer: lc.LifecyclePeer{V: 1, AuthorityID: e.AuthorityID, Epoch: e.Epoch, TargetID: e.TargetID, BootID: s.clock.BootID()},
+			LifecyclePeer: peer,
 			RequestID:     e.RequestID, Capability: lc.Capability,
 			MeasurementID: m.ID, ReceiveMS: decimal(m.ReceiveMS), ReplyMS: decimal(m.ReplyMS),
 		}
@@ -104,12 +111,39 @@ func (s *Store) BootReset() error {
 		for _, q := range []string{
 			"UPDATE replica_link SET cutoff_ms=0 WHERE " + stale,
 			"UPDATE replica_inbound SET applied_generation=0,runtime_status='pending' WHERE " + stale,
-			"UPDATE inbounds SET settings=json_set(settings,'$.clients',json_array()) WHERE id IN (SELECT local_inbound_id FROM replica_inbound WHERE local_inbound_id IS NOT NULL AND " + stale + ")",
 		} {
 			if err := tx.Exec(q, s.BootID()).Error; err != nil {
 				return err
 			}
 		}
+		// Settings may be ciphertext at rest, so only the model's callbacks can edit them.
+		var inbounds []model.Inbound
+		if err := tx.Select("id", "settings").Where("id IN (SELECT local_inbound_id FROM replica_inbound WHERE local_inbound_id IS NOT NULL AND "+stale+")", s.BootID()).
+			Order("id").Find(&inbounds).Error; err != nil {
+			return fmt.Errorf("read adopted inbounds: %w", err)
+		}
+		for _, ib := range inbounds {
+			settings, err := withoutClients(ib.Settings)
+			if err != nil {
+				return fmt.Errorf("clear credentials of adopted inbound %d: %w", ib.Id, err)
+			}
+			if err = tx.Model(&model.Inbound{}).Where("id=?", ib.Id).Updates(map[string]any{"settings": settings}).Error; err != nil {
+				return err
+			}
+		}
 		return nil
 	})
+}
+
+// Raw values keep every other key's numbers exactly as stored.
+func withoutClients(raw string) (string, error) {
+	var settings map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(raw), &settings); err != nil {
+		return "", err
+	}
+	if settings == nil {
+		return "", lc.ErrInvalid
+	}
+	settings["clients"] = json.RawMessage("[]")
+	return marshal(settings)
 }

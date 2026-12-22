@@ -372,8 +372,8 @@ func TestExpireFailsClosedAndOnlyTransportDenialLifts(t *testing.T) {
 	if _, err := s.Lease(lc.LifecycleLease{LifecyclePeer: apply.Lifecycle.LifecyclePeer, InboundID: "i9", Grants: []lc.LifecycleGrant{stale}}, now+40010); !errors.Is(err, lc.ErrConflict) {
 		t.Fatalf("stale measurement: %v", err)
 	}
-	renewed := grant(s.Measure(now+40000, now+40005).ID, "1", "2", now+40000, now+70000)
 	peer := apply.Lifecycle.LifecyclePeer
+	renewed := grant(s.Measure(peer, now+40000, now+40005).ID, "1", "2", now+40000, now+70000)
 	if _, err := s.Lease(lc.LifecycleLease{LifecyclePeer: peer, InboundID: "i9", Grants: []lc.LifecycleGrant{renewed}}, now+40010); err != nil {
 		t.Fatalf("transport-only denial was not lifted: %v", err)
 	}
@@ -381,7 +381,7 @@ func TestExpireFailsClosedAndOnlyTransportDenialLifts(t *testing.T) {
 	if err := s.SetLocalDeny("M", "B", "c7", true, "operator_stop"); err != nil {
 		t.Fatal(err)
 	}
-	later := grant(s.Measure(now+80000, now+80005).ID, "1", "3", now+80000, now+110000)
+	later := grant(s.Measure(peer, now+80000, now+80005).ID, "1", "3", now+80000, now+110000)
 	if _, err := s.Lease(lc.LifecycleLease{LifecyclePeer: peer, InboundID: "i9", Grants: []lc.LifecycleGrant{later}}, now+80010); !errors.Is(err, ErrLocalDeny) {
 		t.Fatalf("local stop was lifted by a lease: %v", err)
 	}
@@ -501,7 +501,7 @@ func TestBootRebindWithdrawsEveryGrant(t *testing.T) {
 	if _, err = restarted.Apply(apply, now+2000); err != nil {
 		t.Fatal(err)
 	}
-	m := restarted.Measure(now+2000, now+2005)
+	m := restarted.Measure(apply.Lifecycle.LifecyclePeer, now+2000, now+2005)
 	if _, err = restarted.Lease(lc.LifecycleLease{LifecyclePeer: apply.Lifecycle.LifecyclePeer, InboundID: "i9", Grants: []lc.LifecycleGrant{grant(m.ID, "1", "2", now+2010, now+32010)}}, now+2010); err != nil {
 		t.Fatal(err)
 	}
@@ -520,7 +520,7 @@ func TestSnapshotPaginatesWithinInboundAndAuthenticatesFirst(t *testing.T) {
 	if _, err := s.Snapshot(foreign, now, now+1, ""); err == nil {
 		t.Fatal("foreign boot was accepted")
 	}
-	if m, _ := s.clock.currentMeasurement(); m.ID != enrolled.MeasurementID {
+	if m, _ := s.clock.currentMeasurement(peer); m.ID != enrolled.MeasurementID {
 		t.Error("unauthenticated snapshot displaced the measurement")
 	}
 	if err := db.Exec(`WITH RECURSIVE ids(n) AS (VALUES(10) UNION ALL SELECT n+1 FROM ids WHERE n<521)
@@ -590,7 +590,7 @@ func TestLeaseRejectsBackwardClockAfterRefresh(t *testing.T) {
 	if _, err := s.Expire(now + 8000); err != nil {
 		t.Fatal(err)
 	}
-	m := s.Measure(now+1000, now+1010)
+	m := s.Measure(a.Lifecycle.LifecyclePeer, now+1000, now+1010)
 	_, err := s.Lease(lc.LifecycleLease{LifecyclePeer: a.Lifecycle.LifecyclePeer, InboundID: "i9", Grants: []lc.LifecycleGrant{grant(m.ID, "1", "2", now+1020, now+31020)}}, now+1020)
 	if !errors.Is(err, lc.ErrConflict) {
 		t.Fatalf("backward clock extended access: %v", err)
@@ -659,5 +659,220 @@ func TestDeadlineLiveParentExpiresBeforeChild(t *testing.T) {
 	}
 	if deadlineLive(m, 10000) || deadlineLive(m, 15000) {
 		t.Fatal("live child extended an expired parent")
+	}
+}
+
+func applyTo(t *testing.T, inbound, generation string, m lc.LifecycleMember) lc.LifecycleApply {
+	t.Helper()
+	a := applyFor(t, generation, "1", m, nil)
+	a.Lifecycle.InboundID = inbound
+	var err error
+	if a.Digest, err = a.ConfigDigest(); err != nil {
+		t.Fatal(err)
+	}
+	return a
+}
+
+func (s *Store) leaseFresh(p lc.LifecyclePeer, inbound, revision, seq string, now int64) error {
+	g := grant(s.Measure(p, now-5, now).ID, revision, seq, now, now+30000)
+	_, err := s.Lease(lc.LifecycleLease{LifecyclePeer: p, InboundID: inbound, Grants: []lc.LifecycleGrant{g}}, now)
+	return err
+}
+
+func endsAt(ms int64) memberOption { return func(m *lc.LifecycleMember) { m.EndMS = decimal(ms) } }
+
+func TestRenewalLiftsDeadlineDenialOnEveryInbound(t *testing.T) {
+	s, _ := newStore(t, "active")
+	peer := enroll(t, s, "r1").LifecyclePeer
+	const now = int64(1_800_000_001_000)
+	apply := func(inbound, generation string, m lc.LifecycleMember, at int64) {
+		t.Helper()
+		if _, err := s.Apply(applyTo(t, inbound, generation, m), at); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// The client is stopped when its period ends, so only the deadline latches.
+	stopped := member("1", withStop(lc.Manual, "member", "1"), endsAt(now+5000))
+	apply("i1", "1", stopped, now)
+	apply("i2", "1", stopped, now)
+	if _, err := s.Expire(now + 6000); err != nil {
+		t.Fatal(err)
+	}
+	for _, inbound := range []string{"i1", "i2"} {
+		plan, err := s.Plan("M", "B", inbound, now+6000)
+		if err != nil || plan.Links[0].Reason != denyDeadline {
+			t.Fatalf("%s did not latch its deadline: %+v %v", inbound, plan.Links, err)
+		}
+		if err = s.ConfirmPlan(plan, "denied", []lc.LifecycleStatus{{ClientID: "c7", Reason: plan.Links[0].Reason, CredentialRemoved: true, DrainState: "complete"}}, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	renewed := member("2", endsAt(now+900000))
+	apply("i1", "2", renewed, now+7000)
+	for _, inbound := range []string{"i1", "i2"} {
+		statuses, err := s.Statuses("M", "B", inbound)
+		if err != nil || len(statuses) != 1 || statuses[0].Reason != "granted" {
+			t.Fatalf("%s still reports the lifted denial: %+v %v", inbound, statuses, err)
+		}
+	}
+	if work, err := s.Pending(); err != nil || len(work) != 2 {
+		t.Fatalf("lifted denial left an inbound settled as denied: %+v %v", work, err)
+	}
+	if err := s.leaseFresh(peer, "i1", "2", "1", now+7000); err != nil {
+		t.Fatalf("renewed client cannot be leased: %v", err)
+	}
+	// The sibling still carries revision 1, which the renewal superseded.
+	if err := s.leaseFresh(peer, "i2", "1", "1", now+7000); !errors.Is(err, lc.ErrConflict) {
+		t.Fatalf("superseded revision was granted: %v", err)
+	}
+	apply("i2", "2", renewed, now+7100)
+	if err := s.leaseFresh(peer, "i2", "2", "1", now+7100); err != nil {
+		t.Fatalf("renewed sibling cannot be leased: %v", err)
+	}
+}
+
+func TestDeadlineDenialNeedsNewerLiveRevision(t *testing.T) {
+	const now = int64(1_800_000_001_000)
+	account := func(parent, child int64) memberOption {
+		return func(m *lc.LifecycleMember) {
+			m.Kind, m.EndMS = "account", decimal(parent)
+			m.Child = &lc.LifecycleChild{EndMS: decimal(child), DelayedMS: "0", ActivationVersion: "0", QuotaBytes: "1000", Spent: "0"}
+		}
+	}
+	expired := account(now+5000, now+5000)
+	for name, tc := range map[string]struct {
+		next     lc.LifecycleMember
+		at       int64
+		operator bool
+		want     string
+	}{
+		"equal revision":     {member("3", expired), now + 7000, false, denyDeadline},
+		"parent still over":  {member("4", account(now+5000, now+900000)), now + 7000, false, denyDeadline},
+		"child still over":   {member("4", account(now+900000, now+5000)), now + 7000, false, denyDeadline},
+		"wall clock rewound": {member("4", account(now+5500, now+5500)), now + 5200, false, denyDeadline},
+		"operator denial":    {member("4", account(now+900000, now+900000)), now + 7000, true, "operator_stop"},
+		"live renewal":       {member("4", account(now+900000, now+900000)), now + 7000, false, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s, db := newStore(t, "active")
+			enroll(t, s, "r1")
+			if _, err := s.Apply(applyTo(t, "i1", "1", member("3", expired)), now); err != nil {
+				t.Fatal(err)
+			}
+			if tc.operator {
+				if err := s.SetLocalDeny("M", "B", "c7", true, "operator_stop"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if _, err := s.Expire(now + 6000); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := s.Apply(applyTo(t, "i1", "2", tc.next), tc.at); err != nil {
+				t.Fatal(err)
+			}
+			var row memberRow
+			if err := db.Table("replica_member").Take(&row).Error; err != nil {
+				t.Fatal(err)
+			}
+			if row.DenyReason != tc.want || row.LocalDeny != (tc.want != "") {
+				t.Fatalf("denial after apply is %v %q, want %q", row.LocalDeny, row.DenyReason, tc.want)
+			}
+		})
+	}
+}
+
+func TestMeasurementsAreScopedToTheirPeer(t *testing.T) {
+	s, db := newStore(t, "active")
+	peer := enroll(t, s, "r1").LifecyclePeer
+	const now = int64(1_800_000_001_000)
+	if _, err := s.Apply(applyFor(t, "1", "1", member("1"), nil), now); err != nil {
+		t.Fatal(err)
+	}
+	other := peer
+	other.AuthorityID = "N"
+	mine := s.Measure(peer, now, now+5)
+	foreign := s.Measure(other, now, now+5)
+	if mine.ID == foreign.ID {
+		t.Fatalf("two authorities share measurement %s", mine.ID)
+	}
+	lease := func(id string) error {
+		_, err := s.Lease(lc.LifecycleLease{LifecyclePeer: peer, InboundID: "i9", Grants: []lc.LifecycleGrant{grant(id, "1", "1", now, now+30000)}}, now+10)
+		return err
+	}
+	if err := lease(foreign.ID); !errors.Is(err, lc.ErrConflict) {
+		t.Fatalf("granted from another authority's measurement: %v", err)
+	}
+	if err := lease(mine.ID); err != nil {
+		t.Fatalf("another authority's snapshot invalidated this peer's measurement: %v", err)
+	}
+	if l := linkRowOf(t, db, "c7"); l.LeaseSeq != 1 {
+		t.Fatalf("grant not installed: %+v", l)
+	}
+	s.Measure(other, now+MeasurementTTL+100, now+MeasurementTTL+101)
+	if len(s.clock.measurements) != 1 {
+		t.Fatalf("a silent peer still holds a measurement: %+v", s.clock.measurements)
+	}
+}
+
+// A sender treats a conflict or refusal as final, so a failed read must never
+// become one, nor be taken for an absent row that admits older state.
+func TestStorageFailureIsNeverAVerdict(t *testing.T) {
+	const now = int64(1_800_000_001_000)
+	errDisk := errors.New("disk I/O error")
+	lease := func(s *Store, p lc.LifecyclePeer) error { return s.leaseFresh(p, "i9", "5", "1", now) }
+	for name, tc := range map[string]struct {
+		table string
+		call  func(*Store, lc.LifecyclePeer) error
+	}{
+		"fence":        {"replica_fence", lease},
+		"lease link":   {"replica_link", lease},
+		"lease gate":   {"replica_inbound", lease},
+		"lease member": {"replica_member", lease},
+		"older generation": {"replica_inbound", func(s *Store, _ lc.LifecyclePeer) error {
+			_, err := s.Apply(applyFor(t, "4", "1", member("5"), nil), now)
+			return err
+		}},
+		"older revision": {"replica_member", func(s *Store, _ lc.LifecyclePeer) error {
+			_, err := s.Apply(applyFor(t, "6", "1", member("4"), nil), now)
+			return err
+		}},
+		"applied": {"replica_inbound", func(s *Store, _ lc.LifecyclePeer) error {
+			_, err := s.Applied("M", "B", "i9")
+			return err
+		}},
+		"plan": {"replica_inbound", func(s *Store, _ lc.LifecyclePeer) error {
+			_, err := s.Plan("M", "B", "i9", now)
+			return err
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s, db := newStore(t, "active")
+			peer := enroll(t, s, "r1").LifecyclePeer
+			if _, err := s.Apply(applyFor(t, "5", "1", member("5"), nil), now); err != nil {
+				t.Fatal(err)
+			}
+			failed := false
+			if err := db.Callback().Query().Before("gorm:query").Register("test:disk", func(tx *gorm.DB) {
+				if !failed && tx.Statement.Table == tc.table {
+					failed = true
+					_ = tx.AddError(errDisk)
+				}
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if err := tc.call(s, peer); !errors.Is(err, errDisk) {
+				t.Fatalf("failed read of %s answered %v", tc.table, err)
+			}
+			var generation, revision int64
+			if err := db.Raw("SELECT generation FROM replica_inbound").Scan(&generation).Error; err != nil {
+				t.Fatal(err)
+			}
+			if err := db.Raw("SELECT member_revision FROM replica_member").Scan(&revision).Error; err != nil {
+				t.Fatal(err)
+			}
+			if generation != 5 || revision != 5 {
+				t.Fatalf("failed read rolled state back to generation %d revision %d", generation, revision)
+			}
+		})
 	}
 }

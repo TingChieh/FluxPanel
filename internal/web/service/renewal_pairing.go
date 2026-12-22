@@ -41,32 +41,49 @@ func PairAuthority(authorityID, targetID string, epoch int64, authKind string, a
 	if epoch <= 0 || nonce == "" || !lc.ValidID(targetID) || !lc.ValidID(authorityID) || targetID == authorityID {
 		return errRenewalInvalid
 	}
-	db := database.GetDB()
-	res := db.Exec(`INSERT INTO replica_fence(authority_id,target_id,auth_kind,api_token_id,mtls_cert_sha256,pairing_state,nonce_hash,nonce_deadline_ms,epoch,mode,protocol,boot_id,highest_versions,enrollment_result)
+	return database.GetDB().Transaction(func(tx *gorm.DB) error {
+		res := tx.Exec(`INSERT INTO replica_fence(authority_id,target_id,auth_kind,api_token_id,mtls_cert_sha256,pairing_state,nonce_hash,nonce_deadline_ms,epoch,mode,protocol,boot_id,highest_versions,enrollment_result)
 	 VALUES(?,?,?,?,?,'prepaired',?,?,?,'seeded','client-lifecycle-v1','','{}',NULL)
 ON CONFLICT(authority_id,target_id) DO UPDATE SET auth_kind=excluded.auth_kind,api_token_id=excluded.api_token_id,mtls_cert_sha256=excluded.mtls_cert_sha256,
 pairing_state='prepaired',nonce_hash=excluded.nonce_hash,nonce_deadline_ms=excluded.nonce_deadline_ms,epoch=excluded.epoch,mode='seeded',boot_id='',enrollment_result=NULL
 WHERE replica_fence.pairing_state='fenced' AND excluded.epoch>replica_fence.epoch`,
-		authorityID, targetID, authKind, apiTokenID, certSHA256, wirecodec.Sha256Hex([]byte(nonce)), nowMS+600000, epoch)
-	if res.Error != nil {
-		return res.Error
-	}
-	if res.RowsAffected != 1 {
-		return lc.ErrConflict
-	}
-	return nil
+			authorityID, targetID, authKind, apiTokenID, certSHA256, wirecodec.Sha256Hex([]byte(nonce)), nowMS+600000, epoch)
+		if res.Error != nil {
+			return res.Error
+		}
+		if res.RowsAffected != 1 {
+			return lc.ErrConflict
+		}
+		return resetReplicaGrants(tx, authorityID, targetID)
+	})
 }
 
-// TargetNode resolves which node a provisioned target names.
-func TargetNode(targetID string) (int, error) {
-	var nodeID int
-	if err := database.GetDB().Raw("SELECT node_id FROM master_peer WHERE target_id=?", targetID).Scan(&nodeID).Error; err != nil {
-		return 0, err
+// resetReplicaGrants withdraws every grant of the closed epoch and restarts its
+// lease sequences, as PairTarget does on the master. The fence refuses replays.
+func resetReplicaGrants(tx *gorm.DB, authorityID, targetID string) error {
+	if err := tx.Exec(`UPDATE replica_inbound SET runtime_status='pending' WHERE authority_id=? AND target_id=? AND inbound_id IN
+	 (SELECT inbound_id FROM replica_link WHERE authority_id=? AND target_id=? AND cutoff_ms>0)`, authorityID, targetID, authorityID, targetID).Error; err != nil {
+		return err
 	}
-	if nodeID <= 0 {
-		return 0, errRenewalInvalid
+	return tx.Exec(`UPDATE replica_link SET lease_seq=0,cutoff_ms=0,issued_ms=0,status=json_remove(status,'$.grant')
+	 WHERE authority_id=? AND target_id=?`, authorityID, targetID).Error
+}
+
+// TargetPeer resolves which node a provisioned target names, and the pairing
+// that holds for it, in one read. The peer's boot is left empty.
+func TargetPeer(targetID string) (int, lc.LifecyclePeer, error) {
+	var row struct {
+		NodeID      int    `gorm:"column:node_id"`
+		AuthorityID string `gorm:"column:authority_id"`
+		Epoch       int64  `gorm:"column:epoch"`
 	}
-	return nodeID, nil
+	if err := database.GetDB().Raw("SELECT node_id,authority_id,epoch FROM master_peer WHERE target_id=?", targetID).Scan(&row).Error; err != nil {
+		return 0, lc.LifecyclePeer{}, err
+	}
+	if row.NodeID <= 0 {
+		return 0, lc.LifecyclePeer{}, errRenewalInvalid
+	}
+	return row.NodeID, lc.LifecyclePeer{V: 1, AuthorityID: row.AuthorityID, Epoch: decimalInt(row.Epoch), TargetID: targetID}, nil
 }
 
 // ProvisionedTargets lists every target this panel may dispatch to.

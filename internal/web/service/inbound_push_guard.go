@@ -202,14 +202,14 @@ func checkPushedRealityTarget(target string) error {
 	}
 	control, err := coreControlPorts()
 	if err != nil {
-		return fmt.Errorf("the core control ports are unreadable: %w", err)
+		return fmt.Errorf("the core control ports are unreadable: %w: %w", ErrPanelStateUnreadable, err)
 	}
 	if control.contain(uint16(port)) {
 		return errors.New("its port is a control port of this node's core")
 	}
 	panel, err := panelPorts()
 	if err != nil {
-		return fmt.Errorf("the panel and subscription ports are unreadable: %w", err)
+		return fmt.Errorf("the panel and subscription ports are unreadable: %w: %w", ErrPanelStateUnreadable, err)
 	}
 	if !panel.contain(uint16(port)) {
 		return nil
@@ -225,7 +225,7 @@ var ErrTargetUnresolved = errors.New("its name does not resolve")
 func checkHostIsElsewhere(host string) error {
 	own, err := hostAddrs()
 	if err != nil {
-		return fmt.Errorf("this host's own addresses are unreadable: %w", err)
+		return fmt.Errorf("this host's own addresses are unreadable: %w: %w", ErrPanelStateUnreadable, err)
 	}
 	if addr, err := netip.ParseAddr(host); err == nil {
 		if own[addr.Unmap().WithZone("")] {
