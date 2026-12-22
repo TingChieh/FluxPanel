@@ -94,8 +94,8 @@ retrying. Panel stalls are outside this bound.
 Legacy writers refuse an adopted inbound or client while the owning fence is
 `enrolled` in a `seeded` or `active` unit: inbound update and delete, client
 create, update, delete, attach, detach and the bulk enable, adjust, delete and
-attach paths. Automatic purge, auto-renew, invalid-client disable
-and `x-ui migrate` skip adopted rows instead of failing a whole
+attach paths. Automatic purge, auto-renew, invalid-client disable, cross-panel
+usage pushes and `x-ui migrate` skip adopted rows instead of failing a whole
 batch. Enforcement deletes the client rows an earlier migrate derived from an
 adopted inbound; a client attached anywhere else, or nowhere, is kept. A `prepaired`, `fenced` or
 legacy-mode peer retires nothing, so removing or fencing a pairing restores

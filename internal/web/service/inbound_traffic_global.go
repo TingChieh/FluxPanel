@@ -1,6 +1,7 @@
 package service
 
 import (
+	"slices"
 	"strings"
 	"time"
 
@@ -37,8 +38,16 @@ func (s *InboundService) AcceptGlobalTraffic(masterGuid string, traffics []*xray
 		return nil
 	}
 
-	if err := guardManagedClient(emails); err != nil {
+	// The enrolled authority accounts for its own clients; the rest of the batch still counts.
+	managed, err := ManagedLifecycleEmails()
+	if err != nil {
 		return err
+	}
+	emails = slices.DeleteFunc(emails, func(email string) bool {
+		return managed[strings.ToLower(strings.TrimSpace(email))]
+	})
+	if len(emails) == 0 {
+		return nil
 	}
 
 	return submitTrafficWriteBackground(func() error {

@@ -404,6 +404,26 @@ func TestManagedEmailQueryNeverYieldsNull(t *testing.T) {
 	}
 }
 
+func TestAcceptGlobalTrafficSkipsOnlyManagedClients(t *testing.T) {
+	p := newAdoptedPanel(t, true)
+	for _, email := range []string{"local", "Cycle"} {
+		if err := database.GetDB().Create(&xray.ClientTraffic{Email: email, Enable: true}).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	p.apply(adoptedPayload{inbound: "i9", tag: "t", generation: "1", members: []adoptedMember{{id: "c7", email: "cycle", revision: "1"}}})
+	if err := (&InboundService{}).AcceptGlobalTraffic("master-a", []*xray.ClientTraffic{{Email: "Cycle", Up: 5, Down: 6}, {Email: "local", Up: 7, Down: 8}}); err != nil {
+		t.Fatalf("one managed client froze the batch: %v", err)
+	}
+	var rows []model.ClientGlobalTraffic
+	if err := database.GetDB().Find(&rows).Error; err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 1 || rows[0].Email != "local" || rows[0].Up != 7 || rows[0].Down != 8 {
+		t.Fatalf("stored cross-panel usage = %+v, want only local 7/8", rows)
+	}
+}
+
 func TestRestartImageFollowsAdoptedSettings(t *testing.T) {
 	p := newAdoptedPanel(t, true)
 	p.apply(adoptedPayload{inbound: "i9", tag: "t", generation: "1", members: []adoptedMember{{id: "c7", email: "cycle", revision: "1", seq: "1"}}})

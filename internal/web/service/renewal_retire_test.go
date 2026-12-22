@@ -141,11 +141,8 @@ func TestRetirementEmptyAndCaseFolded(t *testing.T) {
 }
 
 func TestRetirementRejectsAdjacentClientWriters(t *testing.T) {
-	c, i, _, id := retireFixture(t, "enrolled", "seeded")
+	c, _, _, id := retireFixture(t, "enrolled", "seeded")
 	db := database.GetDB()
-	if err := i.AcceptGlobalTraffic("M", []*xray.ClientTraffic{{Email: "cycle", Down: 123}}); !errors.Is(err, ErrManagedByLifecycle) {
-		t.Errorf("global traffic bypass: %v", err)
-	}
 	if err := c.SetExternalLinksByEmail("cycle", nil); !errors.Is(err, ErrManagedByLifecycle) {
 		t.Errorf("external links bypass: %v", err)
 	}
