@@ -38,11 +38,26 @@ func newTrafficControllerTestEngine(t *testing.T) *gin.Engine {
 	return engine
 }
 
+// panelNow pins the panel's zone and returns the time in it: a day anchor is a date in that
+// zone, so one taken from UTC names yesterday for the first hours of the day east of it.
+func panelNow(t *testing.T) time.Time {
+	t.Helper()
+	const zone = "Asia/Shanghai"
+	loc, err := time.LoadLocation(zone)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := database.GetDB().Create(&model.Setting{Key: "timeLocation", Value: zone}).Error; err != nil {
+		t.Fatal(err)
+	}
+	return time.Now().In(loc)
+}
+
 func TestTrafficController_EndpointsReturnExpectedPayloads(t *testing.T) {
 	engine := newTrafficControllerTestEngine(t)
 	db := database.GetDB()
 
-	now := time.Now().UTC()
+	now := panelNow(t)
 	today := now.Format("2006-01-02")
 	if err := db.Create(&model.ClientRecord{Email: "alice", UUID: "u1", SubID: "s1", Enable: true}).Error; err != nil {
 		t.Fatalf("create client: %v", err)
@@ -138,7 +153,7 @@ func TestTrafficController_ClientsIncludesPerNodeBreakdown(t *testing.T) {
 	engine := newTrafficControllerTestEngine(t)
 	db := database.GetDB()
 
-	now := time.Now().UTC()
+	now := panelNow(t)
 	today := now.Format("2006-01-02")
 	if err := db.Create(&model.Node{
 		Id: 1, Name: "HK-01", Address: "198.51.100.1", Port: 2053, ApiToken: "t", Guid: "g1", Enable: true, Status: "online",
@@ -199,7 +214,7 @@ func TestTrafficController_LandingsAndAccountDetailEndpoints(t *testing.T) {
 	engine := newTrafficControllerTestEngine(t)
 	db := database.GetDB()
 
-	now := time.Now().UTC()
+	now := panelNow(t)
 	today := now.Format("2006-01-02")
 	h := now.Truncate(time.Hour).Unix()
 
