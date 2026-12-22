@@ -139,14 +139,15 @@ func (s *InboundService) disableInvalidClients(tx *gorm.DB, mutationBatch *traff
 	if err != nil {
 		return false, 0, nil, err
 	}
+	isManaged := func(email string) bool { return managed[strings.ToLower(email)] }
+	depletedRows = slices.DeleteFunc(depletedRows, func(row xray.ClientTraffic) bool { return isManaged(row.Email) })
+	accRows = slices.DeleteFunc(accRows, func(row xray.ClientTraffic) bool { return isManaged(row.Email) })
+	accEmails = slices.DeleteFunc(accEmails, isManaged)
 	seenRowID := make(map[int]struct{}, len(depletedRows)+len(accRows))
 	seenEmail := make(map[string]struct{}, len(depletedRows)+len(accEmails))
 	depletedEmails := make([]string, 0, len(depletedRows)+len(accEmails))
 	for i := range depletedRows {
 		seenRowID[depletedRows[i].Id] = struct{}{}
-		if managed[strings.ToLower(depletedRows[i].Email)] {
-			continue
-		}
 		if depletedRows[i].Email != "" {
 			seenEmail[depletedRows[i].Email] = struct{}{}
 			depletedEmails = append(depletedEmails, depletedRows[i].Email)
@@ -159,7 +160,7 @@ func (s *InboundService) disableInvalidClients(tx *gorm.DB, mutationBatch *traff
 		}
 	}
 	for _, e := range accEmails {
-		if e == "" || managed[strings.ToLower(e)] {
+		if e == "" {
 			continue
 		}
 		if _, dup := seenEmail[e]; !dup {

@@ -91,6 +91,10 @@ func (e *ReplicaEnforcer) Enforce(ctx context.Context, nowMS int64) error {
 }
 
 func (e *ReplicaEnforcer) enforceOne(ctx context.Context, plan replica.InboundPlan, nowMS int64) error {
+	if plan.LocalInboundID != nil {
+		// A legacy write that began before enrollment still owes the core its change.
+		defer lockInbound(int(*plan.LocalInboundID)).Unlock()
+	}
 	ib, err := e.boundInbound(plan)
 	if err != nil {
 		return err
@@ -163,11 +167,9 @@ func (e *ReplicaEnforcer) enforceOne(ctx context.Context, plan replica.InboundPl
 	rotated := map[string]bool{}
 	for _, l := range plan.Links {
 		if l.Granted {
-			raw, err := json.Marshal(clients[l.Email])
-			if err != nil {
+			if hashes[l.ClientID], err = credentialHash(clients[l.Email]); err != nil {
 				return err
 			}
-			hashes[l.ClientID] = wirecodec.Sha256Hex(raw)
 			rotated[l.Email] = running[l.Email] && (hashes[l.ClientID] != l.CredentialHash || contested[l.Email])
 		}
 	}
@@ -416,50 +418,137 @@ func (e *ReplicaEnforcer) keepTagOnCollision(plan *replica.InboundPlan, bound *m
 	return !plan.Deleted, nil
 }
 
-// withholdForeignEmails keeps an unrelated local client's email from being
-// taken over: a first adoption is refused, a bound inbound only skips that grant.
+// withholdForeignEmails never takes over someone else's client: a first adoption is
+// refused, a bound inbound only skips that grant. Local rows are never changed.
 func (e *ReplicaEnforcer) withholdForeignEmails(plan *replica.InboundPlan, bound *model.Inbound) (conflict, err error) {
-	installed := map[string]map[string]any{}
-	if bound != nil {
-		if installed, err = settingsClientsByEmail(bound.Settings); err != nil {
-			return nil, err
+	var emails []string
+	if bound == nil {
+		for _, m := range plan.Apply.Lifecycle.Members {
+			emails = append(emails, m.Email)
 		}
-	}
-	names := map[string]bool{}
-	for _, m := range plan.Apply.Lifecycle.Members {
-		names[strings.ToLower(m.Email)] = true
-	}
-	members := slices.Collect(maps.Keys(names))
-	for _, l := range plan.Links {
-		names[strings.ToLower(l.Email)] = true
-	}
-	for email := range installed {
-		names[strings.ToLower(email)] = true
-	}
-	if err = dropMigratedClientRows(e.db, slices.Collect(maps.Keys(names))); err != nil {
+		foreign, own, err := localClaims(e.db, emails, 0)
+		if err == nil && len(foreign)+len(own) > 0 {
+			err = lc.ErrConflict
+		}
 		return nil, err
 	}
-	foreign := map[string]bool{}
-	for _, batch := range chunkStrings(members, sqlInChunk) {
-		var page []string
-		if err = e.db.Raw("SELECT lower(email) FROM clients WHERE lower(email) IN ? UNION SELECT lower(email) FROM client_traffics WHERE lower(email) IN ?", batch, batch).Scan(&page).Error; err != nil {
-			return nil, err
-		}
-		for _, email := range page {
-			foreign[email] = true
+	for _, l := range plan.Links {
+		if l.Granted {
+			emails = append(emails, l.Email)
 		}
 	}
-	if bound == nil && len(foreign) > 0 {
-		return nil, lc.ErrConflict
+	foreign, own, err := localClaims(e.db, emails, bound.Id)
+	if err != nil || len(foreign)+len(own) == 0 {
+		return nil, err
+	}
+	installed, err := settingsClientsByEmail(bound.Settings)
+	if err != nil {
+		return nil, err
+	}
+	wanted, err := settingsClientsByEmail(plan.Apply.Inbound.Settings)
+	if err != nil {
+		return nil, err
 	}
 	for i := range plan.Links {
 		l := &plan.Links[i]
-		if _, kept := installed[l.Email]; l.Granted && !kept && foreign[strings.ToLower(l.Email)] {
+		if !l.Granted {
+			continue
+		}
+		email := strings.ToLower(l.Email)
+		withhold := foreign[email]
+		if rows := own[email]; !withhold && len(rows) > 0 {
+			// The kept row goes stale when the authority rotates a credential it already serves.
+			enforced, err := enforcedClient(installed[l.Email], wanted[l.Email], l.CredentialHash)
+			if err != nil {
+				return nil, err
+			}
+			withhold = !enforced && slices.ContainsFunc(rows, func(row model.ClientRecord) bool {
+				return !sameCredential(model.Protocol(plan.Apply.Inbound.Protocol), row, wanted[l.Email])
+			})
+		}
+		if withhold {
 			l.Granted, l.Reason = false, "email_conflict"
 			conflict = lc.ErrConflict
 		}
 	}
 	return conflict, nil
+}
+
+// localClaims finds the legacy rows that hold any of these emails. A client attached to
+// boundID alone may be the member itself; every other row is foreign.
+func localClaims(db *gorm.DB, emails []string, boundID int) (foreign map[string]bool, own map[string][]model.ClientRecord, err error) {
+	foreign, own = map[string]bool{}, map[string][]model.ClientRecord{}
+	names := map[string]bool{}
+	for _, email := range emails {
+		names[strings.ToLower(email)] = true
+	}
+	for _, batch := range chunkStrings(slices.Collect(maps.Keys(names)), sqlInChunk) {
+		var rows []model.ClientRecord
+		if err = db.Where("lower(email) IN ?", batch).Find(&rows).Error; err != nil {
+			return nil, nil, err
+		}
+		var attached []int
+		if err = db.Raw(`SELECT client_id FROM client_inbounds WHERE client_id IN (SELECT id FROM clients WHERE lower(email) IN ?)
+		 GROUP BY client_id HAVING min(inbound_id)=? AND max(inbound_id)=?`, batch, boundID, boundID).Scan(&attached).Error; err != nil {
+			return nil, nil, err
+		}
+		for _, row := range rows {
+			email := strings.ToLower(row.Email)
+			if slices.Contains(attached, row.Id) {
+				own[email] = append(own[email], row)
+			} else {
+				foreign[email] = true
+			}
+		}
+		var orphans []string
+		if err = db.Raw(`SELECT lower(email) FROM client_traffics t WHERE lower(email) IN ?
+		 AND NOT EXISTS(SELECT 1 FROM clients c WHERE c.email=t.email)`, batch).Scan(&orphans).Error; err != nil {
+			return nil, nil, err
+		}
+		for _, email := range orphans {
+			foreign[email] = true
+		}
+	}
+	return foreign, own, nil
+}
+
+// sameCredential compares what the protocol authenticates with, not the display fields.
+func sameCredential(protocol model.Protocol, row model.ClientRecord, client map[string]any) bool {
+	field := func(name string) string { value, _ := client[name].(string); return value }
+	stored, wanted := "", ""
+	switch protocol {
+	case model.VMESS, model.VLESS:
+		stored, wanted = row.UUID, field("id")
+	case model.Trojan, model.Shadowsocks, model.MASQUE:
+		stored, wanted = row.Password, field("password")
+	case model.Hysteria:
+		stored, wanted = row.Auth, field("auth")
+	case model.WireGuard:
+		if row.PreSharedKey != field("preSharedKey") {
+			return false
+		}
+		stored, wanted = row.PublicKey, field("publicKey")
+	}
+	return wanted != "" && stored == wanted
+}
+
+// enforcedClient reports whether enforcement itself wrote this settings entry. A local
+// edit stamps or changes the entry, so it matches neither the payload nor the last hash.
+func enforcedClient(installed, wanted map[string]any, lastHash string) (bool, error) {
+	if installed == nil {
+		return false, nil
+	}
+	got, err := credentialHash(installed)
+	if err != nil {
+		return false, err
+	}
+	want, err := credentialHash(wanted)
+	return got == want || got == lastHash, err
+}
+
+func credentialHash(client map[string]any) (string, error) {
+	raw, err := json.Marshal(client)
+	return wirecodec.Sha256Hex(raw), err
 }
 
 func (e *ReplicaEnforcer) confirmedRemovals(plan replica.InboundPlan) (map[string]bool, error) {

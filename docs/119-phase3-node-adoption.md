@@ -90,10 +90,28 @@ denial.
 The settings row of an adopted inbound is the only source of its users: a
 restart config reads it instead of the legacy client tables, also while the
 peer is fenced, so rows left by `x-ui migrate` cannot revive a withdrawn
-credential. A local client that already owns a member's email blocks a first
-adoption. On a bound inbound only that member is withheld and reported as
-`email_conflict`; every withdrawal and every other grant still applies. A retag
-onto a taken tag keeps the old tag, applies the rest and stays pending.
+credential. While the peer is enrolled, the enable flag of a leftover local usage
+row does not affect a grant either. A retag onto a taken tag keeps the old tag,
+applies the rest and stays pending.
+
+Enforcement never changes or deletes a local client, its links or its usage. Any
+local row that already holds a member's email blocks a first adoption. On a bound
+inbound a local client is the member itself when it is attached to that inbound
+alone and holds the same protocol credential. Any other client, and a usage row
+without a client, withholds only that member as `email_conflict`; every withdrawal
+and every other grant still applies. An entry that enforcement installed itself is
+exempt, so a credential rotation does not interrupt a served member. If that
+member later loses its grant while a local row still holds the old credential,
+the next grant reports `email_conflict`.
+
+An `email_conflict` clears in one of two ways: the authority gives the member
+another email, or the peer is fenced, the local client is renamed or deleted
+together with its usage row, and the peer is paired again. The local client
+cannot be changed while the peer is enrolled.
+
+Enrollment returns every bound inbound of the peer to pending in its own
+transaction. A local client that was added to one while the peer was fenced
+therefore stops serving at the next enforcement, and its rows stay.
 
 When an email passes from a removed client to another one, the running
 credential is always removed and added again. The removed link then counts as
@@ -119,11 +137,18 @@ Legacy writers refuse an adopted inbound or client while the owning fence is
 `enrolled` in a `seeded` or `active` unit: inbound update and delete, client
 create, update, delete, attach, detach and the bulk enable, adjust, delete and
 attach paths. Automatic purge, auto-renew, invalid-client disable, cross-panel
-usage pushes and `x-ui migrate` skip adopted rows instead of failing a whole
-batch. Enforcement deletes the client rows an earlier migrate derived from an
-adopted inbound; a client attached anywhere else, or nowhere, is kept. A `prepaired`, `fenced` or
-legacy-mode peer retires nothing, so removing or fencing a pairing restores
-legacy behaviour for that unit and leaves every other unit untouched.
+usage pushes and delayed start skip adopted rows instead of failing a whole
+batch. A local client that is also attached elsewhere keeps its delayed start and
+renewal there. A `prepaired`, `fenced` or legacy-mode peer retires nothing, so
+removing or fencing a pairing restores legacy behaviour for that unit and leaves
+every other unit untouched. The exception is `x-ui migrate`: it skips every bound
+inbound, fenced peers included, so it never derives client rows from one.
+
+Client settings commits, inbound saves, the enable switch and inbound deletion
+check this again inside their write transaction, so a write that began before
+enrollment cannot commit after it. Client writes, inbound saves and the enable
+switch also hold the inbound's lock until their core change is done, and
+enforcement of a bound inbound waits for that lock.
 
 A removed client's email stays guarded until its credential is confirmed gone
 and its drain is complete, and as long as another live link carries it. A

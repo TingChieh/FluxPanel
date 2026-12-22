@@ -164,6 +164,7 @@ type adoptedPanel struct {
 	enforcer    *ReplicaEnforcer
 	core        *accountCore
 	measurement string
+	epoch, boot string
 }
 
 func newAdoptedPanel(t *testing.T, immediate bool) *adoptedPanel {
@@ -191,7 +192,68 @@ func newAdoptedPanel(t *testing.T, immediate bool) *adoptedPanel {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return &adoptedPanel{t: t, store: store, enforcer: enforcer, core: core, measurement: currentMeasurement(t, store)}
+	return &adoptedPanel{t: t, store: store, enforcer: enforcer, core: core, measurement: currentMeasurement(t, store), epoch: "4", boot: "b7"}
+}
+
+func (p *adoptedPanel) fence() {
+	p.t.Helper()
+	p.exec("UPDATE replica_fence SET pairing_state='fenced'")
+}
+
+// pair opens the next epoch on a fenced peer; enroll then answers its nonce.
+func (p *adoptedPanel) pair() {
+	p.t.Helper()
+	token := int64(1)
+	p.epoch = itoa(parseInt(p.epoch) + 1)
+	if err := PairAuthority("M", "B", parseInt(p.epoch), "bearer", &token, nil, "next", coreNow-600); err != nil {
+		p.t.Fatal(err)
+	}
+}
+
+func (p *adoptedPanel) enroll() {
+	p.t.Helper()
+	reply, err := p.store.Enroll(lc.LifecycleEnroll{V: 1, AuthorityID: "M", Epoch: p.epoch, TargetID: "B", RequestID: "r" + p.epoch, Nonce: "next", Capability: lc.Capability}, coreNow-500, coreNow-495)
+	if err != nil {
+		p.t.Fatal(err)
+	}
+	p.measurement = reply.MeasurementID
+	p.exec("UPDATE replica_fence SET mode='active'")
+}
+
+func (p *adoptedPanel) repair() {
+	p.t.Helper()
+	p.pair()
+	p.enroll()
+}
+
+// reboot starts a new process boot on the same database and core.
+func (p *adoptedPanel) reboot(boot string) {
+	p.t.Helper()
+	clock, err := replica.NewClock(boot)
+	if err != nil {
+		p.t.Fatal(err)
+	}
+	if p.store, err = replica.New(database.GetDB(), clock); err != nil {
+		p.t.Fatal(err)
+	}
+	if err = p.store.BootReset(); err != nil {
+		p.t.Fatal(err)
+	}
+	if p.enforcer, err = NewReplicaEnforcer(p.store, p.core, p.core, true); err != nil {
+		p.t.Fatal(err)
+	}
+	p.boot = boot
+	p.restartCore()
+}
+
+func (p *adoptedPanel) restartCore() {
+	p.t.Helper()
+	if err := p.core.StopCore(p.t.Context()); err != nil {
+		p.t.Fatal(err)
+	}
+	if err := p.core.StartCore(p.t.Context()); err != nil {
+		p.t.Fatal(err)
+	}
 }
 
 func (p *adoptedPanel) apply(in adoptedPayload) {
@@ -244,7 +306,7 @@ func (p *adoptedPanel) apply(in adoptedPayload) {
 			ShareAddrStrategy: "node", Settings: string(raw), StreamSettings: "{}", Sniffing: "{}", TrafficReset: "never",
 		},
 		Lifecycle: lc.LifecycleConfig{
-			LifecyclePeer: lc.LifecyclePeer{V: 1, AuthorityID: "M", Epoch: "4", TargetID: "B", BootID: "b7"},
+			LifecyclePeer: lc.LifecyclePeer{V: 1, AuthorityID: "M", Epoch: p.epoch, TargetID: "B", BootID: p.boot},
 			InboundID:     in.inbound, Generation: in.generation, Operation: operation, Enabled: !in.deleted, EnableEpoch: "1",
 			Members: members, Removed: []lc.LifecycleRemoval{}, InitialLeases: grants,
 		},

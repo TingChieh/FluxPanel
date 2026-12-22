@@ -95,7 +95,7 @@ func (s *InboundService) MigrationRequirements() (err error) {
 		return
 	}
 
-	managed, _, err := managedLifecycleSet(tx)
+	adopted, err := adoptedInboundIDs(tx)
 	if err != nil {
 		return
 	}
@@ -106,7 +106,7 @@ func (s *InboundService) MigrationRequirements() (err error) {
 	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
 		return
 	}
-	inbounds = slices.DeleteFunc(inbounds, func(ib *model.Inbound) bool { return managed[int64(ib.Id)] })
+	inbounds = slices.DeleteFunc(inbounds, func(ib *model.Inbound) bool { return adopted[ib.Id] })
 	for inbound_index := range inbounds {
 		settings := map[string]any{}
 		_ = json.Unmarshal([]byte(inbounds[inbound_index].Settings), &settings)
@@ -216,7 +216,7 @@ func (s *InboundService) MigrationRequirements() (err error) {
 	}
 
 	for _, ep := range candidates {
-		if managed[int64(ep.Id)] {
+		if adopted[ep.Id] {
 			continue
 		}
 		var stream map[string]any
@@ -269,9 +269,7 @@ func (s *InboundService) MigrationRequirements() (err error) {
 	tagCleanup := `UPDATE inbounds
 		SET tag = REPLACE(tag, '0.0.0.0:', '')
 		WHERE INSTR(tag, '0.0.0.0:') > 0
-		  AND id NOT IN (SELECT i.local_inbound_id FROM replica_inbound i
-			JOIN replica_fence f ON f.authority_id=i.authority_id AND f.target_id=i.target_id
-			WHERE i.local_inbound_id IS NOT NULL AND ` + enrolledFence + `)
+		  AND id NOT IN (SELECT local_inbound_id FROM replica_inbound WHERE local_inbound_id IS NOT NULL)
 		  AND NOT EXISTS (
 			SELECT 1 FROM inbounds AS other
 			WHERE other.id <> inbounds.id
@@ -308,13 +306,13 @@ func (s *InboundService) MigrationRestoreVisionFlow() {
 		logger.Warning("MigrationRestoreVisionFlow: load inbounds failed:", err)
 		return
 	}
-	managed, err := ManagedLifecycleInboundIDs()
+	adopted, err := adoptedInboundIDs(db)
 	if err != nil {
 		logger.Warning("MigrationRestoreVisionFlow: load adopted inbounds failed:", err)
 		return
 	}
 	for _, ib := range inbounds {
-		if ib.DisableFlow || managed[int64(ib.Id)] {
+		if ib.DisableFlow || adopted[ib.Id] {
 			continue
 		}
 		restored, changed := s.restoreVisionFlowForEligibleInbound(nil, ib.Settings, ib.StreamSettings, ib.Protocol)

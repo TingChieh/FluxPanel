@@ -28,6 +28,7 @@ func TestEnforcementWithdrawsDespiteMigratedRows(t *testing.T) {
 	p.apply(adoptedPayload{inbound: "i9", tag: "t", generation: "1", members: []adoptedMember{{id: "c7", email: "cycle", revision: "1", seq: "1"}}})
 	p.enforce(coreNow)
 	p.migratedRows("t")
+	kept := localRows(t)
 
 	p.apply(adoptedPayload{inbound: "i9", tag: "t", generation: "2", members: []adoptedMember{{id: "c7", email: "cycle", revision: "2", denied: true}}})
 	p.enforce(coreNow + 1000)
@@ -37,8 +38,8 @@ func TestEnforcementWithdrawsDespiteMigratedRows(t *testing.T) {
 	if got := p.runtime("i9"); got != "denied" || p.core.restarts != 1 {
 		t.Fatalf("runtime = %s after %d restarts, want denied after 1", got, p.core.restarts)
 	}
-	if n := countRows(t, "SELECT (SELECT count(*) FROM clients)+(SELECT count(*) FROM client_traffics)+(SELECT count(*) FROM client_inbounds)"); n != 0 {
-		t.Fatalf("%d migrated rows still claim the adopted email", n)
+	if got := localRows(t); len(kept) != 3 || !slices.Equal(got, kept) {
+		t.Fatalf("the withdrawal changed local rows: %v, had %v", got, kept)
 	}
 
 	p.apply(adoptedPayload{inbound: "i9", tag: "t", generation: "3", members: []adoptedMember{{id: "c7", email: "cycle", revision: "3", seq: "2"}}})
@@ -111,31 +112,36 @@ func TestEnforcementRetagCollisionStillWithdraws(t *testing.T) {
 }
 
 func TestMigrationLeavesAdoptedInboundsAlone(t *testing.T) {
-	p := newAdoptedPanel(t, true)
-	p.apply(adoptedPayload{inbound: "i9", tag: "0.0.0.0:443", generation: "1", settings: `{"testseed":[900,500,900,256]}`, members: []adoptedMember{{id: "c7", email: "cycle", revision: "1", seq: "1"}}})
-	p.enforce(coreNow)
-	stream := `{"security":"tls","tlsSettings":{"settings":{"domains":[{"domain":"a.example.test"}]}}}`
-	p.exec("UPDATE inbounds SET stream_settings=?", stream)
-	local := &model.Inbound{Tag: "0.0.0.0:8443", Enable: true, Port: 8443, Protocol: model.VLESS, StreamSettings: stream, Settings: `{"clients":[{"email":"local","id":"11111111-1111-4111-8111-111111111111","enable":true}]}`}
-	if err := database.GetDB().Create(local).Error; err != nil {
-		t.Fatal(err)
-	}
-	before := p.row("0.0.0.0:443")
-	(&InboundService{}).MigrateDB()
+	for _, pairing := range []string{"enrolled", "fenced"} {
+		t.Run(pairing, func(t *testing.T) {
+			p := newAdoptedPanel(t, true)
+			p.apply(adoptedPayload{inbound: "i9", tag: "0.0.0.0:443", generation: "1", settings: `{"testseed":[900,500,900,256]}`, members: []adoptedMember{{id: "c7", email: "cycle", revision: "1", seq: "1"}}})
+			p.enforce(coreNow)
+			p.exec("UPDATE replica_fence SET pairing_state=?", pairing)
+			stream := `{"security":"tls","tlsSettings":{"settings":{"domains":[{"domain":"a.example.test"}]}}}`
+			p.exec("UPDATE inbounds SET stream_settings=?", stream)
+			local := &model.Inbound{Tag: "0.0.0.0:8443", Enable: true, Port: 8443, Protocol: model.VLESS, StreamSettings: stream, Settings: `{"clients":[{"email":"local","id":"11111111-1111-4111-8111-111111111111","enable":true}]}`}
+			if err := database.GetDB().Create(local).Error; err != nil {
+				t.Fatal(err)
+			}
+			before := p.row("0.0.0.0:443")
+			(&InboundService{}).MigrateDB()
 
-	after := p.row("0.0.0.0:443")
-	if after.Settings != before.Settings || after.StreamSettings != before.StreamSettings {
-		t.Fatalf("migrate rewrote an adopted inbound:\n%s\n%s", after.Settings, after.StreamSettings)
-	}
-	var emails []string
-	if err := database.GetDB().Raw("SELECT email FROM clients UNION ALL SELECT email FROM client_traffics").Scan(&emails).Error; err != nil {
-		t.Fatal(err)
-	}
-	if !slices.Equal(emails, []string{"local", "local"}) {
-		t.Fatalf("legacy rows after migrate = %v, want only the local client's", emails)
-	}
-	if healed := p.row("8443"); !strings.Contains(healed.StreamSettings, "externalProxy") {
-		t.Fatalf("migrate skipped the local inbound: %s", healed.StreamSettings)
+			after := p.row("0.0.0.0:443")
+			if after.Settings != before.Settings || after.StreamSettings != before.StreamSettings {
+				t.Fatalf("migrate rewrote an adopted inbound:\n%s\n%s", after.Settings, after.StreamSettings)
+			}
+			var emails []string
+			if err := database.GetDB().Raw("SELECT email FROM clients UNION ALL SELECT email FROM client_traffics").Scan(&emails).Error; err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Equal(emails, []string{"local", "local"}) {
+				t.Fatalf("legacy rows after migrate = %v, want only the local client's", emails)
+			}
+			if healed := p.row("8443"); !strings.Contains(healed.StreamSettings, "externalProxy") {
+				t.Fatalf("migrate skipped the local inbound: %s", healed.StreamSettings)
+			}
+		})
 	}
 }
 
@@ -454,12 +460,13 @@ func TestRestartImageUnchangedWithoutAdoption(t *testing.T) {
 	p := newAdoptedPanel(t, true)
 	if err := database.GetDB().Create(&model.Inbound{
 		Tag: "local", Enable: true, Port: 8443, Protocol: model.VLESS,
-		Settings: `{"decryption":"none","clients":[{"email":"a","id":"11111111-1111-4111-8111-111111111111","enable":true,"subId":"s"}]}`,
+		Settings: `{"decryption":"none","clients":[{"email":"a","id":"11111111-1111-4111-8111-111111111111","enable":true,"subId":"s"},{"email":"spent","id":"33333333-3333-4333-8333-333333333333","enable":true,"subId":"s2"}]}`,
 	}).Error; err != nil {
 		t.Fatal(err)
 	}
 	p.migratedRows("local")
 	p.exec("UPDATE clients SET uuid='22222222-2222-4222-8222-222222222222'")
+	p.exec("UPDATE client_traffics SET enable=0 WHERE email='spent'")
 	want := `{
   "clients": [
     {

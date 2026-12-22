@@ -13,6 +13,9 @@ import (
 // the settings committed now: a traffic tick after the op's read must survive.
 func commitInboundClientSettings(tx *gorm.DB, ib *model.Inbound, base string) error {
 	defer InvalidateSubData()
+	if err := guardManagedInboundTx(tx, int64(ib.Id)); err != nil {
+		return err
+	}
 	var current []string
 	if err := tx.Model(&model.Inbound{}).Where("id = ?", ib.Id).Pluck("settings", &current).Error; err != nil {
 		return err
