@@ -61,13 +61,17 @@ func adoptedInboundIDs() (map[int]bool, error) {
 	return adopted, nil
 }
 
-// releaseDeletedInbounds unbinds a deleted incarnation once every withdrawal is confirmed,
-// handing the disabled row back to the local admin.
+// releaseDeletedInbounds unbinds a deleted incarnation once every withdrawal is confirmed, handing
+// its row back to the local admin. It reads first: this runs every few seconds on every panel.
 func releaseDeletedInbounds(db *gorm.DB) error {
-	return db.Exec(`UPDATE replica_inbound AS i SET local_inbound_id=NULL
-	 WHERE i.deleted=1 AND i.local_inbound_id IS NOT NULL AND i.runtime_status='denied' AND i.applied_generation=i.generation
+	const settled = `i.deleted=1 AND i.local_inbound_id IS NOT NULL AND i.runtime_status='denied' AND i.applied_generation=i.generation
 	 AND NOT EXISTS(SELECT 1 FROM replica_link l WHERE l.authority_id=i.authority_id AND l.target_id=i.target_id AND l.inbound_id=i.inbound_id
-	 AND NOT ` + withdrawnLink + `)`).Error
+	 AND NOT ` + withdrawnLink + `)`
+	var due bool
+	if err := db.Raw("SELECT EXISTS(SELECT 1 FROM replica_inbound i WHERE " + settled + ")").Scan(&due).Error; err != nil || !due {
+		return err
+	}
+	return db.Exec("UPDATE replica_inbound AS i SET local_inbound_id=NULL WHERE " + settled).Error
 }
 
 // unbindLocalInbound forgets a deleted row, whose id SQLite may hand to an unrelated inbound.
