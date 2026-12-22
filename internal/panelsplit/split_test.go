@@ -43,6 +43,8 @@ func key(t *testing.T, path string) *nodetoken.Codec {
 	return c
 }
 
+const sourceNamesSince = "2026-01-02T03:04:05.000000006Z"
+
 func fixture(t *testing.T) (Options, *nodetoken.Codec, *nodetoken.Codec) {
 	t.Helper()
 	dir := t.TempDir()
@@ -60,6 +62,7 @@ func fixture(t *testing.T) (Options, *nodetoken.Codec, *nodetoken.Codec) {
 	must(t, err)
 	stream, err := src.EncryptBound([]byte("inbounds/stream_settings"), `{"network":"tcp"}`)
 	must(t, err)
+	must(t, db.Exec(`INSERT INTO settings(key,value) VALUES ('xrayInboundNamesSince',?)`, sourceNamesSince).Error)
 	must(t, db.Exec(`INSERT INTO nodes(id,name,address,enable) VALUES(1,'existing','old.example.org',1)`).Error)
 	must(t, db.Exec(`INSERT INTO inbounds(id,user_id,port,protocol,tag,settings,stream_settings,node_id,enable,up,down) VALUES(2,1,12345,'vless','edge-in',?,?,NULL,1,60,140),(3,1,12345,'vless','old-in',?,?,1,1,40,60)`, body, stream, body, stream).Error)
 	must(t, db.Exec(`INSERT INTO client_accounts(id,name) VALUES(1,'account')`).Error)
@@ -75,6 +78,7 @@ func fixture(t *testing.T) (Options, *nodetoken.Codec, *nodetoken.Codec) {
 	must(t, err)
 	db = database.GetDB()
 	must(t, db.Exec(`DELETE FROM settings WHERE key IN ('webPort','webBasePath','webCertFile','webKeyFile','panelGuid')`).Error)
+	must(t, db.Exec(`INSERT INTO settings(key,value) VALUES ('xrayInboundNamesSince','2026-06-07T08:09:10Z')`).Error)
 	must(t, db.Exec(`INSERT INTO settings(key,value) VALUES ('webPort','22054'),('webBasePath','/panel-node/'),('webCertFile','cert.pem'),('webKeyFile','key.pem'),('panelGuid',?)`, uuid.NewString()).Error)
 	must(t, database.CloseDB())
 	return o, src, dst
@@ -129,6 +133,8 @@ func TestSplitAndSync(t *testing.T) {
 	check(t, db, "count(*)=1 FROM client_inbounds")
 	check(t, db, "up=60 AND down=140 AND node_id=0 FROM traffic_hourlies WHERE hour_bucket=10")
 	check(t, db, "value LIKE '%exit%' FROM settings WHERE key='xrayTemplateConfig'")
+	// The node resumes the source's access log, whose lines already carry per-inbound names.
+	check(t, db, "count(*)=1 AND min(value)=? FROM settings WHERE key='xrayInboundNamesSince'", sourceNamesSince)
 	var hash string
 	must(t, db.QueryRowContext(t.Context(), "SELECT token FROM api_tokens WHERE scope='node-sync'").Scan(&hash))
 	svc := &service.InboundService{}
