@@ -2,6 +2,7 @@ package service
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -165,5 +166,19 @@ func TestDelayedStartWaitsForAClientLeftOnlyOnTheAdoptedInbound(t *testing.T) {
 	}
 	if n := countRows(t, "SELECT count(*) FROM clients c JOIN client_traffics ct ON ct.email=c.email WHERE c.email='free' AND c.expiry_time>0 AND ct.expiry_time=c.expiry_time"); n != 1 {
 		t.Fatalf("the unmanaged client never started: %v", localRows(t))
+	}
+}
+
+func TestDelayedStartFailsWhenAdoptionIsUnreadable(t *testing.T) {
+	p, _ := fencedPanel(t)
+	p.exec("UPDATE client_traffics SET expiry_time=-5000 WHERE email='local'")
+	settings, rows := p.row("t").Settings, localRows(t)
+	p.exec("ALTER TABLE replica_fence RENAME TO unreadable")
+	_, _, err := (&InboundService{}).AddTraffic(nil, []*xray.ClientTraffic{{Email: "local", Up: 1}}, nil)
+	if err == nil || !strings.Contains(err.Error(), "no such table: replica_fence") {
+		t.Errorf("the job guessed who owns the inbound: %v", err)
+	}
+	if got := localRows(t); p.row("t").Settings != settings || !slices.Equal(got, rows) {
+		t.Errorf("a failed run left changes: %v, had %v", got, rows)
 	}
 }
