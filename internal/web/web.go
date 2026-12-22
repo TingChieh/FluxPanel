@@ -406,6 +406,10 @@ func (s *Server) start(restartXray bool) (err error) {
 		return err
 	}
 	service.StartTrafficWriter()
+	// Before any request or job can read the access log; an ingest retries a failed load.
+	if err := s.settingService.LoadInboundNameHistory(); err != nil {
+		logger.Warning("load the per-inbound core names failed:", err)
+	}
 
 	// SkipIfStillRunning stops a slow job (e.g. the 5s traffic poll on a large
 	// install) from overlapping itself: two concurrent runs of the same job race
@@ -582,6 +586,9 @@ func (s *Server) stop(stopXray bool) error {
 	}
 	if err := service.PersistSystemMetrics(); err != nil {
 		logger.Warning("persist system metrics on shutdown failed:", err)
+	}
+	if err := service.SaveNewInboundNames(); err != nil {
+		logger.Warning("save the per-inbound core names on shutdown failed:", err)
 	}
 	if err := service.FlushTrafficLedger(); err != nil {
 		logger.Warning("flush traffic ledger on shutdown failed:", err)

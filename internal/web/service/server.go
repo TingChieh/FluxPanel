@@ -1587,7 +1587,7 @@ func (s *ServerService) GetMigration() ([]byte, string, error) {
 var hostBoundSettingKeys = []string{
 	"webListen", "webDomain", "webPort", "webCertFile", "webKeyFile", "webBasePath",
 	"subListen", "subDomain", "subPort", "subCertFile", "subKeyFile", "subURI", "subJsonURI",
-	"secret", "panelGuid",
+	"secret", "panelGuid", inboundNamesSinceKey,
 	"nodeMtlsCaCertPem", "nodeMtlsCaKeyPem", "nodeMtlsClientCertPem",
 	"nodeMtlsClientKeyPem", "nodeMtlsClientCertSha256", "nodeMtlsClientCAPem",
 }
@@ -1719,6 +1719,11 @@ func (s *ServerService) ImportDB(file multipart.File, keepHostSettings bool) err
 		keptSettings = captureHostBoundSettings()
 	}
 
+	// Until this host's settings and names are back, an ingest would misread its access log.
+	auditIngestMu.Lock()
+	resumeIngest := sync.OnceFunc(auditIngestMu.Unlock)
+	defer resumeIngest()
+
 	if errClose := database.CloseDB(); errClose != nil {
 		logger.Warningf("Failed to close existing DB before replacement: %v", errClose)
 	}
@@ -1775,6 +1780,11 @@ func (s *ServerService) ImportDB(file multipart.File, keepHostSettings bool) err
 	dbReopened = true
 
 	restoreHostBoundSettings(keptSettings)
+	// Not left to the core start below, which a config error skips; the audit job retries this.
+	if err := (&SettingService{}).LoadInboundNameHistory(); err != nil {
+		logger.Warning("Import: could not carry over the per-inbound core names yet:", err)
+	}
+	resumeIngest()
 
 	s.inboundService.MigrateDB()
 

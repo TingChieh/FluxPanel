@@ -721,6 +721,13 @@ func (s *AccessAuditService) IngestFromPath(logPath string) (AuditIngestResult, 
 		return AuditIngestResult{}, nil
 	}
 
+	// The cursor never returns to a line, so one filed under its raw core name stays wrong.
+	if !inboundNameHistoryLoaded() {
+		if err := (&SettingService{}).LoadInboundNameHistory(); err != nil {
+			return AuditIngestResult{}, fmt.Errorf("load the per-inbound core names: %w", err)
+		}
+	}
+
 	cur := loadAuditCursor(db)
 	firstHash := hashFirstLine(file)
 	startOffset := cur.Offset

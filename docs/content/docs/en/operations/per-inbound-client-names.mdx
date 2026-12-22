@@ -13,6 +13,8 @@ tell which inbound — and therefore which landing exit — a client's traffic u
 The panel maps these names back to the email everywhere it reads them: traffic
 stats, online users and the access log. You keep writing panel emails; the
 suffix only shows up in Xray's own output, for example in `access.log` lines.
+The names already used are kept in the database, so older lines still resolve to
+the right email after a restart, even for a disabled or deleted client.
 
 ## How routing user rules are rewritten
 

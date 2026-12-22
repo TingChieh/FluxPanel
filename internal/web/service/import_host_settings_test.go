@@ -20,6 +20,7 @@ func TestImportKeepsHostBoundSettings(t *testing.T) {
 		"webBasePath":           "/mine/",
 		"subURI":                "https://this-host.example/sub/",
 		"panelGuid":             "this-host-guid",
+		"xrayInboundNamesSince": "2026-01-02T03:04:05Z",
 		"nodeMtlsClientCertPem": "this-host-leaf",
 	}
 	for key, value := range mine {
