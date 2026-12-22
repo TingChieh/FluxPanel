@@ -1487,6 +1487,9 @@ func (s *InboundService) deleteInboundRow(tx *gorm.DB, id int) error {
 	if err := tx.Delete(model.Inbound{}, id).Error; err != nil {
 		return err
 	}
+	if err := unbindLocalInbound(tx, id); err != nil {
+		return err
+	}
 	if err := tx.Where("inbound_id = ?", id).Delete(&model.InboundReachGrant{}).Error; err != nil {
 		return err
 	}

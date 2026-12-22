@@ -206,6 +206,10 @@ func (s *XrayService) GetXrayConfig() (*xray.Config, error) {
 	if err != nil {
 		return nil, err
 	}
+	adopted, err := adoptedInboundIDs()
+	if err != nil {
+		return nil, err
+	}
 	excludedClients, excludedInbounds := 0, 0
 	for _, inbound := range inbounds {
 		if !inbound.Enable {
@@ -235,7 +239,13 @@ func (s *XrayService) GetXrayConfig() (*xray.Config, error) {
 			}
 		}
 
-		dbClients, listErr := s.inboundService.clientService.ListForInbound(nil, inbound.Id)
+		var dbClients []model.Client
+		var listErr error
+		if adopted[inbound.Id] {
+			dbClients, listErr = ParseInboundSettingsClients(inbound.Settings)
+		} else {
+			dbClients, listErr = s.inboundService.clientService.ListForInbound(nil, inbound.Id)
+		}
 		if listErr != nil {
 			return nil, listErr
 		}

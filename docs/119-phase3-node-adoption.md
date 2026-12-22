@@ -87,6 +87,18 @@ unrelated inbound with the same tag is never hijacked, and an unconfirmed
 removal is reported as pending with an unknown drain state, never as a settled
 denial.
 
+The settings row of an adopted inbound is the only source of its users: a
+restart config reads it instead of the legacy client tables, also while the
+peer is fenced, so rows left by `x-ui migrate` cannot revive a withdrawn
+credential. A local client that already owns a member's email blocks a first
+adoption. On a bound inbound only that member is withheld and reported as
+`email_conflict`; every withdrawal and every other grant still applies. A retag
+onto a taken tag keeps the old tag, applies the rest and stays pending.
+
+When an email passes from a removed client to another one, the running
+credential is always removed and added again. The removed link then counts as
+withdrawn, drains once and settles.
+
 A withdrawal from serving schedules the approved D7 behaviour: an immediate
 shared-core restart when `RestartXrayOnClientDisable` is on, otherwise a
 coalesced deadline on a dedicated one-second timer that no later edit or
@@ -106,10 +118,19 @@ end of the failed attempt.
 Legacy writers refuse an adopted inbound or client while the owning fence is
 `enrolled` in a `seeded` or `active` unit: inbound update and delete, client
 create, update, delete, attach, detach and the bulk enable, adjust, delete and
-attach paths. Automatic purge, auto-renew and invalid-client disable skip
-adopted rows instead of failing a whole batch. A `prepaired`, `fenced` or
+attach paths. Automatic purge, auto-renew, invalid-client disable, cross-panel
+usage pushes and `x-ui migrate` skip adopted rows instead of failing a whole
+batch. Enforcement deletes the client rows an earlier migrate derived from an
+adopted inbound; a client attached anywhere else, or nowhere, is kept. A `prepaired`, `fenced` or
 legacy-mode peer retires nothing, so removing or fencing a pairing restores
 legacy behaviour for that unit and leaves every other unit untouched.
+
+A removed client's email stays guarded until its credential is confirmed gone
+and its drain is complete, and as long as another live link carries it. A
+deleted inbound is unbound at the same point: its disabled row becomes an
+ordinary local one that the admin can delete. Deleting a bound row clears the
+binding in the same transaction, so a reused row ID never points a guard or
+the enforcer at an unrelated inbound.
 
 ## Master dispatch
 

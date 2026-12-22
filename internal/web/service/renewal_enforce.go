@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -85,23 +87,53 @@ func (e *ReplicaEnforcer) Enforce(ctx context.Context, nowMS int64) error {
 			failures = append(failures, err)
 		}
 	}
-	return errors.Join(append(failures, e.runTeardown(ctx, nowMS))...)
+	return errors.Join(append(failures, e.runTeardown(ctx, nowMS), releaseDeletedInbounds(e.db))...)
 }
 
 func (e *ReplicaEnforcer) enforceOne(ctx context.Context, plan replica.InboundPlan, nowMS int64) error {
+	ib, err := e.boundInbound(plan)
+	if err != nil {
+		return err
+	}
+	if plan.Deleted && ib == nil {
+		return e.confirmAbsent(plan, nowMS)
+	}
+	conflict, err := e.withholdForeignEmails(&plan, ib)
+	if err != nil {
+		return err
+	}
+	retagRefused, err := e.keepTagOnCollision(&plan, ib)
+	if err != nil {
+		return err
+	}
 	granted := map[string]bool{}
 	for _, l := range plan.Links {
 		if l.Granted {
 			granted[l.Email] = true
 		}
 	}
+	removedBefore, err := e.confirmedRemovals(plan)
+	if err != nil {
+		return err
+	}
+	// A link not yet confirmed removed may still own the credential running under its email.
+	holders := map[string]bool{}
+	contested := map[string]bool{}
+	for _, l := range plan.Links {
+		if removedBefore[l.ClientID] {
+			continue
+		}
+		holders[l.Email] = true
+		contested[l.Email] = contested[l.Email] || !l.Granted
+	}
 	settings, clients, err := installedSettings(plan.Apply.Inbound.Settings, granted)
 	if err != nil {
 		return err
 	}
-	ib, err := e.localInbound(plan, settings)
-	if err != nil {
-		return err
+	if ib == nil {
+		if ib, err = e.createLocalInbound(plan, settings); err != nil {
+			return err
+		}
 	}
 	old := *ib
 	b := plan.Apply.Inbound
@@ -126,6 +158,7 @@ func (e *ReplicaEnforcer) enforceOne(ctx context.Context, plan replica.InboundPl
 		return err
 	}
 	running, present := e.runningEmails(old.Tag)
+	ranBefore := maps.Clone(running)
 	hashes := map[string]string{}
 	rotated := map[string]bool{}
 	for _, l := range plan.Links {
@@ -135,7 +168,7 @@ func (e *ReplicaEnforcer) enforceOne(ctx context.Context, plan replica.InboundPl
 				return err
 			}
 			hashes[l.ClientID] = wirecodec.Sha256Hex(raw)
-			rotated[l.Email] = running[l.Email] && hashes[l.ClientID] != l.CredentialHash
+			rotated[l.Email] = running[l.Email] && (hashes[l.ClientID] != l.CredentialHash || contested[l.Email])
 		}
 	}
 	if rebuild && present {
@@ -157,7 +190,7 @@ func (e *ReplicaEnforcer) enforceOne(ctx context.Context, plan replica.InboundPl
 			withdrawn[l.Email] = running[l.Email]
 		}
 	case !present:
-		if err = e.rt.AddInbound(ctx, ib); err != nil {
+		if err = e.rt.AddInbound(ctx, lockedInbound(ib)); err != nil {
 			if rebuild {
 				return e.recoverRemoval(ctx, plan, nowMS, err)
 			}
@@ -176,14 +209,18 @@ func (e *ReplicaEnforcer) enforceOne(ctx context.Context, plan replica.InboundPl
 			delete(running, email)
 		}
 		for _, l := range plan.Links {
-			if !granted[l.Email] || running[l.Email] {
+			if !l.Granted || running[l.Email] {
 				continue
 			}
 			client, ok := clients[l.Email]
 			if !ok {
 				return lc.ErrInvalid
 			}
-			if err = e.rt.AddUser(ctx, ib, client); err != nil {
+			user, err := coreUser(ib, client)
+			if err != nil {
+				return err
+			}
+			if err = e.rt.AddUser(ctx, ib, user); err != nil {
 				return e.recoverRemoval(ctx, plan, nowMS, err)
 			}
 		}
@@ -201,12 +238,16 @@ func (e *ReplicaEnforcer) enforceOne(ctx context.Context, plan replica.InboundPl
 		}
 	}
 	serving, awaiting := false, false
+	linked := map[string]bool{}
 	for _, l := range plan.Links {
+		linked[l.Email] = true
+		// The email now runs another client's credential, so this link's own is gone.
+		replaced := granted[l.Email] && !l.Granted
 		status := lc.LifecycleStatus{
 			InboundID: plan.InboundID, ClientID: l.ClientID, MemberRevision: l.MemberRevision,
-			Reason: reasonOrGranted(l.Reason), CredentialRemoved: !after[l.Email], DrainState: "unknown",
+			Reason: reasonOrGranted(l.Reason), CredentialRemoved: !after[l.Email] || replaced, DrainState: "unknown",
 		}
-		if !after[l.Email] {
+		if status.CredentialRemoved {
 			// The credential is gone, so nothing remains to drain.
 			status.DrainState = "complete"
 		}
@@ -219,7 +260,9 @@ func (e *ReplicaEnforcer) enforceOne(ctx context.Context, plan replica.InboundPl
 		if l.Eligible && !l.Granted {
 			awaiting = true
 		}
-		if l.Withdraw || withdrawn[l.Email] || (l.DrainDueMS > 0 && !l.Granted) {
+		held := !removedBefore[l.ClientID]
+		lost := withdrawn[l.Email] && (held || !holders[l.Email]) || replaced && held && ranBefore[l.Email]
+		if l.Withdraw || lost || (l.DrainDueMS > 0 && !l.Granted) {
 			deadline := e.teardown.Withdraw(plan.InboundID+"/"+l.ClientID, nowMS)
 			status.DrainDueMS = decimalInt(deadline)
 			status.DrainState = "pending"
@@ -229,11 +272,10 @@ func (e *ReplicaEnforcer) enforceOne(ctx context.Context, plan replica.InboundPl
 			status.DrainState = "unknown"
 			runtime = "pending"
 		}
-		delete(withdrawn, l.Email)
 		statuses = append(statuses, status)
 	}
 	for email, removed := range withdrawn {
-		if removed {
+		if removed && !linked[email] {
 			e.teardown.Withdraw(plan.InboundID+"/"+email, nowMS)
 		}
 	}
@@ -245,7 +287,28 @@ func (e *ReplicaEnforcer) enforceOne(ctx context.Context, plan replica.InboundPl
 			runtime = "ready"
 		}
 	}
-	return e.store.ConfirmPlan(plan, runtime, statuses, hashes)
+	if retagRefused {
+		conflict, runtime = lc.ErrConflict, "pending"
+	}
+	return errors.Join(conflict, e.store.ConfirmPlan(plan, runtime, statuses, hashes))
+}
+
+// confirmAbsent settles a deleted incarnation that has no local row. It never
+// asks the core: the tag may already belong to an unrelated inbound.
+func (e *ReplicaEnforcer) confirmAbsent(plan replica.InboundPlan, nowMS int64) error {
+	statuses := make([]lc.LifecycleStatus, 0, len(plan.Links))
+	for _, l := range plan.Links {
+		status := lc.LifecycleStatus{
+			InboundID: plan.InboundID, ClientID: l.ClientID, MemberRevision: l.MemberRevision,
+			Reason: reasonOrGranted(l.Reason), CredentialRemoved: true, DrainState: "complete",
+		}
+		if l.Withdraw || l.DrainDueMS > 0 {
+			status.DrainDueMS = decimalInt(e.teardown.Withdraw(plan.InboundID+"/"+l.ClientID, nowMS))
+			status.DrainState = "pending"
+		}
+		statuses = append(statuses, status)
+	}
+	return e.store.ConfirmPlan(plan, "denied", statuses, nil)
 }
 
 func (e *ReplicaEnforcer) recoverRemoval(ctx context.Context, p replica.InboundPlan, now int64, cause error) error {
@@ -258,7 +321,10 @@ func (e *ReplicaEnforcer) runTeardown(ctx context.Context, now int64) error {
 	if err != nil || !ok {
 		return err
 	}
-	return e.store.CompleteDrains()
+	if err = e.store.CompleteDrains(); err != nil {
+		return err
+	}
+	return releaseDeletedInbounds(e.db)
 }
 
 func (e *ReplicaEnforcer) Start(ctx context.Context) error {
@@ -310,46 +376,107 @@ func (e *ReplicaEnforcer) runningEmails(tag string) (map[string]bool, bool) {
 		}
 		for _, c := range append(settings.Clients, settings.Peers...) {
 			email, _ := xray.SplitInboundIdentity(c.Email)
-			emails[email] = true
+			if email != xray.LockedShadowsocks2022Email {
+				emails[email] = true
+			}
 		}
 		return emails, true
 	}
 	return emails, false
 }
 
-// localInbound resolves the row that carries an adopted incarnation and
-// creates it on first adoption. An unrelated inbound with the same tag is
-// never hijacked.
-func (e *ReplicaEnforcer) localInbound(plan replica.InboundPlan, settings string) (*model.Inbound, error) {
-	var emails []string
-	for _, m := range plan.Apply.Lifecycle.Members {
-		emails = append(emails, strings.ToLower(m.Email))
+// boundInbound loads the row that carries an adopted incarnation, or nil when none does.
+func (e *ReplicaEnforcer) boundInbound(plan replica.InboundPlan) (*model.Inbound, error) {
+	if plan.LocalInboundID == nil {
+		return nil, nil
 	}
-	if len(emails) > 0 {
-		var collision bool
-		if err := e.db.Raw("SELECT EXISTS(SELECT 1 FROM clients WHERE lower(email) IN (?) UNION ALL SELECT 1 FROM client_traffics WHERE lower(email) IN (?))", emails, emails).Scan(&collision).Error; err != nil {
+	var ib model.Inbound
+	if err := e.db.First(&ib, *plan.LocalInboundID).Error; errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, nil
+	} else if err != nil {
+		return nil, err
+	}
+	return &ib, nil
+}
+
+// keepTagOnCollision never takes over an unrelated inbound's tag: the bound row keeps
+// its own, so a withdrawal in the same payload still reaches the core.
+func (e *ReplicaEnforcer) keepTagOnCollision(plan *replica.InboundPlan, bound *model.Inbound) (bool, error) {
+	if bound == nil || bound.Tag == plan.Apply.Inbound.Tag {
+		return false, nil
+	}
+	var count int64
+	if err := e.db.Model(&model.Inbound{}).Where("tag=?", plan.Apply.Inbound.Tag).Count(&count).Error; err != nil {
+		return false, err
+	}
+	if count == 0 {
+		return false, nil
+	}
+	plan.Apply.Inbound.Tag = bound.Tag
+	return !plan.Deleted, nil
+}
+
+// withholdForeignEmails keeps an unrelated local client's email from being
+// taken over: a first adoption is refused, a bound inbound only skips that grant.
+func (e *ReplicaEnforcer) withholdForeignEmails(plan *replica.InboundPlan, bound *model.Inbound) (conflict, err error) {
+	installed := map[string]map[string]any{}
+	if bound != nil {
+		if installed, err = settingsClientsByEmail(bound.Settings); err != nil {
 			return nil, err
 		}
-		if collision {
-			return nil, lc.ErrConflict
+	}
+	names := map[string]bool{}
+	for _, m := range plan.Apply.Lifecycle.Members {
+		names[strings.ToLower(m.Email)] = true
+	}
+	members := slices.Collect(maps.Keys(names))
+	for _, l := range plan.Links {
+		names[strings.ToLower(l.Email)] = true
+	}
+	for email := range installed {
+		names[strings.ToLower(email)] = true
+	}
+	if err = dropMigratedClientRows(e.db, slices.Collect(maps.Keys(names))); err != nil {
+		return nil, err
+	}
+	foreign := map[string]bool{}
+	for _, batch := range chunkStrings(members, sqlInChunk) {
+		var page []string
+		if err = e.db.Raw("SELECT lower(email) FROM clients WHERE lower(email) IN ? UNION SELECT lower(email) FROM client_traffics WHERE lower(email) IN ?", batch, batch).Scan(&page).Error; err != nil {
+			return nil, err
+		}
+		for _, email := range page {
+			foreign[email] = true
 		}
 	}
-	if plan.LocalInboundID != nil {
-		var ib model.Inbound
-		if err := e.db.First(&ib, *plan.LocalInboundID).Error; err != nil {
-			return nil, lc.ErrConflict
-		}
-		if ib.Tag != plan.Apply.Inbound.Tag {
-			var count int64
-			if err := e.db.Model(&model.Inbound{}).Where("tag=?", plan.Apply.Inbound.Tag).Count(&count).Error; err != nil {
-				return nil, err
-			}
-			if count > 0 {
-				return nil, lc.ErrConflict
-			}
-		}
-		return &ib, nil
+	if bound == nil && len(foreign) > 0 {
+		return nil, lc.ErrConflict
 	}
+	for i := range plan.Links {
+		l := &plan.Links[i]
+		if _, kept := installed[l.Email]; l.Granted && !kept && foreign[strings.ToLower(l.Email)] {
+			l.Granted, l.Reason = false, "email_conflict"
+			conflict = lc.ErrConflict
+		}
+	}
+	return conflict, nil
+}
+
+func (e *ReplicaEnforcer) confirmedRemovals(plan replica.InboundPlan) (map[string]bool, error) {
+	statuses, err := e.store.Statuses(plan.AuthorityID, plan.TargetID, plan.InboundID)
+	if err != nil {
+		return nil, err
+	}
+	removed := make(map[string]bool, len(statuses))
+	for _, st := range statuses {
+		removed[st.ClientID] = st.CredentialRemoved
+	}
+	return removed, nil
+}
+
+// createLocalInbound adds and binds the row for a first adoption. An unrelated
+// inbound with the same tag is never hijacked.
+func (e *ReplicaEnforcer) createLocalInbound(plan replica.InboundPlan, settings string) (*model.Inbound, error) {
 	b := plan.Apply.Inbound
 	var existing int64
 	if err := e.db.Model(&model.Inbound{}).Where("tag=?", b.Tag).Count(&existing).Error; err != nil {
@@ -405,6 +532,71 @@ func installedSettings(raw string, granted map[string]bool) (string, map[string]
 		return "", nil, err
 	}
 	return string(out), byEmail, nil
+}
+
+// lockedInbound gives a client-less Shadowsocks 2022 inbound the placeholder user every
+// other path adds: without one the core serves the bare server key and takes no users.
+func lockedInbound(ib *model.Inbound) *model.Inbound {
+	if ib.Protocol != model.Shadowsocks {
+		return ib
+	}
+	settings := map[string]any{}
+	if json.Unmarshal([]byte(ib.Settings), &settings) != nil || !xray.LockShadowsocks2022(settings) {
+		return ib
+	}
+	raw, err := json.Marshal(settings)
+	if err != nil {
+		return ib
+	}
+	locked := *ib
+	locked.Settings = string(raw)
+	return &locked
+}
+
+// coreUser shapes a stored client for AddUser. The credential hash is taken
+// from the stored form, so nothing added here counts as a rotation.
+func coreUser(ib *model.Inbound, client map[string]any) (map[string]any, error) {
+	cipher := ""
+	if ib.Protocol == model.Shadowsocks {
+		var settings struct {
+			Method string `json:"method"`
+		}
+		if err := json.Unmarshal([]byte(ib.Settings), &settings); err != nil {
+			return nil, err
+		}
+		cipher = settings.Method
+		if healed, removed := model.ReplaceRemovedShadowsocksCipher(cipher); removed {
+			cipher = healed
+		}
+	}
+	user := apiUserFromClient(client, cipher)
+	if raw, ok := user["keepAlive"]; ok && ib.Protocol == model.WireGuard {
+		encoded, err := json.Marshal(raw)
+		if err != nil {
+			return nil, err
+		}
+		var keepAlive model.KeepAliveValue
+		if err = json.Unmarshal(encoded, &keepAlive); err != nil {
+			return nil, err
+		}
+		user["keepAlive"] = keepAliveStr(keepAlive.Seconds())
+	}
+	return user, nil
+}
+
+func settingsClientsByEmail(raw string) (map[string]map[string]any, error) {
+	var settings struct {
+		Clients []map[string]any `json:"clients"`
+	}
+	if err := json.Unmarshal([]byte(raw), &settings); err != nil {
+		return nil, lc.ErrInvalid
+	}
+	byEmail := make(map[string]map[string]any, len(settings.Clients))
+	for _, c := range settings.Clients {
+		email, _ := c["email"].(string)
+		byEmail[email] = c
+	}
+	return byEmail, nil
 }
 
 func decimalInt(n int64) string { return strconv.FormatInt(n, 10) }
