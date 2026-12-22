@@ -2,7 +2,6 @@ package job
 
 import (
 	"context"
-	"time"
 
 	"github.com/TingChieh/FluxPanel/internal/logger"
 	"github.com/TingChieh/FluxPanel/internal/web/runtime"
@@ -45,7 +44,7 @@ func (j *LifecycleDispatchJob) Run() {
 		if !ok {
 			continue
 		}
-		if err := j.dispatcher.Sync(context.Background(), target, rpc, time.Now().UnixMilli()); err != nil {
+		if err := j.dispatcher.Sync(context.Background(), target, rpc); err != nil {
 			logger.Warningf("lifecycle dispatch to %s failed: %v", target, err)
 		}
 	}

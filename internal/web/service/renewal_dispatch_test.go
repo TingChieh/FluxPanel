@@ -3,8 +3,11 @@ package service
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/TingChieh/FluxPanel/internal/database"
 	"github.com/TingChieh/FluxPanel/internal/database/dbtest"
@@ -14,29 +17,80 @@ import (
 	"github.com/TingChieh/FluxPanel/internal/web/runtime"
 )
 
+var errLost = errors.New("connection lost")
+
 // storeRPC is the node side of the protocol, driven in process. It performs
 // the same decode, state machine and reply construction as the HTTP routes.
 type storeRPC struct {
 	store *replica.Store
-	now   int64
-	// stale forces a conflict for the next apply.
+	// now is the one simulated clock; every request advances it.
+	now          int64
+	oneWay, work int64
+	// mark, once set, also charges real time: the node's monotonic floor counts
+	// it, so a large batch under -race would otherwise look like clock drift.
+	mark time.Time
+	// conflict forces a conflict for the next apply.
 	conflict bool
+	// Hooks run when a request leaves the master and before its reply returns.
+	sendApply, sendLease, replyApply, replyLease func() error
+	sendSnapshot                                 func() error
+	leases                                       []lc.LifecycleLease
+	refused                                      int
+}
+
+// wireError is what the HTTP status of a node error decodes to on the master.
+func wireError(err error) error {
+	switch {
+	case errors.Is(err, replica.ErrLocalDeny):
+		return lc.ErrConflict
+	case errors.Is(err, replica.ErrNotEnrolled), errors.Is(err, replica.ErrFenced):
+		return lc.ErrRefused
+	case errors.Is(err, replica.ErrMode):
+		return lc.ErrDisabled
+	}
+	return err
+}
+
+func hook(f func() error) error {
+	if f == nil {
+		return nil
+	}
+	return f()
+}
+
+// exchange simulates one request and returns the peer's receive and reply time.
+func (r *storeRPC) exchange() (int64, int64) {
+	if !r.mark.IsZero() {
+		r.now += time.Since(r.mark).Milliseconds()
+		r.mark = time.Now()
+	}
+	receive := r.now + r.oneWay
+	r.now = receive + r.work + r.oneWay
+	return receive, receive + r.work
 }
 
 func (r *storeRPC) LifecycleEnroll(_ context.Context, e lc.LifecycleEnroll) (lc.LifecycleEnrollment, error) {
-	return r.store.Enroll(e, r.now, r.now+5)
+	receive, reply := r.exchange()
+	return r.store.Enroll(e, receive, reply)
 }
 
 func (r *storeRPC) LifecycleApply(_ context.Context, a lc.LifecycleApply) (lc.LifecycleSnapshot, error) {
+	receive, reply := r.exchange()
+	if err := hook(r.sendApply); err != nil {
+		return lc.LifecycleSnapshot{}, err
+	}
 	if r.conflict {
 		r.conflict = false
 		return lc.LifecycleSnapshot{}, lc.ErrConflict
 	}
-	result, err := r.store.Apply(a, r.now)
+	result, err := r.store.Apply(a, receive)
 	if err != nil {
+		return lc.LifecycleSnapshot{}, wireError(err)
+	}
+	m := r.store.Measure(receive, reply)
+	if err = hook(r.replyApply); err != nil {
 		return lc.LifecycleSnapshot{}, err
 	}
-	m := r.store.Measure(r.now-10, r.now)
 	return lc.LifecycleSnapshot{
 		LifecyclePeer: a.Lifecycle.LifecyclePeer, MeasurementID: m.ID,
 		ReceiveMS: decimalInt(m.ReceiveMS), ReplyMS: decimalInt(m.ReplyMS),
@@ -49,12 +103,40 @@ func (r *storeRPC) LifecycleChunk(context.Context, lc.LifecycleChunk) (runtime.L
 	return runtime.LifecycleChunkResult{}, lc.ErrDisabled
 }
 
-func (r *storeRPC) LifecycleLease(_ context.Context, l lc.LifecycleLease) (lc.LifecycleLease, error) {
-	return r.store.Lease(l, r.now)
+func (r *storeRPC) LifecycleLease(ctx context.Context, l lc.LifecycleLease) (lc.LifecycleLease, error) {
+	if err := ctx.Err(); err != nil {
+		return lc.LifecycleLease{}, err
+	}
+	r.leases = append(r.leases, l)
+	receive, _ := r.exchange()
+	if err := hook(r.sendLease); err != nil {
+		return lc.LifecycleLease{}, err
+	}
+	raw, err := json.Marshal(l)
+	if err != nil {
+		return lc.LifecycleLease{}, err
+	}
+	var got lc.LifecycleLease
+	if err = lc.Decode(raw, &got); err == nil {
+		got, err = r.store.Lease(got, receive)
+	}
+	if err != nil {
+		r.refused++
+		return lc.LifecycleLease{}, wireError(err)
+	}
+	if err = hook(r.replyLease); err != nil {
+		return lc.LifecycleLease{}, err
+	}
+	return got, nil
 }
 
 func (r *storeRPC) LifecycleSnapshot(_ context.Context, p lc.LifecyclePeer, next string) (lc.LifecycleSnapshot, error) {
-	return r.store.Snapshot(p, r.now, r.now+5, next)
+	receive, reply := r.exchange()
+	if err := hook(r.sendSnapshot); err != nil {
+		return lc.LifecycleSnapshot{}, err
+	}
+	out, err := r.store.Snapshot(p, receive, reply, next)
+	return out, wireError(err)
 }
 
 func (r *storeRPC) LifecycleReceipts(_ context.Context, b lc.LifecycleReceipts) (lc.LifecycleReceipts, error) {
@@ -79,22 +161,81 @@ func dispatchFixture(t *testing.T) (*RenewalDispatcher, *storeRPC, *replica.Stor
 	}
 	rpc := &storeRPC{store: store, now: 1_800_000_001_000}
 	if _, err = store.Enroll(lc.LifecycleEnroll{V: 1, AuthorityID: "M", Epoch: "4", TargetID: "B", RequestID: "r1", Nonce: "once", Capability: lc.Capability},
-		1_800_000_001_000, 1_800_000_001_005); err != nil {
+		1_800_000_001_000, 1_800_000_001_000); err != nil {
 		t.Fatal(err)
 	}
 	if err = db.Exec("INSERT INTO master_peer VALUES('B',7,'M',4,NULL,0,1)").Error; err != nil {
 		t.Fatal(err)
 	}
 	d := NewRenewalDispatcher()
-	send := true
-	d.now = func() int64 {
-		send = !send
-		if send {
-			return rpc.now + 30
-		}
-		return rpc.now - 20
-	}
+	d.now = func() int64 { return rpc.now }
 	return d, rpc, store
+}
+
+func syncTarget(t *testing.T, d *RenewalDispatcher, rpc *storeRPC) {
+	t.Helper()
+	if err := d.Sync(t.Context(), "B", rpc); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// settleClients publishes one inbound per entry and confirms it on both sides,
+// so the next Sync owes a first lease to every client.
+func settleClients(t *testing.T, d *RenewalDispatcher, rpc *storeRPC, inbounds map[string][]string) {
+	t.Helper()
+	for inbound, clients := range inbounds {
+		a := desiredInbound(t, inbound, "1", clients...)
+		if err := d.PublishDesired(a); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := rpc.store.Apply(a, rpc.now); err != nil {
+			t.Fatal(err)
+		}
+		if err := rpc.store.Confirm("M", "B", inbound, 1, "ready", nil); err != nil {
+			t.Fatal(err)
+		}
+		d.settle("B", inbound, 1, a.Digest)
+	}
+}
+
+func clientIDs(prefix string, n int) []string {
+	ids := make([]string, n)
+	for i := range ids {
+		ids[i] = fmt.Sprintf("%s%03d", prefix, i)
+	}
+	return ids
+}
+
+// leasedLinks counts links the node currently serves under a live cutoff.
+func leasedLinks(t *testing.T, now int64) int64 {
+	t.Helper()
+	var n int64
+	if err := database.GetDB().Raw("SELECT count(*) FROM replica_link WHERE cutoff_ms>?", now).Scan(&n).Error; err != nil {
+		t.Fatal(err)
+	}
+	return n
+}
+
+func desiredInbound(t *testing.T, inbound, generation string, clients ...string) lc.LifecycleApply {
+	t.Helper()
+	a := desiredApply(t, generation, "1", true)
+	a.Lifecycle.InboundID = inbound
+	base, members, settings := a.Lifecycle.Members[0], []lc.LifecycleMember{}, []map[string]any{}
+	for _, id := range clients {
+		m := base
+		m.ClientID, m.Email, m.ContractID = id, id+"@x", "p-"+id
+		members = append(members, m)
+		settings = append(settings, map[string]any{"email": m.Email, "enable": true, "totalGB": 1000})
+	}
+	raw, err := json.Marshal(map[string]any{"clients": settings})
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.Lifecycle.Members, a.Inbound.Settings = members, string(raw)
+	if a.Digest, err = a.ConfigDigest(); err != nil {
+		t.Fatal(err)
+	}
+	return a
 }
 
 func desiredApply(t *testing.T, generation, revision string, allow bool) lc.LifecycleApply {
@@ -155,9 +296,7 @@ func TestDispatchSettlesConfirmedGenerationAndIssuesLeases(t *testing.T) {
 	sync := func(at int64) {
 		t.Helper()
 		rpc.now = at
-		if err := dispatcher.Sync(context.Background(), "B", rpc, at); err != nil {
-			t.Fatal(err)
-		}
+		syncTarget(t, dispatcher, rpc)
 	}
 	if err := dispatcher.PublishDesired(desiredApply(t, "1", "1", true)); err != nil {
 		t.Fatal(err)
@@ -222,15 +361,12 @@ func TestDispatchNeverIssuesLeaseForADeniedMember(t *testing.T) {
 	if err := dispatcher.PublishDesired(desiredApply(t, "1", "1", false)); err != nil {
 		t.Fatal(err)
 	}
-	if err := dispatcher.Sync(context.Background(), "B", rpc, rpc.now); err != nil {
-		t.Fatal(err)
-	}
+	syncTarget(t, dispatcher, rpc)
 	if err := store.Confirm("M", "B", "i9", 1, "denied", nil); err != nil {
 		t.Fatal(err)
 	}
-	if err := dispatcher.Sync(context.Background(), "B", rpc, rpc.now+10); err != nil {
-		t.Fatal(err)
-	}
+	rpc.now += 10
+	syncTarget(t, dispatcher, rpc)
 	var count int64
 	if err := database.GetDB().Raw("SELECT count(*) FROM master_lease").Scan(&count).Error; err != nil {
 		t.Fatal(err)
@@ -246,9 +382,7 @@ func TestDispatchConflictDoesNotChurnAndBlocksAnAheadPeer(t *testing.T) {
 		t.Fatal(err)
 	}
 	rpc.conflict = true
-	if err := dispatcher.Sync(context.Background(), "B", rpc, rpc.now); err != nil {
-		t.Fatal(err)
-	}
+	syncTarget(t, dispatcher, rpc)
 	if _, ack := ackOf(t, "B", "i9"); ack != 0 {
 		t.Fatalf("a rejected dispatch settled: %d", ack)
 	}
@@ -268,9 +402,8 @@ func TestDispatchConflictDoesNotChurnAndBlocksAnAheadPeer(t *testing.T) {
 		t.Fatal(err)
 	}
 	rpc.conflict = true
-	if err := dispatcher.Sync(context.Background(), "B", rpc, rpc.now+100); err != nil {
-		t.Fatal(err)
-	}
+	rpc.now += 100
+	syncTarget(t, dispatcher, rpc)
 	var retryAt int64
 	if err := database.GetDB().Raw("SELECT retry_at_ms FROM desired_inbound WHERE inbound_id='i9'").Scan(&retryAt).Error; err != nil {
 		t.Fatal(err)
@@ -319,28 +452,271 @@ func TestPairingProvisionsTargetAndFence(t *testing.T) {
 	}
 }
 
+// A lost grant may only be repeated while the node still holds the clock
+// measurement it echoes; afterwards the next sequence replaces it.
 func TestDispatchReplayAndKeyChange(t *testing.T) {
 	d, r, _ := dispatchFixture(t)
-	a := desiredApply(t, "1", "1", true)
-	m := a.Lifecycle.Members[0]
-	issue := func(at int64) lc.LifecycleGrant {
-		t.Helper()
-		g, ok, err := d.nextGrant("B", a, m, peerClock{MeasurementID: decimalInt(at), OffsetMinMS: -20, OffsetMaxMS: 20}, at)
-		if err != nil || !ok {
-			t.Fatalf("missing grant %v", err)
+	settleClients(t, d, r, map[string][]string{"i9": {"c7"}})
+	lose := true
+	r.sendLease = func() error {
+		var payload string
+		if err := database.GetDB().Raw("SELECT payload FROM master_lease").Scan(&payload).Error; err != nil {
+			t.Fatal(err)
 		}
-		return g
+		sent, _ := json.Marshal(r.leases[len(r.leases)-1].Grants[0])
+		if payload != string(sent) {
+			t.Fatalf("sent %s before persisting it: %s", sent, payload)
+		}
+		if lose {
+			return errLost
+		}
+		return nil
 	}
-	first := issue(r.now)
-	if retry := issue(r.now + 1000); retry != first {
-		t.Errorf("redated %+v to %+v", first, retry)
+	attempt := func(after int64) lc.LifecycleGrant {
+		t.Helper()
+		r.now += after
+		sent := len(r.leases)
+		if err := d.Sync(t.Context(), "B", r); err != nil && !errors.Is(err, errLost) {
+			t.Fatal(err)
+		}
+		if len(r.leases) != sent+1 {
+			t.Fatalf("sent %d lease requests", len(r.leases)-sent)
+		}
+		return r.leases[sent].Grants[0]
 	}
-	if err := database.GetDB().Exec("UPDATE master_lease SET acknowledged=1").Error; err != nil {
+	first := attempt(0)
+	if retry := attempt(1000); retry != first {
+		t.Fatalf("same measurement redated %+v to %+v", first, retry)
+	}
+	lose = false
+	next := attempt(5000)
+	if next.LeaseSeq != "2" || next.MeasurementID == first.MeasurementID || next.IssuedMS != decimalInt(r.now) {
+		t.Fatalf("changed measurement repeated a doomed grant: %+v then %+v", first, next)
+	}
+	if n := leasedLinks(t, r.now); n != 1 {
+		t.Fatal("the node did not install the replacement")
+	}
+	a := desiredInbound(t, "i9", "2", "c7")
+	a.Lifecycle.Members[0].MemberRevision = "2"
+	var err error
+	if a.Digest, err = a.ConfigDigest(); err != nil {
 		t.Fatal(err)
 	}
-	m.MemberRevision = "2"
-	if g := issue(r.now + 2000); g.LeaseSeq != "2" || g.MemberRevision != "2" {
+	if err = d.PublishDesired(a); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = r.store.Apply(a, r.now); err != nil {
+		t.Fatal(err)
+	}
+	d.settle("B", "i9", 2, a.Digest)
+	if g := attempt(1000); g.LeaseSeq != "3" || g.MemberRevision != "2" {
 		t.Fatalf("key change %+v", g)
+	}
+}
+
+// Tick 3 is the last use of its measurement, so tick 4 cannot repeat the grant.
+func TestDispatchLostLeaseNeverReachesCutoff(t *testing.T) {
+	for _, lost := range []string{"request", "reply"} {
+		t.Run(lost, func(t *testing.T) {
+			d, r, store := dispatchFixture(t)
+			settleClients(t, d, r, map[string][]string{"i9": {"c7"}})
+			tick := 0
+			lose := func() error {
+				if tick == 3 {
+					return errLost
+				}
+				return nil
+			}
+			if lost == "request" {
+				r.sendLease = lose
+			} else {
+				r.replyLease = lose
+			}
+			for ; tick < 12; tick++ {
+				if err := d.Sync(t.Context(), "B", r); err != nil && !errors.Is(err, errLost) {
+					t.Fatalf("tick %d: %v", tick, err)
+				}
+				expired, err := store.Expire(r.now)
+				if err != nil || len(expired) != 0 {
+					t.Fatalf("tick %d withdrew %+v %v", tick, expired, err)
+				}
+				r.now += 5000
+			}
+			if r.refused != 0 {
+				t.Fatalf("the node refused %d requests", r.refused)
+			}
+		})
+	}
+}
+
+func TestDispatchLeasesEveryClientInsideTheMeasurementTTL(t *testing.T) {
+	d, r, _ := dispatchFixture(t)
+	r.oneWay = 50
+	settleClients(t, d, r, map[string][]string{"i9": clientIDs("c", 600)})
+	r.mark = time.Now()
+	syncTarget(t, d, r)
+	if n := leasedLinks(t, r.now); n != 600 {
+		t.Fatalf("%d of 600 clients leased, %d requests refused", n, r.refused)
+	}
+	var pending int64
+	if err := database.GetDB().Raw("SELECT count(*) FROM master_lease WHERE acknowledged=0").Scan(&pending).Error; err != nil || pending != 0 {
+		t.Fatalf("%d confirmed grants stayed unacknowledged: %v", pending, err)
+	}
+}
+
+func TestDispatchRemeasuresDuringALongPass(t *testing.T) {
+	d, r, _ := dispatchFixture(t)
+	inbounds := map[string][]string{}
+	for _, id := range clientIDs("i", 6) {
+		inbounds[id] = []string{"c-" + id}
+	}
+	settleClients(t, d, r, inbounds)
+	r.sendLease = func() error { r.now += 3000; return nil }
+	syncTarget(t, d, r)
+	if n := leasedLinks(t, r.now); n != 6 || r.refused != 0 {
+		t.Fatalf("%d of 6 inbounds leased, %d refused", n, r.refused)
+	}
+}
+
+func TestDispatchIsolatesARefusedGrant(t *testing.T) {
+	d, r, store := dispatchFixture(t)
+	settleClients(t, d, r, map[string][]string{"i9": clientIDs("c", 100)})
+	if err := store.SetLocalDeny("M", "B", "c050", true, "emergency"); err != nil {
+		t.Fatal(err)
+	}
+	denied := map[lc.LifecycleGrant]int{}
+	for tick := range 9 {
+		sent := len(r.leases)
+		syncTarget(t, d, r)
+		requests := r.leases[sent:]
+		// Isolation is paid once; afterwards the bad grant only costs its probe.
+		if tick > 0 && len(requests) > 2 {
+			t.Fatalf("tick %d sent %d lease requests", tick, len(requests))
+		}
+		for _, l := range requests {
+			if len(l.Grants) == 1 && l.Grants[0].ClientID == "c050" {
+				denied[l.Grants[0]]++
+			}
+		}
+		expired, err := store.Expire(r.now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, s := range expired {
+			if s.ClientID != "c050" {
+				t.Fatalf("tick %d withdrew healthy %s", tick, s.ClientID)
+			}
+		}
+		if n := leasedLinks(t, r.now); n != 99 {
+			t.Fatalf("tick %d leased %d of 99 healthy clients", tick, n)
+		}
+		r.now += 5000
+	}
+	if len(denied) < 2 {
+		t.Fatalf("the refused link was probed %d times", len(denied))
+	}
+	for g, n := range denied {
+		if n != 1 {
+			t.Fatalf("refused bytes sent %d times: %+v", n, g)
+		}
+	}
+	if err := store.SetLocalDeny("M", "B", "c050", false, ""); err != nil {
+		t.Fatal(err)
+	}
+	r.now += maxRetryMS
+	syncTarget(t, d, r)
+	if n := leasedLinks(t, r.now); n != 100 {
+		t.Fatalf("%d of 100 leased after the local stop was cleared", n)
+	}
+}
+
+// An apply that outlived its deadline replaces the node's measurement after the
+// master read it. That refuses every grant at once, not a single bad one.
+func TestDispatchRecoversASupersededMeasurementAtOnce(t *testing.T) {
+	d, r, store := dispatchFixture(t)
+	settleClients(t, d, r, map[string][]string{"i9": clientIDs("c", 20)})
+	syncTarget(t, d, r)
+	r.now += 5000
+	store.Measure(r.now, r.now)
+	sent := len(r.leases)
+	syncTarget(t, d, r)
+	if r.refused != 1 || len(r.leases) != sent+2 {
+		t.Fatalf("%d requests, %d refused", len(r.leases)-sent, r.refused)
+	}
+	var renewed int64
+	if err := database.GetDB().Raw("SELECT count(*) FROM replica_link WHERE issued_ms=?", r.now).Scan(&renewed).Error; err != nil || renewed != 20 {
+		t.Fatalf("%d of 20 leases renewed: %v", renewed, err)
+	}
+}
+
+// Each pass is cut after one request and i000 always loses it, so a fixed
+// order would never reach the other inbounds.
+func TestDispatchCutPassesStarveNoInbound(t *testing.T) {
+	d, r, _ := dispatchFixture(t)
+	settleClients(t, d, r, map[string][]string{"i000": {"a"}, "i001": {"b"}, "i002": {"c"}})
+	for range 4 {
+		ctx, cancel := context.WithCancel(t.Context())
+		r.sendLease = func() error {
+			cancel()
+			if r.leases[len(r.leases)-1].InboundID == "i000" {
+				return errLost
+			}
+			return nil
+		}
+		if err := d.Sync(ctx, "B", r); err != nil && !errors.Is(err, errLost) && !errors.Is(err, context.Canceled) {
+			t.Fatal(err)
+		}
+		cancel()
+		r.now += 5000
+	}
+	if n := leasedLinks(t, r.now); n != 2 {
+		t.Fatalf("%d of 2 reachable inbounds leased", n)
+	}
+}
+
+func TestDispatchDeliveriesDoNotStarveSettledLeases(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		setup func(r *storeRPC)
+	}{
+		{"hanging applies", func(r *storeRPC) {
+			r.sendApply = func() error { r.now += 10000; return context.DeadlineExceeded }
+		}},
+		{"unreadable conflict", func(r *storeRPC) {
+			r.sendApply = func() error {
+				r.sendSnapshot = func() error { r.sendSnapshot = nil; return errLost }
+				return lc.ErrConflict
+			}
+		}},
+		{"lost apply reply", func(r *storeRPC) {
+			r.replyApply = func() error { return errLost }
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d, r, store := dispatchFixture(t)
+			settleClients(t, d, r, map[string][]string{"i9": {"c7"}})
+			for _, id := range []string{"i1", "i2", "i3", "i4"} {
+				if err := d.PublishDesired(desiredInbound(t, id, "1", "c-"+id)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			tc.setup(r)
+			for tick := range 8 {
+				if err := d.Sync(t.Context(), "B", r); err != nil {
+					t.Fatalf("tick %d: %v", tick, err)
+				}
+				if n := leasedLinks(t, r.now); n != 1 {
+					t.Fatalf("tick %d: the settled inbound lost its lease", tick)
+				}
+				if expired, err := store.Expire(r.now); err != nil || len(expired) != 0 {
+					t.Fatalf("tick %d withdrew %+v %v", tick, expired, err)
+				}
+				r.now += 5000
+			}
+			if r.refused != 0 {
+				t.Fatalf("the node refused %d leases", r.refused)
+			}
+		})
 	}
 }
 
@@ -349,13 +725,9 @@ func TestDispatchRealRTT(t *testing.T) {
 	if err := d.PublishDesired(desiredApply(t, "1", "1", true)); err != nil {
 		t.Fatal(err)
 	}
-	r.now += 20
-	start := r.now - 30
-	d.now = func() int64 { v := start; start += 50; return v }
-	if err := d.dispatch(t.Context(), "B", r, r.now-20); err != nil {
-		t.Fatal(err)
-	}
-	if c := d.clock["B"]; c.OffsetMinMS != -20 || c.OffsetMaxMS != 20 {
+	r.oneWay, r.work = 20, 10
+	syncTarget(t, d, r)
+	if c := d.target("B").clock; c == nil || c.OffsetMinMS != -20 || c.OffsetMaxMS != 20 {
 		t.Fatalf("50ms RTT 10ms processing: %+v", c)
 	}
 }
