@@ -30,9 +30,11 @@ const (
 	// Half the wire limit: a node must check a whole batch inside its drift budget.
 	leaseBatchSize = lc.MaxEntries / 2
 	// Extra requests one pass may spend isolating refused grants.
-	maxLeaseProbes   = 64
-	maxRetryMS       = 60000
-	blockedRetryAtMS = int64(math.MaxInt64)
+	maxLeaseProbes = 64
+	maxRetryMS     = 60000
+	// One blocked row withholds the target's leases, a rejected row only its own.
+	blockedRetryAtMS  = int64(math.MaxInt64)
+	rejectedRetryAtMS = blockedRetryAtMS - 1
 )
 
 // peerClock is the newest authenticated measurement of one target's clock.
@@ -212,8 +214,12 @@ func (d *RenewalDispatcher) deliver(ctx context.Context, t *dispatchTarget, rpc 
 		}
 		return nil
 	}
-	if permanent(err) {
+	if errors.Is(err, lc.ErrRefused) {
 		d.block(t.id, row.InboundID)
+		return nil
+	}
+	if errors.Is(err, lc.ErrInvalid) {
+		d.reject(t.id, row)
 		return nil
 	}
 	if errors.Is(err, lc.ErrConflict) {
@@ -305,8 +311,18 @@ func (d *RenewalDispatcher) backoff(target, inbound string, retries int64) {
 	}
 }
 
-// block keeps a target inbound out of hot retries until an operator repairs
-// it.
+// reject parks one payload the peer found invalid until its desired state
+// changes. The peer itself is healthy, so its other inbounds keep their leases.
+func (d *RenewalDispatcher) reject(target string, row delivery) {
+	logger.Warningf("lifecycle payload %s/%s generation %d was rejected as invalid", target, row.InboundID, row.Generation)
+	if err := database.GetDB().Exec("UPDATE desired_inbound SET retry_at_ms=? WHERE target_id=? AND inbound_id=? AND generation=?",
+		rejectedRetryAtMS, target, row.InboundID, row.Generation).Error; err != nil {
+		logger.Warning("lifecycle rejection failed:", err)
+	}
+}
+
+// block fences the whole target for review: no lease leaves until an operator
+// repairs it.
 func (d *RenewalDispatcher) block(target, inbound string) {
 	if err := database.GetDB().Exec("UPDATE desired_inbound SET retry_at_ms=? WHERE target_id=? AND inbound_id=?", blockedRetryAtMS, target, inbound).Error; err != nil {
 		logger.Warning("lifecycle block failed:", err)

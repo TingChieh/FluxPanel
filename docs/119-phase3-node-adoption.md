@@ -95,6 +95,8 @@ deliveries, settles an acknowledged generation only when the peer confirms a
 non-pending runtime state, and applies the readback rules on a conflict: a
 superseded generation is dropped without churn, an already applied digest
 settles, and a peer that is ahead of committed state is blocked for review.
+A blocked or refusing peer gets no leases for any inbound. A payload the peer
+rejects as invalid parks only its own inbound until the desired state changes.
 Retries use jittered exponential backoff from one to sixty seconds.
 
 Each sync renews the leases of settled inbounds first, then dispatches due

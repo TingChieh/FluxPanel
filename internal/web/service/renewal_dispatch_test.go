@@ -720,6 +720,42 @@ func TestDispatchDeliveriesDoNotStarveSettledLeases(t *testing.T) {
 	}
 }
 
+// An invalid payload is that inbound's problem; a refusal is the peer's.
+func TestDispatchRejectedInboundKeepsTheOthersLeased(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		err    error
+		leased int64
+	}{{"invalid payload", lc.ErrInvalid, 1}, {"refused peer", lc.ErrRefused, 0}} {
+		t.Run(tc.name, func(t *testing.T) {
+			d, r, _ := dispatchFixture(t)
+			settleClients(t, d, r, map[string][]string{"i9": {"c7"}})
+			if err := d.PublishDesired(desiredInbound(t, "i1", "1", "c1")); err != nil {
+				t.Fatal(err)
+			}
+			applies := 0
+			r.sendApply = func() error { applies++; return tc.err }
+			for range 8 {
+				syncTarget(t, d, r)
+				r.now += 5000
+			}
+			if n := leasedLinks(t, r.now); n != tc.leased {
+				t.Fatalf("%d leases, want %d", n, tc.leased)
+			}
+			if applies != 1 {
+				t.Fatalf("the rejected payload was sent %d times", applies)
+			}
+			if err := d.PublishDesired(desiredInbound(t, "i1", "2", "c1")); err != nil {
+				t.Fatal(err)
+			}
+			syncTarget(t, d, r)
+			if applies != 2 {
+				t.Fatal("a new desired generation stayed parked")
+			}
+		})
+	}
+}
+
 func TestDispatchRealRTT(t *testing.T) {
 	d, r, _ := dispatchFixture(t)
 	if err := d.PublishDesired(desiredApply(t, "1", "1", true)); err != nil {
