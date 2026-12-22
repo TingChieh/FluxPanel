@@ -94,13 +94,14 @@ var legacyWriters = []struct {
 	}},
 }
 
-// fencedPanel serves one local client on the inbound a fenced peer still binds.
+// fencedPanel serves the member and one local client on the inbound a fenced peer still binds.
 func fencedPanel(t *testing.T) (*adoptedPanel, model.Inbound) {
 	t.Helper()
 	p := newAdoptedPanel(t, true)
 	p.apply(adoptedPayload{inbound: "i9", tag: "t", generation: "1", members: []adoptedMember{cycleMember("1")}})
 	p.enforce(coreNow)
 	p.fence()
+	p.migratedRows("t")
 	if _, err := (&ClientService{}).CreateOne(&InboundService{}, p.row("t").Id, model.Client{Email: "local", SubID: "sub-local", Enable: true, ID: localUUID}); err != nil {
 		t.Fatal(err)
 	}

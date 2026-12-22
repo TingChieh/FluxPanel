@@ -3,6 +3,7 @@ package service
 import (
 	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 
 	"gorm.io/gorm"
@@ -53,6 +54,16 @@ func managedInboundIDs(db *gorm.DB) (map[int64]bool, error) {
 		inbounds[id] = true
 	}
 	return inbounds, nil
+}
+
+// withoutManagedInbounds drops the inbounds a legacy job may not rewrite: syncing one
+// would unlink the local clients its settings no longer list.
+func withoutManagedInbounds(tx *gorm.DB, ids []int) ([]int, error) {
+	if len(ids) == 0 {
+		return ids, nil
+	}
+	managed, err := managedInboundIDs(tx)
+	return slices.DeleteFunc(ids, func(id int) bool { return managed[int64(id)] }), err
 }
 
 // adoptedInboundIDs lists every row bound to an incarnation, fenced peers included:

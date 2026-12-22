@@ -211,6 +211,12 @@ func (s *XrayService) GetXrayConfig() (*xray.Config, error) {
 	if err != nil {
 		return nil, err
 	}
+	managed := map[int64]bool{}
+	if len(adopted) > 0 {
+		if managed, err = managedInboundIDs(database.GetDB()); err != nil {
+			return nil, err
+		}
+	}
 	excludedClients, excludedInbounds := 0, 0
 	for _, inbound := range inbounds {
 		if !inbound.Enable {
@@ -262,7 +268,8 @@ func (s *XrayService) GetXrayConfig() (*xray.Config, error) {
 		excludedBefore := excludedClients
 		for i := range dbClients {
 			c := dbClients[i]
-			if enable, exists := enableMap[c.Email]; exists && !enable {
+			// An enrolled authority already filtered these settings; the usage row is the local admin's.
+			if enable, exists := enableMap[c.Email]; exists && !enable && !managed[int64(inbound.Id)] {
 				excludedClients++
 				continue
 			}

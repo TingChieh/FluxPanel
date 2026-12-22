@@ -336,8 +336,24 @@ func (s *InboundService) adjustTraffics(tx *gorm.DB, dbClientTraffics []*xray.Cl
 	if err != nil {
 		return nil, nil, err
 	}
+	linked := len(inboundIds)
+	if inboundIds, err = withoutManagedInbounds(tx, inboundIds); err != nil {
+		return nil, nil, err
+	}
 	if len(inboundIds) == 0 {
 		return dbClientTraffics, nil, nil
+	}
+	if len(inboundIds) < linked {
+		// A client left only on an adopted inbound cannot start, so its record and usage row both wait.
+		var startable []string
+		if err = tx.Table("client_inbounds").
+			Joins("JOIN clients ON clients.id = client_inbounds.client_id").
+			Where("clients.email IN (?) AND client_inbounds.inbound_id IN (?)", delayedEmails, inboundIds).
+			Distinct().
+			Pluck("clients.email", &startable).Error; err != nil {
+			return nil, nil, err
+		}
+		maps.DeleteFunc(newExpiryByEmail, func(email string, _ int64) bool { return !slices.Contains(startable, email) })
 	}
 
 	var inbounds []*model.Inbound
@@ -497,6 +513,9 @@ func (s *InboundService) autoRenewClients(tx *gorm.DB, mutationBatch *trafficMut
 	// Dedupe so an inbound hosting N expired clients is fetched and saved once
 	// per tick instead of N times across chunk boundaries.
 	inbound_ids = uniqueInts(inbound_ids)
+	if inbound_ids, err = withoutManagedInbounds(tx, inbound_ids); err != nil {
+		return false, 0, err
+	}
 	// Chunked to stay under SQLite's bind-variable limit when many inbounds
 	// are touched in a single tick.
 	for _, batch := range chunkInts(inbound_ids, sqliteMaxVars) {

@@ -460,12 +460,13 @@ func TestRestartImageUnchangedWithoutAdoption(t *testing.T) {
 	p := newAdoptedPanel(t, true)
 	if err := database.GetDB().Create(&model.Inbound{
 		Tag: "local", Enable: true, Port: 8443, Protocol: model.VLESS,
-		Settings: `{"decryption":"none","clients":[{"email":"a","id":"11111111-1111-4111-8111-111111111111","enable":true,"subId":"s"}]}`,
+		Settings: `{"decryption":"none","clients":[{"email":"a","id":"11111111-1111-4111-8111-111111111111","enable":true,"subId":"s"},{"email":"spent","id":"33333333-3333-4333-8333-333333333333","enable":true,"subId":"s2"}]}`,
 	}).Error; err != nil {
 		t.Fatal(err)
 	}
 	p.migratedRows("local")
 	p.exec("UPDATE clients SET uuid='22222222-2222-4222-8222-222222222222'")
+	p.exec("UPDATE client_traffics SET enable=0 WHERE email='spent'")
 	want := `{
   "clients": [
     {
