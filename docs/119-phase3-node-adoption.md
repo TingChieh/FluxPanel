@@ -124,7 +124,10 @@ with at most 64 extra requests per pass. A grant refused on its own leaves the
 shared batches. It is probed separately with a new sequence after 5 to 60
 seconds, or rejoins them when its grant key changes.
 
-`PairTarget` and `PairAuthority` are the operator
+The dispatch job starts every target on its own and never waits for one, so a
+dead node cannot make cron skip a tick. Eight slots bound the local work and
+are released during network waits. A target stops after 15 seconds and never
+runs twice at once. `PairTarget` and `PairAuthority` are the operator
 provisioning steps; they create pairing state and grant no authority.
 
 The master dispatcher accepts single-body applies below 8 MiB. Sending
