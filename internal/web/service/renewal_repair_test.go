@@ -99,6 +99,21 @@ func TestRepairKeepsLocalClientsOutOfService(t *testing.T) {
 	}
 }
 
+// The local client was created while no lease was live, so nothing else marks the inbound.
+func TestRepairStopsALocalClientOnASettledInbound(t *testing.T) {
+	p := newAdoptedPanel(t, true)
+	p.apply(adoptedPayload{inbound: "i9", tag: "t", generation: "1", members: []adoptedMember{{id: "c7", email: "cycle", revision: "1", denied: true}}})
+	p.enforce(coreNow)
+	p.fence()
+	p.createLocal("local", p.row("t").Id)
+	p.restartCore()
+	p.repair()
+	p.enforce(coreNow + 100)
+	if users := p.core.users["t"]; len(users) != 0 || containsEmail(p.row("t").Settings, "local") {
+		t.Fatalf("the adopted inbound still serves %v from %s", users, p.row("t").Settings)
+	}
+}
+
 func TestRepairTellsTheSameIdentityFromAForeignOne(t *testing.T) {
 	clients, inbounds := &ClientService{}, &InboundService{}
 	record := func(t *testing.T) *model.ClientRecord {

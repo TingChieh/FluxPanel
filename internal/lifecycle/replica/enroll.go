@@ -66,6 +66,10 @@ func (s *Store) Enroll(e lc.LifecycleEnroll, receiveMS, replyMS int64) (lc.Lifec
 			 WHERE authority_id=? AND target_id=? AND pairing_state='prepaired'`, s.clock.BootID(), e.AuthorityID, e.TargetID).Error; err != nil {
 				return err
 			}
+			// The local admin could edit these rows until now, so none of them is confirmed.
+			if err = tx.Exec(`UPDATE replica_inbound SET runtime_status='pending' WHERE authority_id=? AND target_id=? AND local_inbound_id IS NOT NULL`, e.AuthorityID, e.TargetID).Error; err != nil {
+				return err
+			}
 		default:
 			return ErrNotEnrolled
 		}
