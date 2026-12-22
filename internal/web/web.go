@@ -406,6 +406,10 @@ func (s *Server) start(restartXray bool) (err error) {
 		return err
 	}
 	service.StartTrafficWriter()
+	// Before any request or job can read the access log; an ingest retries a failed load.
+	if err := s.settingService.LoadInboundNameHistory(); err != nil {
+		logger.Warning("load the per-inbound core names failed:", err)
+	}
 
 	// SkipIfStillRunning stops a slow job (e.g. the 5s traffic poll on a large
 	// install) from overlapping itself: two concurrent runs of the same job race
@@ -546,9 +550,6 @@ func (s *Server) start(restartXray bool) (err error) {
 
 	go network.ServeHTTP(s.httpServer, listener, "Web server")
 
-	if err := s.settingService.LoadInboundNameHistory(); err != nil {
-		logger.Warning("load the per-inbound core names failed:", err)
-	}
 	s.startTask(restartXray, loc)
 	if err := service.EnforceReplicated(s.ctx, time.Now().UnixMilli()); err != nil {
 		logger.Warning("lifecycle recovery pending:", err)

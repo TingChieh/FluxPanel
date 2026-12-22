@@ -1220,7 +1220,7 @@ const inboundNamesSinceKey = "xrayInboundNamesSince"
 // StartCoreWithInboundNamesSince runs start with the per-inbound switch in effect. The first start
 // sets it to at before starting and persists it only once start succeeds; later starts keep it.
 func (s *SettingService) StartCoreWithInboundNamesSince(at time.Time, start func() error) error {
-	if err := syncInboundNames(); err != nil {
+	if err := s.LoadInboundNameHistory(); err != nil {
 		logger.Warning("persist the per-inbound core names failed:", err)
 	}
 	stored, err := s.storedInboundNamesSince()

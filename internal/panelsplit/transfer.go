@@ -208,7 +208,6 @@ func transfer(tx *sql.Tx, src, dst *nodetoken.Codec, r *Report) error {
 		"INSERT INTO edge.settings(key,value) VALUES('subEnable','false')",
 		"INSERT INTO edge.settings(key,value) SELECT key,value FROM main.settings WHERE key IN (" + forwardingKeys + ")",
 		"DELETE FROM main.settings WHERE key IN ('xrayTemplateConfig','accessAuditCursor')",
-		"INSERT OR IGNORE INTO edge.core_client_names(email,inbound_tag) SELECT email,inbound_tag FROM main.core_client_names",
 		"DELETE FROM main.inbound_reach_grants WHERE inbound_id IN (SELECT id FROM edge.inbounds)",
 		`UPDATE edge.client_traffics AS t SET inbound_id=(SELECT min(b.inbound_id) FROM edge.client_inbounds b JOIN edge.clients c ON c.id=b.client_id WHERE c.email=t.email)
    WHERE inbound_id NOT IN (SELECT id FROM edge.inbounds)`,
@@ -217,10 +216,35 @@ func transfer(tx *sql.Tx, src, dst *nodetoken.Codec, r *Report) error {
 			return err
 		}
 	}
+	if err := transferCoreNames(tx); err != nil {
+		return err
+	}
 	if err := baseline(tx, r.NodeID); err != nil {
 		return err
 	}
 	_, err := tx.ExecContext(context.Background(), `UPDATE main.inbounds SET node_id=?,origin_node_guid=(SELECT value FROM edge.settings WHERE key='panelGuid') WHERE node_id IS NULL`, r.NodeID)
+	return err
+}
+
+// transferCoreNames accepts a source from before the table existed, but never drops names.
+func transferCoreNames(tx *sql.Tx) error {
+	ctx := context.Background()
+	// An upgraded seed ran the backfill while empty; run it again over the migrated clients.
+	if _, err := tx.ExecContext(ctx, "DELETE FROM edge.history_of_seeders WHERE seeder_name='CoreClientNamesBackfill'"); err != nil {
+		return err
+	}
+	var source, seed bool
+	const table = ".sqlite_master WHERE type='table' AND name='core_client_names')"
+	if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM main"+table+", EXISTS(SELECT 1 FROM edge"+table).Scan(&source, &seed); err != nil {
+		return err
+	}
+	if !source {
+		return nil
+	}
+	if !seed {
+		return errors.New("missing seed table core_client_names: initialize the seed with the source's version")
+	}
+	_, err := tx.ExecContext(ctx, "INSERT OR IGNORE INTO edge.core_client_names(email,inbound_tag) SELECT email,inbound_tag FROM main.core_client_names")
 	return err
 }
 

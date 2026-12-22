@@ -293,6 +293,54 @@ func TestSharedShadowsocksConfig(t *testing.T) {
 	must(t, database.CloseDB())
 }
 
+// Releases up to 1.2.8 have no core_client_names table and never ran its backfill.
+func dropCoreNames(t *testing.T, path string) {
+	t.Helper()
+	db, err := sql.Open("sqlite3", path)
+	must(t, err)
+	_, err = db.ExecContext(t.Context(), "DROP TABLE core_client_names; DELETE FROM history_of_seeders WHERE seeder_name='CoreClientNamesBackfill'")
+	must(t, err)
+	must(t, db.Close())
+}
+
+// The node's core is not given a disabled client, so only the stored names decode its old lines.
+func TestSplitSourceWithoutCoreNames(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		oldSeed bool
+	}{{"old seed", true}, {"upgraded seed", false}} {
+		t.Run(tc.name, func(t *testing.T) {
+			o, _, dst := fixture(t)
+			dropCoreNames(t, o.Source)
+			if tc.oldSeed {
+				dropCoreNames(t, o.Seed)
+			}
+			src, err := sql.Open("sqlite3", o.Source)
+			must(t, err)
+			_, err = src.ExecContext(t.Context(), "UPDATE clients SET enable=0")
+			must(t, err)
+			must(t, src.Close())
+			o.Out = filepath.Join(t.TempDir(), "staged")
+			_, err = Run(o)
+			must(t, err)
+			nodetoken.Init(dst)
+			must(t, database.InitDB(filepath.Join(o.Out, "node.db")))
+			t.Cleanup(func() { _ = database.CloseDB() })
+			node, err := database.GetDB().DB()
+			must(t, err)
+			check(t, node, "count(*)=1 AND min(email)='alice' AND min(inbound_tag)='edge-in' FROM core_client_names")
+		})
+	}
+}
+
+func TestSplitRefusesToDropCoreNames(t *testing.T) {
+	o, _, _ := fixture(t)
+	dropCoreNames(t, o.Seed)
+	if _, err := Run(o); err == nil || !strings.Contains(err.Error(), "missing seed table core_client_names") {
+		t.Fatalf("want a refusal naming the missing seed table, got %v", err)
+	}
+}
+
 func TestRejectIncompatibleBackup(t *testing.T) {
 	for _, tc := range []struct{ ddl, want string }{
 		{"UPDATE clients SET limit_hwid=1", "nonzero legacy hardware limit"},

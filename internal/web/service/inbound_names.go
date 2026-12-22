@@ -2,27 +2,46 @@ package service
 
 import (
 	"errors"
+	"sync/atomic"
 	"time"
 
 	"github.com/TingChieh/FluxPanel/internal/database"
 	"github.com/TingChieh/FluxPanel/internal/database/model"
 	"github.com/TingChieh/FluxPanel/internal/xray"
 
+	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
 
 const coreNameInsertBatch = 200
 
+// nameHistoryDB is the database whose name history was last loaded and merged. An import
+// replaces the handle, so the new database counts as unsynced until that succeeds again.
+var nameHistoryDB atomic.Pointer[gorm.DB]
+
+func inboundNameHistoryLoaded() bool {
+	db := database.GetDB()
+	return db != nil && nameHistoryDB.Load() == db
+}
+
 // LoadInboundNameHistory restores what decoding access-log lines from before this process
-// needs. It must run before anything reads the log, even if the core then fails to start.
+// needs, and stores the names this process issued that the database lacks.
 func (s *SettingService) LoadInboundNameHistory() error {
+	db := database.GetDB()
+	if db == nil {
+		return errors.New("database is not initialized")
+	}
 	since, err := s.storedInboundNamesSince()
 	if err == nil {
 		xray.SetInboundNamesSince(since)
 	} else if database.IsNotFound(err) {
 		err = nil
 	}
-	return errors.Join(err, syncInboundNames())
+	if err := errors.Join(err, mergeInboundNames(db)); err != nil {
+		return err
+	}
+	nameHistoryDB.Store(db)
+	return nil
 }
 
 func (s *SettingService) storedInboundNamesSince() (time.Time, error) {
@@ -33,21 +52,18 @@ func (s *SettingService) storedInboundNamesSince() (time.Time, error) {
 	return time.Parse(time.RFC3339Nano, setting.Value)
 }
 
-// SaveNewInboundNames stores the names issued to the running core since the last save.
+// SaveNewInboundNames stores the names issued to the running core since the last save, or
+// all of them when the database was replaced and not yet synced.
 func SaveNewInboundNames() error {
-	if !xray.InboundNamesUnsaved() {
+	if inboundNameHistoryLoaded() && !xray.InboundNamesUnsaved() {
 		return nil
 	}
-	return syncInboundNames()
+	return (&SettingService{}).LoadInboundNameHistory()
 }
 
-// syncInboundNames merges the stored names with the ones in memory, in both directions: an
+// mergeInboundNames merges the stored names with the ones in memory, in both directions: an
 // imported database lacks the names this host already logged.
-func syncInboundNames() error {
-	db := database.GetDB()
-	if db == nil {
-		return errors.New("database is not initialized")
-	}
+func mergeInboundNames(db *gorm.DB) error {
 	var rows []model.CoreClientName
 	if err := db.Find(&rows).Error; err != nil {
 		return err
