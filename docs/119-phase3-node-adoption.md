@@ -140,15 +140,42 @@ deliveries, settles an acknowledged generation only when the peer confirms a
 non-pending runtime state, and applies the readback rules on a conflict: a
 superseded generation is dropped without churn, an already applied digest
 settles, and a peer that is ahead of committed state is blocked for review.
+A blocked or refusing peer gets no leases for any inbound. A payload the peer
+rejects as invalid parks only its own inbound until the desired state changes.
 Retries use jittered exponential backoff from one to sixty seconds.
 
-Lease issuance persists sequence and issuance time before dispatch, refreshes
-no more often than every five seconds, never re-dates a queued lease, requires
-a measurement younger than ten seconds whose offset interval is ordered and
-inside two seconds, and caps each grant at the applicable deadlines. A
-snapshot pull refreshes the measurement between deliveries. `PairTarget` and
-`PairAuthority` are the operator provisioning steps; they create pairing state
-and grant no authority.
+Each sync renews the leases of settled inbounds first, then dispatches due
+deliveries and returns to the leases whenever five seconds pass in between. A
+failure in one phase or inbound never skips the others.
+
+Lease issuance persists sequence and issuance time before dispatch and never
+re-dates a queued lease. It renews a confirmed lease once per five-second tick
+and caps each grant at the applicable deadlines. An unconfirmed grant is
+repeated byte for byte only while its clock measurement is the newest one. The
+node refuses it afterwards, so the master issues the next sequence instead,
+which also supersedes a grant whose reply was lost.
+
+The node accepts a measurement for ten seconds. The master requires an ordered
+offset interval inside two seconds and pulls a snapshot when its measurement is
+older than five seconds, also in the middle of a pass. Every apply or snapshot
+request invalidates the previous measurement, because the node may have
+replaced it even when the reply is lost.
+
+One lease request carries up to 256 grants of one inbound, half the protocol
+limit and far below the 4 MiB body cap. Requests go out by nearest cutoff. An
+unconfirmed lease counts from its last attempt, so a request that keeps getting
+lost cannot hold the head of the queue. The node installs a request
+all-or-nothing. After a refusal the master retries once with a fresh
+measurement, then halves the batch after the other inbounds had their turn,
+with at most 64 extra requests per pass. A grant refused on its own leaves the
+shared batches. It is probed separately with a new sequence after 5 to 60
+seconds, or rejoins them when its grant key changes.
+
+The dispatch job starts every target on its own and never waits for one, so a
+dead node cannot make cron skip a tick. Eight slots bound the local work and
+are released during network waits. A target stops after 15 seconds and never
+runs twice at once. `PairTarget` and `PairAuthority` are the operator
+provisioning steps; they create pairing state and grant no authority.
 
 The master dispatcher accepts single-body applies below 8 MiB. Sending
 larger transfers from the master is deferred. The node supports receiving
