@@ -7,6 +7,7 @@ import (
 
 	"gorm.io/gorm"
 
+	"github.com/TingChieh/FluxPanel/internal/database"
 	lc "github.com/TingChieh/FluxPanel/internal/lifecycle"
 )
 
@@ -40,8 +41,8 @@ func (s *Store) Snapshot(p lc.LifecyclePeer, receiveMS, replyMS int64, next stri
 		LifecyclePeer: p, ReceiveMS: decimal(receiveMS), ReplyMS: decimal(replyMS),
 		Applied: []lc.LifecycleApplied{}, FinalAcks: []lc.LifecycleFinalAck{}, Usage: []lc.LifecycleUsage{},
 	}
-	err := s.db.Transaction(func(tx *gorm.DB) error {
-		if _, err := s.bound(tx, p); err != nil {
+	err := database.ReadSnapshot(s.db, func(tx *gorm.DB) error {
+		if _, err := s.boundRead(tx, p); err != nil {
 			return err
 		}
 		out.MeasurementID = s.clock.measure(p, receiveMS, replyMS).ID
@@ -52,21 +53,34 @@ func (s *Store) Snapshot(p lc.LifecyclePeer, receiveMS, replyMS int64, next stri
 		remaining := lc.MaxPage - len(base) - 128
 		budget := lc.MaxEntries
 		// Keyset pagination uses the last emitted row within each independent stream.
-		queries := []string{
-			"SELECT rowid AS pos,inbound_id,generation,digest,runtime_status FROM replica_inbound",
-			`SELECT l.rowid AS pos,l.inbound_id,l.client_id,l.status,m.member_revision FROM replica_link l JOIN replica_member m USING(authority_id,target_id,client_id)`,
-			"SELECT rowid AS pos,client_id,source_id,stream_id,window,seq FROM replica_receipt",
+		type phaseQuery struct {
+			selectSQL string
+			posCol    string
+		}
+		var queries []phaseQuery
+		if tx.Name() == "postgres" {
+			queries = []phaseQuery{
+				{"SELECT pos,inbound_id,generation,digest,runtime_status FROM replica_inbound", "pos"},
+				{"SELECT l.pos,l.inbound_id,l.client_id,l.status,m.member_revision FROM replica_link l JOIN replica_member m USING(authority_id,target_id,client_id)", "l.pos"},
+				{`SELECT pos,client_id,source_id,stream_id,"window",seq FROM replica_receipt`, "pos"},
+			}
+		} else {
+			queries = []phaseQuery{
+				{"SELECT rowid AS pos,inbound_id,generation,digest,runtime_status FROM replica_inbound", "rowid"},
+				{"SELECT l.rowid AS pos,l.inbound_id,l.client_id,l.status,m.member_revision FROM replica_link l JOIN replica_member m USING(authority_id,target_id,client_id)", "l.rowid"},
+				{`SELECT rowid AS pos,client_id,source_id,stream_id,"window",seq FROM replica_receipt`, "rowid"},
+			}
 		}
 		for ; phase < len(queries); phase++ {
 			var rows []struct {
 				Pos, Generation, MemberRevision, Window, Seq                           int64
 				InboundID, ClientID, SourceID, StreamID, Digest, RuntimeStatus, Status string
 			}
-			query := queries[phase] + " WHERE authority_id=? AND target_id=? AND pos>?"
+			query := queries[phase].selectSQL + " WHERE authority_id=? AND target_id=? AND " + queries[phase].posCol + ">?"
 			if phase == 2 {
-				query += " AND final=1 AND source_id=target_id"
+				query += " AND final=true AND source_id=target_id"
 			}
-			if err := tx.Raw(query+" ORDER BY pos LIMIT ?", p.AuthorityID, p.TargetID, cursor, budget+1).Scan(&rows).Error; err != nil {
+			if err := tx.Raw(query+" ORDER BY "+queries[phase].posCol+" LIMIT ?", p.AuthorityID, p.TargetID, cursor, budget+1).Scan(&rows).Error; err != nil {
 				return err
 			}
 			for _, r := range rows {
@@ -128,18 +142,23 @@ func (s *Store) Receipts(r lc.LifecycleReceipts) (lc.LifecycleReceipts, error) {
 				return lc.ErrConflict
 			}
 			var seq int64
-			if err := tx.Raw(`SELECT seq FROM replica_receipt WHERE authority_id=? AND target_id=? AND client_id=? AND source_id=? AND stream_id=? AND window=?`,
+			if err := tx.Raw(`SELECT seq FROM replica_receipt WHERE authority_id=? AND target_id=? AND client_id=? AND source_id=? AND stream_id=? AND "window"=?`,
 				r.AuthorityID, r.TargetID, a.ClientID, a.SourceID, a.StreamID, unsigned(a.Window)).Scan(&seq).Error; err != nil {
 				return err
 			}
 			if unsigned(a.Seq) < seq {
 				return lc.ErrConflict
 			}
-			if err := tx.Exec(`INSERT INTO replica_receipt(authority_id,target_id,client_id,source_id,stream_id,window,seq,final)
-			 VALUES(?,?,?,?,?,?,?,0)
-			 ON CONFLICT(authority_id,target_id,client_id,source_id,stream_id,window) DO UPDATE SET seq=excluded.seq`,
-				r.AuthorityID, r.TargetID, a.ClientID, a.SourceID, a.StreamID, unsigned(a.Window), unsigned(a.Seq)).Error; err != nil {
-				return err
+			res := tx.Exec(`INSERT INTO replica_receipt(authority_id,target_id,client_id,source_id,stream_id,"window",seq,final)
+			 VALUES(?,?,?,?,?,?,?,false)
+			 ON CONFLICT(authority_id,target_id,client_id,source_id,stream_id,"window") DO UPDATE SET seq=excluded.seq
+			 WHERE replica_receipt.seq <= excluded.seq`,
+				r.AuthorityID, r.TargetID, a.ClientID, a.SourceID, a.StreamID, unsigned(a.Window), unsigned(a.Seq))
+			if res.Error != nil {
+				return res.Error
+			}
+			if res.RowsAffected == 0 {
+				return lc.ErrConflict
 			}
 		}
 		return nil
@@ -160,8 +179,11 @@ func (s *Store) Expire(nowMS int64) ([]lc.LifecycleStatus, error) {
 	nowMS = s.clock.enforcementTime(nowMS)
 	var out []lc.LifecycleStatus
 	err := s.db.Transaction(func(tx *gorm.DB) error {
+		if err := lockAllFencesForUpdate(tx); err != nil {
+			return err
+		}
 		var links []linkRow
-		if err := tx.Table("replica_link").Where("removed=0").Order("authority_id,target_id,inbound_id,client_id").Find(&links).Error; err != nil {
+		if err := tx.Table("replica_link").Where("removed=false").Order("authority_id,target_id,inbound_id,client_id").Find(&links).Error; err != nil {
 			return err
 		}
 		type memberID struct{ authority, target, client string }
@@ -197,7 +219,7 @@ func (s *Store) Expire(nowMS int64) ([]lc.LifecycleStatus, error) {
 			if reason == "" || (member.LocalDeny && l.CutoffMS == 0 && !status.Serving) {
 				continue
 			}
-			if err := tx.Exec("UPDATE replica_member SET local_deny=1,deny_reason=? WHERE authority_id=? AND target_id=? AND client_id=?",
+			if err := tx.Exec("UPDATE replica_member SET local_deny=true,deny_reason=? WHERE authority_id=? AND target_id=? AND client_id=?",
 				reason, l.AuthorityID, l.TargetID, l.ClientID).Error; err != nil {
 				return err
 			}
@@ -255,6 +277,9 @@ func (s *Store) Confirm(authority, target, inbound string, generation int64, run
 func (s *Store) ConfirmPlan(plan InboundPlan, runtime string, statuses []lc.LifecycleStatus, hashes map[string]string) error {
 	authority, target, inbound, generation := plan.AuthorityID, plan.TargetID, plan.InboundID, plan.Generation
 	return s.db.Transaction(func(tx *gorm.DB) error {
+		if err := lockFenceForUpdate(tx, authority, target); err != nil {
+			return err
+		}
 		var row inboundRow
 		if err := tx.Table("replica_inbound").Where("authority_id=? AND target_id=? AND inbound_id=?", authority, target, inbound).Take(&row).Error; err != nil {
 			return err
@@ -309,6 +334,9 @@ func (s *Store) SetLocalDeny(authority, target, client string, on bool, reason s
 		return lc.ErrInvalid
 	}
 	return s.db.Transaction(func(tx *gorm.DB) error {
+		if err := lockFenceForUpdate(tx, authority, target); err != nil {
+			return err
+		}
 		result := tx.Exec("UPDATE replica_member SET local_deny=?,deny_reason=? WHERE authority_id=? AND target_id=? AND client_id=?",
 			on, reason, authority, target, client)
 		if result.Error != nil {
@@ -336,12 +364,44 @@ func markPending(tx *gorm.DB, authority, target, client string) error {
 
 // CompleteDrains records the shared restart for confirmed removals only.
 func (s *Store) CompleteDrains() error {
+	if s.db.Name() == "postgres" {
+		return s.db.Transaction(func(tx *gorm.DB) error {
+			if err := lockAllFencesForUpdate(tx); err != nil {
+				return err
+			}
+			return tx.Exec(`UPDATE replica_link
+			 SET status=(status::jsonb || '{"drainState":"complete","drainDueMs":0,"withdrawn":false,"serving":false}'::jsonb)::text
+			 WHERE (status::jsonb -> 'credentialRemoved') = 'true'::jsonb AND (status::jsonb -> 'drainState') = '"pending"'::jsonb`).Error
+		})
+	}
 	return s.db.Exec(`UPDATE replica_link SET status=json_set(status,'$.drainState','complete','$.drainDueMs',0,'$.withdrawn',json('false'),'$.serving',json('false'))
 WHERE json_extract(status,'$.credentialRemoved')=1 AND json_extract(status,'$.drainState')='pending'`).Error
 }
 
+func lockFenceForUpdate(tx *gorm.DB, authority, target string) error {
+	if tx.Name() != "postgres" {
+		return nil
+	}
+	return tx.Exec(`SELECT 1 FROM replica_fence WHERE authority_id=? AND target_id=? FOR UPDATE`, authority, target).Error
+}
+
+func lockAllFencesForUpdate(tx *gorm.DB) error {
+	if tx.Name() != "postgres" {
+		return nil
+	}
+	return tx.Exec(`SELECT 1 FROM replica_fence ORDER BY authority_id, target_id FOR UPDATE`).Error
+}
+
 func (s *Store) EarliestDrain() (int64, error) {
 	var due int64
+	if s.db.Name() == "postgres" {
+		err := s.db.Raw(`SELECT coalesce(min((status::jsonb->>'drainDueMs')::bigint),0)
+		 FROM replica_link
+		 WHERE (status::jsonb -> 'drainState') = '"pending"'::jsonb
+		   AND pg_catalog.jsonb_typeof(status::jsonb -> 'drainDueMs') = 'number'
+		   AND (status::jsonb->>'drainDueMs')::bigint > 0`).Scan(&due).Error
+		return due, err
+	}
 	err := s.db.Raw(`SELECT coalesce(min(json_extract(status,'$.drainDueMs')),0) FROM replica_link WHERE json_extract(status,'$.drainState')='pending' AND json_extract(status,'$.drainDueMs')>0`).Scan(&due).Error
 	return due, err
 }

@@ -146,7 +146,7 @@ func TestAuditTelegramTokenIsWriteOnlyAndEncrypted(t *testing.T) {
 		t.Fatalf("config view exposes the token: %s", raw)
 	}
 	var row model.Setting
-	if err := database.GetDB().Where("`key` = ?", auditTelegramSettingKey).First(&row).Error; err != nil {
+	if err := database.GetDB().Where("key = ?", auditTelegramSettingKey).First(&row).Error; err != nil {
 		t.Fatal(err)
 	}
 	if strings.Contains(row.Value, testBotToken) || !strings.Contains(row.Value, "enc:v1:") {

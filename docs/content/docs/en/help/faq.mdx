@@ -17,9 +17,12 @@ See [Installation](/docs/guide/installation).
 
 ## SQLite or PostgreSQL?
 
-FluxPanel supports only SQLite. Select **SQLite** if the installer asks you to choose a database.
+SQLite is the default and works well for most deployments. For larger
+installations, heavy access-audit/traffic history, or multi-node setups, choose
+PostgreSQL (the installer can set it up locally, or you can point
+`XUI_DB_TYPE=postgres` and `XUI_DB_DSN` at an existing server).
 
-See [Database](/docs/reference/database) for the file location and backup commands.
+See [Database](/docs/reference/database) for setup and migration commands.
 
 ## Which client apps work with it?
 

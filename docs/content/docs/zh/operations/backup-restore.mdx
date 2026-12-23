@@ -9,7 +9,7 @@ icon: DatabaseBackup
 
 ## 需要备份的内容
 
-- **数据库** — `/etc/x-ui/x-ui.db` (SQLite)
+- **数据库** —— 默认为 `/etc/x-ui/x-ui.db`（SQLite）；若启用 `XUI_DB_TYPE=postgres`，则为对应的 PostgreSQL 数据库（面板内备份 / 恢复使用 `pg_dump` / `pg_restore` 自定义格式 `.dump` 归档）。
 - **证书** —— `/root/cert/` 下的所有内容（或你存放 TLS 证书的任意位置）。
 
 ## 手动备份
@@ -38,7 +38,14 @@ cp /etc/x-ui/x-ui.db /root/x-ui-backup-$(date +%F).db
 ```bash
 /usr/local/x-ui/x-ui migrate-db --dump /root/x-ui.sql
 /usr/local/x-ui/x-ui migrate-db --restore /root/x-ui.sql --out /root/x-ui-restored.db
+XUI_DB_DSN="postgres://xui:password@127.0.0.1:5432/xui?sslmode=disable" /usr/local/x-ui/x-ui migrate-db --to-postgres
 ```
+
+PostgreSQL 配置与迁移详情请参阅[数据库](/docs/reference/database)。
+
+<Callout type="warn">
+  在 PostgreSQL 上，通过 `pg_restore --clean` 恢复 `.dump` 归档只会替换归档内包含的对象，不会自动删除备份之后新建的额外表。来自上游 3x-ui、缺少 `lifecycle_installation` 表的 PostgreSQL 归档会在修改数据库前被拒绝。
+</Callout>
 
 <Callout type="info">
   无论采用哪种方式，都请将备份保存在**服务器之外**，并不时测试一次恢复——

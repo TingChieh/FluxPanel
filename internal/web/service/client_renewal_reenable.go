@@ -41,7 +41,7 @@ func (s *ClientService) renewalReenables(email string, newTotal, newExpiry int64
 	if newTotal > 0 {
 		var globalDepleted int64
 		if err := db.Model(&model.ClientGlobalTraffic{}).
-			Where("email = ? AND updated_at >= ? AND up + down >= ?", email, globalTrafficFreshSince(time.Now()), newTotal).
+			Where("email = ? AND updated_at >= ? AND "+database.SafeSumExpr("up", "down")+" >= ?", email, globalTrafficFreshSince(time.Now()), newTotal).
 			Count(&globalDepleted).Error; err == nil && globalDepleted > 0 {
 			return false // a master's pushed usage still depletes the fresh quota
 		}

@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 
 	lc "github.com/TingChieh/FluxPanel/internal/lifecycle"
 	"github.com/TingChieh/FluxPanel/internal/util/wirecodec"
@@ -155,8 +156,16 @@ func found(query *gorm.DB, dst any) (bool, error) {
 }
 
 func (s *Store) fence(tx *gorm.DB, authority, target string) (*Fence, error) {
+	return s.fenceRow(tx, authority, target, true)
+}
+
+func (s *Store) fenceRow(tx *gorm.DB, authority, target string, forUpdate bool) (*Fence, error) {
 	var f Fence
-	ok, err := found(tx.Table("replica_fence").Where("authority_id=? AND target_id=?", authority, target), &f)
+	q := tx.Table("replica_fence").Where("authority_id=? AND target_id=?", authority, target)
+	if forUpdate && tx.Name() == "postgres" {
+		q = q.Clauses(clause.Locking{Strength: "UPDATE"})
+	}
+	ok, err := found(q, &f)
 	if err != nil {
 		return nil, err
 	}
@@ -168,7 +177,15 @@ func (s *Store) fence(tx *gorm.DB, authority, target string) (*Fence, error) {
 
 // bound requires an enrolled, unfenced peer on the current boot and epoch.
 func (s *Store) bound(tx *gorm.DB, p lc.LifecyclePeer) (*Fence, error) {
-	f, err := s.fence(tx, p.AuthorityID, p.TargetID)
+	return s.boundRow(tx, p, true)
+}
+
+func (s *Store) boundRead(tx *gorm.DB, p lc.LifecyclePeer) (*Fence, error) {
+	return s.boundRow(tx, p, false)
+}
+
+func (s *Store) boundRow(tx *gorm.DB, p lc.LifecyclePeer, forUpdate bool) (*Fence, error) {
+	f, err := s.fenceRow(tx, p.AuthorityID, p.TargetID, forUpdate)
 	if err != nil {
 		return nil, err
 	}

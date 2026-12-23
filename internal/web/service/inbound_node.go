@@ -305,8 +305,8 @@ func (s *InboundService) upsertNodeBaseline(tx *gorm.DB, nodeID int, email strin
 		DoUpdates: clause.Assignments(map[string]any{
 			"up":                  counter.Up,
 			"down":                counter.Down,
-			"acc_up":              gorm.Expr(database.ClampedAddExpr("acc_up"), addUp),
-			"acc_down":            gorm.Expr(database.ClampedAddExpr("acc_down"), addDown),
+			"acc_up":              gorm.Expr(database.ClampedAddExpr("node_client_traffics.acc_up"), addUp),
+			"acc_down":            gorm.Expr(database.ClampedAddExpr("node_client_traffics.acc_down"), addDown),
 			"detached":            false,
 			"dipped_while_frozen": dippedWhileFrozen,
 		}),

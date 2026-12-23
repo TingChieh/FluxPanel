@@ -18,6 +18,7 @@ import (
 	stdnet "net"
 	"net/http"
 	"net/netip"
+	"net/url"
 	"os"
 	"os/exec"
 	"path"
@@ -40,6 +41,7 @@ import (
 	"github.com/TingChieh/FluxPanel/internal/xray"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	utls "github.com/refraction-networking/utls"
 	"github.com/shirou/gopsutil/v4/cpu"
 	"github.com/shirou/gopsutil/v4/disk"
@@ -1473,12 +1475,20 @@ func (s *ServerService) GetConfigJson() (any, error) {
 }
 
 func (s *ServerService) GetDb() ([]byte, error) {
-	backupPath, cleanup, err := s.backupSQLite()
+	backupPath, cleanup, err := s.GetDbFile()
 	if err != nil {
 		return nil, err
 	}
 	defer cleanup()
 	return os.ReadFile(backupPath)
+}
+
+// GetDbFile writes a backup archive into a private 0700 temp dir for streaming.
+func (s *ServerService) GetDbFile() (string, func(), error) {
+	if database.IsPostgres() {
+		return s.exportPostgresDBToTempFile()
+	}
+	return s.backupSQLite()
 }
 
 func (s *ServerService) backupSQLite() (string, func(), error) {
@@ -1507,7 +1517,11 @@ func (s *ServerService) backupSQLite() (string, func(), error) {
 // is .dump on PostgreSQL and .db on SQLite; the base falls back to "x-ui" when
 // no address is known.
 func (s *ServerService) BackupFilename(requestHost string) string {
-	return s.backupHost(requestHost) + backupDateSuffix(time.Now()) + ".db"
+	ext := ".db"
+	if database.IsPostgres() {
+		ext = ".dump"
+	}
+	return s.backupHost(requestHost) + backupDateSuffix(time.Now()) + ext
 }
 
 // backupDateSuffix returns the _YYYY-MM-DD_HHMMSS chronological suffix appended
@@ -1565,18 +1579,50 @@ func sanitizeBackupHost(host string) string {
 	return out
 }
 
-// GetMigration produces a portable SQL text dump (.dump) of the SQLite database.
+// GetMigrationFile writes a cross-engine migration file to a temp path for streaming:
+// a .dump SQL script on SQLite, or an exported SQLite .db on PostgreSQL.
+func (s *ServerService) GetMigrationFile() (string, string, func(), error) {
+	tmpDir, err := os.MkdirTemp("", "x-ui-migration-*")
+	if err != nil {
+		return "", "", nil, err
+	}
+	cleanup := func() { _ = os.RemoveAll(tmpDir) }
+
+	if database.IsPostgres() {
+		tmpPath := filepath.Join(tmpDir, "x-ui.db")
+		if err := database.ExportPostgresToSQLite(config.GetDBDSN(), tmpPath); err != nil {
+			cleanup()
+			return "", "", nil, err
+		}
+		return tmpPath, "x-ui.db", cleanup, nil
+	}
+
+	backupPath, backupCleanup, err := s.backupSQLite()
+	if err != nil {
+		cleanup()
+		return "", "", nil, err
+	}
+	defer backupCleanup()
+	tmpPath := filepath.Join(tmpDir, "x-ui.dump")
+	if err := database.DumpSQLite(backupPath, tmpPath); err != nil {
+		cleanup()
+		return "", "", nil, err
+	}
+	return tmpPath, "x-ui.dump", cleanup, nil
+}
+
+// GetMigration returns a cross-engine migration file in memory.
 func (s *ServerService) GetMigration() ([]byte, string, error) {
-	backupPath, cleanup, err := s.backupSQLite()
+	path, filename, cleanup, err := s.GetMigrationFile()
 	if err != nil {
 		return nil, "", err
 	}
 	defer cleanup()
-	data, err := database.DumpSQLiteToBytes(backupPath)
+	data, err := os.ReadFile(path)
 	if err != nil {
 		return nil, "", err
 	}
-	return data, "x-ui.dump", nil
+	return data, filename, nil
 }
 
 // hostBoundSettingKeys are the settings that describe *this* machine rather
@@ -1664,6 +1710,9 @@ var lazilyMintedSettingKeys = map[string]bool{
 }
 
 func (s *ServerService) ImportDB(file multipart.File, keepHostSettings bool) error {
+	if database.IsPostgres() {
+		return s.importPostgresDB(file, keepHostSettings)
+	}
 	kind, err := sniffUploadKind(file)
 	if err != nil {
 		return common.NewErrorf("Error reading uploaded file: %v", err)
@@ -1676,20 +1725,12 @@ func (s *ServerService) ImportDB(file multipart.File, keepHostSettings bool) err
 		return common.NewError("Invalid file: expected a SQLite database (.db) from Back Up or a SQLite migration dump (.dump)")
 	}
 
-	tempPath := fmt.Sprintf("%s.temp", config.GetDBPath())
-
-	if _, err := os.Stat(tempPath); err == nil {
-		if errRemove := os.Remove(tempPath); errRemove != nil {
-			return common.NewErrorf("Error removing existing temporary db file: %v", errRemove)
-		}
+	tempDir, err := os.MkdirTemp(filepath.Dir(config.GetDBPath()), ".x-ui-import-*")
+	if err != nil {
+		return common.NewErrorf("Error creating temporary folder: %v", err)
 	}
-	defer func() {
-		if _, err := os.Stat(tempPath); err == nil {
-			if rerr := os.Remove(tempPath); rerr != nil {
-				logger.Warningf("Warning: failed to remove temp file: %v", rerr)
-			}
-		}
-	}()
+	defer os.RemoveAll(tempDir)
+	tempPath := filepath.Join(tempDir, "import.db")
 
 	if err := stageSQLiteUpload(file, kind, tempPath); err != nil {
 		return err
@@ -1702,9 +1743,15 @@ func (s *ServerService) ImportDB(file multipart.File, keepHostSettings bool) err
 		return common.NewErrorf("This file cannot be imported: %v", err)
 	}
 
+	dbRestoreMu.Lock()
+	defer dbRestoreMu.Unlock()
+
+	resumeTrafficWriter := pauseTrafficWriter()
+	defer resumeTrafficWriter()
+
 	xrayStopped := true
 	defer func() {
-		if xrayStopped {
+		if xrayStopped && database.GetDB() != nil {
 			if errR := s.RestartXrayService(); errR != nil {
 				logger.Warningf("Failed to restart Xray after DB import error: %v", errR)
 			}
@@ -1787,6 +1834,10 @@ func (s *ServerService) ImportDB(file multipart.File, keepHostSettings bool) err
 	resumeIngest()
 
 	s.inboundService.MigrateDB()
+	if err := resetReplicaAfterRestore(); err != nil {
+		xrayStopped = false
+		return common.NewErrorf("Imported DB but failed to reset replicated credentials; Xray remains stopped: %v", err)
+	}
 
 	xrayStopped = false
 	if err = s.RestartXrayService(); err != nil {
@@ -1836,14 +1887,852 @@ func sniffUploadKind(file multipart.File) (int, error) {
 	return sniffImportKind(header[:n]), nil
 }
 
-func saveUploadedFile(file multipart.File, dstPath string) error {
-	dst, err := os.Create(dstPath)
+const (
+	MaxDBImportBytes = 512 << 20
+	pgToolTimeout    = 10 * time.Minute
+	pgProbeTimeout   = 30 * time.Second
+)
+
+var dbRestoreMu sync.Mutex
+
+// pgConnEnv turns a PostgreSQL URI or libpq key=value DSN into PG* env vars via
+// pgx.ParseConfig, stripping inherited PG* vars and preserving TLS options.
+func pgConnEnv(dsn string) (env []string, dbname, schema string, err error) {
+	trimmed := strings.TrimSpace(dsn)
+	if trimmed == "" {
+		return nil, "", "", common.NewError("PostgreSQL DSN is empty")
+	}
+	if strings.Contains(trimmed, "://") &&
+		!strings.HasPrefix(trimmed, "postgres://") &&
+		!strings.HasPrefix(trimmed, "postgresql://") {
+		u, _ := url.Parse(trimmed)
+		scheme := ""
+		if u != nil {
+			scheme = u.Scheme
+		}
+		return nil, "", "", common.NewErrorf("unsupported DSN scheme %q", scheme)
+	}
+
+	cfg, parseErr := pgx.ParseConfig(trimmed)
+	if parseErr != nil {
+		return nil, "", "", database.RedactDSNError(parseErr, trimmed)
+	}
+	// pgx adds a same-host plaintext fallback for sslmode=prefer/allow; only distinct endpoints are multi-host.
+	for _, fb := range cfg.Fallbacks {
+		if fb.Host != cfg.Host || fb.Port != cfg.Port {
+			return nil, "", "", common.NewError("multi-host PostgreSQL DSNs are not supported for pg_dump/pg_restore")
+		}
+	}
+	dbname = strings.TrimSpace(cfg.Database)
+	if dbname == "" {
+		return nil, "", "", common.NewError("PostgreSQL DSN is missing a database name")
+	}
+
+	opts, optErr := parsePostgresDSNOptions(trimmed)
+	if optErr != nil {
+		return nil, "", "", database.RedactDSNError(optErr, trimmed)
+	}
+	host := cfg.Host
+	if host == "" {
+		host = "127.0.0.1"
+	}
+	port := strconv.Itoa(int(cfg.Port))
+	if cfg.Port == 0 {
+		port = "5432"
+	}
+
+	// Scrub inherited PG* vars so ambient shell settings cannot redirect pg_dump/pg_restore.
+	baseEnv := os.Environ()
+	env = make([]string, 0, len(baseEnv)+12)
+	for _, entry := range baseEnv {
+		if strings.HasPrefix(entry, "PG") {
+			continue
+		}
+		env = append(env, entry)
+	}
+	env = append(env, "PGHOST="+host, "PGPORT="+port, "PGDATABASE="+dbname)
+	if cfg.User != "" {
+		env = append(env, "PGUSER="+cfg.User)
+	}
+	if cfg.Password != "" {
+		env = append(env, "PGPASSWORD="+cfg.Password)
+	}
+	for _, pair := range [][2]string{
+		{"sslmode", "PGSSLMODE"},
+		{"sslrootcert", "PGSSLROOTCERT"},
+		{"sslcert", "PGSSLCERT"},
+		{"sslkey", "PGSSLKEY"},
+		{"sslpassword", "PGSSLPASSWORD"},
+		{"sslnegotiation", "PGSSLNEGOTIATION"},
+	} {
+		if v := opts[pair[0]]; v != "" {
+			env = append(env, pair[1]+"="+v)
+		}
+	}
+
+	sp := strings.TrimSpace(cfg.RuntimeParams["search_path"])
+	if sp == "" {
+		sp = strings.TrimSpace(opts["search_path"])
+	}
+	if sp != "" {
+		if strings.Contains(sp, ",") {
+			return nil, "", "", common.NewError("multi-schema search_path is not supported for pg_dump/pg_restore")
+		}
+		schema = strings.Trim(sp, `"`)
+	}
+	return env, dbname, schema, nil
+}
+
+func parsePostgresDSNOptions(dsn string) (map[string]string, error) {
+	if strings.HasPrefix(dsn, "postgres://") || strings.HasPrefix(dsn, "postgresql://") {
+		u, err := url.Parse(dsn)
+		if err != nil {
+			return nil, err
+		}
+		out := make(map[string]string)
+		for k, vals := range u.Query() {
+			if len(vals) > 0 {
+				out[strings.ToLower(strings.TrimSpace(k))] = vals[len(vals)-1]
+			}
+		}
+		return out, nil
+	}
+	return parseLibpqKeyValue(dsn)
+}
+
+// parseLibpqKeyValue tokenizes libpq key=value DSNs including single-quoted
+// values with spaces and backslash escapes.
+func parseLibpqKeyValue(dsn string) (map[string]string, error) {
+	out := make(map[string]string)
+	i := 0
+	n := len(dsn)
+	for i < n {
+		for i < n && (dsn[i] == ' ' || dsn[i] == '\t' || dsn[i] == '\n' || dsn[i] == '\r') {
+			i++
+		}
+		if i >= n {
+			break
+		}
+		kStart := i
+		for i < n && dsn[i] != '=' && dsn[i] != ' ' && dsn[i] != '\t' && dsn[i] != '\n' && dsn[i] != '\r' {
+			i++
+		}
+		key := strings.ToLower(dsn[kStart:i])
+		for i < n && (dsn[i] == ' ' || dsn[i] == '\t') {
+			i++
+		}
+		if i >= n || dsn[i] != '=' {
+			return nil, common.NewError("malformed libpq DSN")
+		}
+		i++
+		for i < n && (dsn[i] == ' ' || dsn[i] == '\t') {
+			i++
+		}
+		var val strings.Builder
+		if i < n && dsn[i] == '\'' {
+			i++
+			closed := false
+			for i < n {
+				if dsn[i] == '\\' && i+1 < n {
+					val.WriteByte(dsn[i+1])
+					i += 2
+					continue
+				}
+				if dsn[i] == '\'' {
+					i++
+					closed = true
+					break
+				}
+				val.WriteByte(dsn[i])
+				i++
+			}
+			if !closed {
+				return nil, common.NewError("unterminated quoted value in libpq DSN")
+			}
+		} else {
+			for i < n && dsn[i] != ' ' && dsn[i] != '\t' && dsn[i] != '\n' && dsn[i] != '\r' {
+				if dsn[i] == '\\' && i+1 < n {
+					val.WriteByte(dsn[i+1])
+					i += 2
+					continue
+				}
+				val.WriteByte(dsn[i])
+				i++
+			}
+		}
+		out[key] = val.String()
+	}
+	return out, nil
+}
+
+type pgActiveTarget struct {
+	env         []string
+	dbname      string
+	schema      string
+	serverMajor int
+}
+
+func resolveActivePostgresTarget(dsn string) (pgActiveTarget, error) {
+	env, dbname, schema, err := pgConnEnv(dsn)
+	if err != nil {
+		return pgActiveTarget{}, err
+	}
+	target := pgActiveTarget{env: env, dbname: dbname, schema: schema}
+	if gdb := database.GetDB(); gdb != nil && database.IsPostgresDB(gdb) {
+		var curDB, curSchema string
+		var serverVersionNum int
+		if err := gdb.Raw("SELECT current_database(), COALESCE(current_schema(), ''), current_setting('server_version_num')::int").
+			Row().Scan(&curDB, &curSchema, &serverVersionNum); err != nil {
+			return pgActiveTarget{}, common.NewErrorf("verify active PostgreSQL database: %v", err)
+		}
+		if curDB != "" && curDB != dbname {
+			return pgActiveTarget{}, common.NewErrorf("PostgreSQL DSN database %q does not match active connection %q", dbname, curDB)
+		}
+		if curSchema != "" {
+			target.schema = curSchema
+		}
+		target.serverMajor = serverVersionNum / 10000
+	}
+	if target.schema == "" {
+		target.schema = "public"
+	}
+	return target, nil
+}
+
+func sanitizePgToolStderr(raw, dsn string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return ""
+	}
+	if scrubbed := database.RedactDSNError(errors.New(trimmed), dsn); scrubbed != nil {
+		trimmed = scrubbed.Error()
+	}
+	trimmed = strings.Join(strings.Fields(trimmed), " ")
+	const maxLen = 512
+	if len(trimmed) > maxLen {
+		trimmed = trimmed[:maxLen] + "..."
+	}
+	return trimmed
+}
+
+func parsePgMajorVersion(version string) int {
+	head, _, _ := strings.Cut(strings.TrimSpace(version), ".")
+	n, err := strconv.Atoi(head)
+	if err != nil || n <= 0 {
+		return 0
+	}
+	return n
+}
+
+var pgVersionedToolDirs = func(major int) []string {
+	return []string{
+		fmt.Sprintf("/usr/lib/postgresql/%d/bin", major),
+		fmt.Sprintf("/usr/pgsql-%d/bin", major),
+		fmt.Sprintf("/usr/libexec/postgresql%d", major),
+	}
+}
+
+// findPgTool prefers a side-by-side binary matching serverMajor before PATH.
+func findPgTool(name string, serverMajor int) (string, error) {
+	if serverMajor > 0 {
+		for _, dir := range pgVersionedToolDirs(serverMajor) {
+			candidate := filepath.Join(dir, name)
+			if fi, err := os.Stat(candidate); err == nil && !fi.IsDir() && fi.Mode().Perm()&0o111 != 0 {
+				return candidate, nil
+			}
+		}
+	}
+	return exec.LookPath(name)
+}
+
+func checkPgToolServerCompatibility(bin, toolName string, serverMajor int) error {
+	if serverMajor <= 0 {
+		return nil
+	}
+	toolMajor := parsePgMajorVersion(pgRestoreVersion(bin))
+	if toolMajor <= 0 {
+		return nil
+	}
+	if toolName == "pg_dump" && toolMajor >= 17 && serverMajor < 17 {
+		logger.Warningf("pg_dump version %d is newer than PostgreSQL server %d; the backup can be restored to PostgreSQL 17+, while restoring to PostgreSQL %d requires matching client tools ('x-ui pgclient %d')",
+			toolMajor, serverMajor, serverMajor, serverMajor)
+	}
+	return checkPgMajorCompatibility(toolName, toolMajor, serverMajor)
+}
+
+// checkPgMajorCompatibility blocks PG 17+ pg_restore against PG <=16 servers
+// and older pg_dump against newer servers; newer pg_dump against PG <=16 warns only.
+func checkPgMajorCompatibility(toolName string, toolMajor, serverMajor int) error {
+	if serverMajor <= 0 || toolMajor <= 0 {
+		return nil
+	}
+	if toolName == "pg_restore" && toolMajor >= 17 && serverMajor < 17 {
+		return common.NewErrorf("pg_restore version %d is incompatible with PostgreSQL server %d (PostgreSQL 17+ client tools emit transaction_timeout which PostgreSQL %d rejects); install postgresql-client-%d (run 'x-ui pgclient %d') and retry",
+			toolMajor, serverMajor, serverMajor, serverMajor, serverMajor)
+	}
+	if toolName == "pg_dump" && toolMajor < serverMajor {
+		return common.NewErrorf("pg_dump version %d is older than PostgreSQL server %d; install postgresql-client-%d (run 'x-ui pgclient %d') and retry",
+			toolMajor, serverMajor, serverMajor, serverMajor)
+	}
+	return nil
+}
+
+func checkPgRollbackPairCompatibility(dumpMajor, restoreMajor, serverMajor int) error {
+	if err := checkPgMajorCompatibility("pg_restore", restoreMajor, serverMajor); err != nil {
+		return err
+	}
+	if err := checkPgMajorCompatibility("pg_dump", dumpMajor, serverMajor); err != nil {
+		return err
+	}
+	if dumpMajor > 0 && restoreMajor > 0 && dumpMajor > restoreMajor {
+		want := serverMajor
+		if want <= 0 {
+			want = dumpMajor
+		}
+		return common.NewErrorf("pg_dump version %d is newer than pg_restore version %d, so a pre-restore rollback backup cannot be restored; install postgresql-client-%d (run 'x-ui pgclient %d') and retry",
+			dumpMajor, restoreMajor, want, want)
+	}
+	return nil
+}
+
+func resolvePgRestoreTools(serverMajor int) (dumpBin, restoreBin string, err error) {
+	restoreBin, err = findPgTool("pg_restore", serverMajor)
+	if err != nil {
+		return "", "", common.NewError("pg_restore not found on the server; install the postgresql-client package to restore a PostgreSQL database")
+	}
+	dumpBin, err = findPgTool("pg_dump", serverMajor)
+	if err != nil {
+		if serverMajor > 0 {
+			return "", "", common.NewErrorf("pg_dump not found on the server (required for the pre-restore rollback backup); install postgresql-client-%d (run 'x-ui pgclient %d') and retry", serverMajor, serverMajor)
+		}
+		return "", "", common.NewError("pg_dump not found on the server (required for the pre-restore rollback backup); install the postgresql-client package and retry")
+	}
+	dumpMajor := parsePgMajorVersion(pgRestoreVersion(dumpBin))
+	restoreMajor := parsePgMajorVersion(pgRestoreVersion(restoreBin))
+	if err := checkPgRollbackPairCompatibility(dumpMajor, restoreMajor, serverMajor); err != nil {
+		return "", "", err
+	}
+	return dumpBin, restoreBin, nil
+}
+
+func runPgDumpTarget(bin, dsn string, target pgActiveTarget, dumpPath string) error {
+	ctx, cancel := context.WithTimeout(context.Background(), pgToolTimeout)
+	defer cancel()
+	args := []string{"--format=custom", "--no-owner", "--no-privileges", "--file", dumpPath}
+	if target.schema != "" {
+		// pg_dump parses --schema as an identifier pattern, so quote case/spaces explicitly.
+		args = append(args, "--schema", pgx.Identifier{target.schema}.Sanitize())
+	}
+	args = append(args, "--dbname", target.dbname)
+	cmd := exec.CommandContext(ctx, bin, args...)
+	cmd.Env = target.env
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	if err := cmd.Run(); err != nil {
+		return common.NewErrorf("pg_dump failed: %v: %s", err, sanitizePgToolStderr(stderr.String(), dsn))
+	}
+	return nil
+}
+
+func (s *ServerService) exportPostgresDBToTempFile() (string, func(), error) {
+	dsn := config.GetDBDSN()
+	target, err := resolveActivePostgresTarget(dsn)
+	if err != nil {
+		return "", nil, common.NewErrorf("invalid PostgreSQL DSN: %v", err)
+	}
+	bin, err := findPgTool("pg_dump", target.serverMajor)
+	if err != nil {
+		return "", nil, common.NewError("pg_dump not found on the server; install the postgresql-client package to back up a PostgreSQL database")
+	}
+	if err := checkPgToolServerCompatibility(bin, "pg_dump", target.serverMajor); err != nil {
+		return "", nil, err
+	}
+	tmpDir, err := os.MkdirTemp("", "x-ui-pg-dump-*")
+	if err != nil {
+		return "", nil, err
+	}
+	cleanup := func() { _ = os.RemoveAll(tmpDir) }
+	dumpPath := filepath.Join(tmpDir, "backup.dump")
+	if err := runPgDumpTarget(bin, dsn, target, dumpPath); err != nil {
+		cleanup()
+		return "", nil, err
+	}
+	return dumpPath, cleanup, nil
+}
+
+func runPgRestoreTarget(bin, dsn string, target pgActiveTarget, dumpPath string) error {
+	ctx, cancel := context.WithTimeout(context.Background(), pgToolTimeout)
+	defer cancel()
+	args := []string{"--clean", "--if-exists", "--no-owner", "--no-privileges", "--single-transaction"}
+	if target.schema != "" {
+		// pg_restore compares --schema verbatim against the unquoted TOC namespace.
+		args = append(args, "--schema", target.schema)
+	}
+	args = append(args, "--dbname", target.dbname, dumpPath)
+	cmd := exec.CommandContext(ctx, bin, args...)
+	cmd.Env = target.env
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	if err := cmd.Run(); err != nil {
+		return common.NewErrorf("pg_restore failed: %v: %s", err, sanitizePgToolStderr(stderr.String(), dsn))
+	}
+	return nil
+}
+
+var (
+	pgUnsupportedDumpVersionPattern = regexp.MustCompile(`unsupported version \((\d+\.\d+)\) in file header`)
+	pgToolVersionPattern            = regexp.MustCompile(`\d+(?:\.\d+)+`)
+)
+
+var pgArchiveVersionIntroducedIn = map[string]int{
+	"1.15": 16,
+	"1.16": 17,
+	"1.17": 18,
+}
+
+var requiredPgRestoreTables = []string{"users", "settings", "inbounds", "clients", "lifecycle_installation"}
+
+// checkPgRestoreArchiveContents probes pg_restore --list before stopping Xray
+// and verifies targetSchema actually contains the required panel tables and data.
+func checkPgRestoreArchiveContents(bin, dumpPath, targetSchema string) error {
+	ctx, cancel := context.WithTimeout(context.Background(), pgProbeTimeout)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, bin, "--list", dumpPath)
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	if cmd.Run() != nil {
+		return pgRestoreReadFailureError(sanitizePgToolStderr(stderr.String(), ""), pgRestoreVersion(bin))
+	}
+	return validatePgRestoreTOC(stdout.String(), targetSchema)
+}
+
+func stripLeadingTOCTokens(line string, count int) (string, bool) {
+	rest := strings.TrimSpace(line)
+	for range count {
+		idx := strings.IndexAny(rest, " \t")
+		if idx < 0 {
+			return "", false
+		}
+		rest = strings.TrimLeft(rest[idx:], " \t")
+		if rest == "" {
+			return "", false
+		}
+	}
+	return rest, true
+}
+
+func validatePgRestoreTOC(toc, targetSchema string) error {
+	if targetSchema == "" {
+		targetSchema = "public"
+	}
+	tables := make(map[string]bool)
+	tableData := make(map[string]bool)
+	seenSchemas := make(map[string]struct{})
+
+	quotedTarget := `"` + targetSchema + `" `
+	plainTarget := targetSchema + " "
+
+	for _, line := range strings.Split(toc, "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" || strings.HasPrefix(line, ";") {
+			continue
+		}
+		rest, ok := stripLeadingTOCTokens(line, 3)
+		if !ok {
+			continue
+		}
+		var isData bool
+		var body string
+		switch {
+		case strings.HasPrefix(rest, "TABLE DATA "):
+			isData = true
+			body = strings.TrimLeft(rest[len("TABLE DATA "):], " \t")
+		case strings.HasPrefix(rest, "TABLE "):
+			body = strings.TrimLeft(rest[len("TABLE "):], " \t")
+		default:
+			continue
+		}
+
+		var afterSchema string
+		matchedTarget := false
+		switch {
+		case strings.HasPrefix(body, plainTarget):
+			afterSchema = strings.TrimLeft(body[len(plainTarget):], " \t")
+			matchedTarget = true
+		case strings.HasPrefix(body, quotedTarget):
+			afterSchema = strings.TrimLeft(body[len(quotedTarget):], " \t")
+			matchedTarget = true
+		}
+
+		if matchedTarget {
+			tailFields := strings.Fields(afterSchema)
+			if len(tailFields) < 2 {
+				continue
+			}
+			name := strings.Trim(tailFields[0], `"`)
+			seenSchemas[targetSchema] = struct{}{}
+			if isData {
+				tableData[name] = true
+			} else {
+				tables[name] = true
+			}
+			continue
+		}
+
+		fields := strings.Fields(body)
+		if len(fields) >= 3 {
+			schema := strings.Trim(strings.Join(fields[:len(fields)-2], " "), `"`)
+			if schema != "" && schema != "-" {
+				seenSchemas[schema] = struct{}{}
+			}
+		}
+	}
+
+	var missing []string
+	for _, req := range requiredPgRestoreTables {
+		if !tables[req] || !tableData[req] {
+			missing = append(missing, req)
+		}
+	}
+	if len(missing) == 0 {
+		return nil
+	}
+	schemas := slices.Sorted(maps.Keys(seenSchemas))
+	if len(schemas) == 0 {
+		return common.NewErrorf("PostgreSQL archive does not contain required panel tables in schema %q (missing: %s)", targetSchema, strings.Join(missing, ", "))
+	}
+	return common.NewErrorf("PostgreSQL archive does not match target schema %q (missing: %s; archive schemas: %s)", targetSchema, strings.Join(missing, ", "), strings.Join(schemas, ", "))
+}
+
+func pgRestoreReadFailureError(probeOutput, localVersion string) error {
+	m := pgUnsupportedDumpVersionPattern.FindStringSubmatch(probeOutput)
+	if m == nil {
+		return common.NewErrorf("pg_restore cannot read this dump file: %s", probeOutput)
+	}
+	if localVersion == "" {
+		localVersion = "unknown"
+	}
+	if major, known := pgArchiveVersionIntroducedIn[m[1]]; known {
+		return common.NewErrorf("This backup was created by pg_dump from PostgreSQL %d or newer, but the server's pg_restore is version %s and cannot read it; run 'x-ui pgclient %d' on the server (or upgrade the postgresql-client package to version %d or newer), then retry the import", major, localVersion, major, major)
+	}
+	return common.NewErrorf("This backup was created by a newer pg_dump than the server's pg_restore (version %s) can read; upgrade the postgresql-client package and retry the import", localVersion)
+}
+
+func pgRestoreVersion(bin string) string {
+	ctx, cancel := context.WithTimeout(context.Background(), pgProbeTimeout)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, bin, "--version").Output()
+	if err != nil {
+		return ""
+	}
+	return parsePgToolVersion(string(out))
+}
+
+func parsePgToolVersion(versionOutput string) string {
+	return pgToolVersionPattern.FindString(versionOutput)
+}
+
+func preservePgFallbackDump(srcPath string) (string, error) {
+	dir := config.GetDBFolderPath()
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return "", err
+	}
+	dst, err := os.CreateTemp(dir, "pg-rollback-*.dump")
+	if err != nil {
+		return "", err
+	}
+	dstPath := dst.Name()
+	cleanup := func() {
+		_ = dst.Close()
+		_ = os.Remove(dstPath)
+	}
+	if err := dst.Chmod(0o600); err != nil {
+		cleanup()
+		return "", err
+	}
+	src, err := os.Open(srcPath)
+	if err != nil {
+		cleanup()
+		return "", err
+	}
+	defer src.Close()
+	if _, err := io.Copy(dst, src); err != nil {
+		cleanup()
+		return "", err
+	}
+	if err := dst.Sync(); err != nil {
+		cleanup()
+		return "", err
+	}
+	if err := dst.Close(); err != nil {
+		_ = os.Remove(dstPath)
+		return "", err
+	}
+	return dstPath, nil
+}
+
+func (s *ServerService) finalizePostgresRestore(
+	actionLabel, restoreBin, dsn string,
+	target pgActiveTarget,
+	fallbackPath string,
+	keptSettings hostBoundSnapshot,
+	resumeIngest func(),
+	xrayStopped *bool,
+	errInit error,
+) error {
+	if errInit != nil {
+		_ = database.CloseDB()
+		if rbErr := runPgRestoreTarget(restoreBin, dsn, target, fallbackPath); rbErr != nil {
+			resumeIngest()
+			savedPath, saveErr := preservePgFallbackDump(fallbackPath)
+			if saveErr != nil {
+				return common.NewErrorf("%s was rejected by panel startup (%v), automatic rollback failed (%v), and preserving the pre-restore backup also failed (%v)",
+					actionLabel, errInit, rbErr, saveErr)
+			}
+			return common.NewErrorf("%s was rejected by panel startup (%v), and automatic rollback failed (%v); the pre-restore backup was preserved at %s (restore manually with: pg_restore --clean --if-exists --no-owner --no-privileges --dbname %s %s)",
+				actionLabel, errInit, rbErr, savedPath, target.dbname, savedPath)
+		}
+		if reopenErr := database.InitDB(config.GetDBPath()); reopenErr != nil {
+			resumeIngest()
+			savedPath, saveErr := preservePgFallbackDump(fallbackPath)
+			if saveErr != nil {
+				return common.NewErrorf("%s was rejected (%v); rolled back schema but reopening DB failed (%v), and preserving backup failed (%v)",
+					actionLabel, errInit, reopenErr, saveErr)
+			}
+			return common.NewErrorf("%s was rejected (%v); rolled back schema but reopening DB failed (%v); pre-restore backup preserved at %s",
+				actionLabel, errInit, reopenErr, savedPath)
+		}
+		resumeIngest()
+		return common.NewErrorf("%s was rejected by panel startup (%v); previous database was restored automatically", actionLabel, errInit)
+	}
+
+	restoreHostBoundSettings(keptSettings)
+	if err := (&SettingService{}).LoadInboundNameHistory(); err != nil {
+		logger.Warning("Import: could not carry over the per-inbound core names yet:", err)
+	}
+	resumeIngest()
+
+	s.inboundService.MigrateDB()
+	if err := resetReplicaAfterRestore(); err != nil {
+		*xrayStopped = false
+		return common.NewErrorf("Restored DB but failed to reset replicated credentials; Xray remains stopped: %v", err)
+	}
+
+	*xrayStopped = false
+	if err := s.RestartXrayService(); err != nil {
+		return common.NewErrorf("Restored DB but failed to start Xray: %v", err)
+	}
+	return nil
+}
+
+func (s *ServerService) importPostgresDB(file multipart.File, keepHostSettings bool) error {
+	kind, err := sniffUploadKind(file)
+	if err != nil {
+		return common.NewErrorf("Error reading uploaded file: %v", err)
+	}
+	switch kind {
+	case importKindPgDump:
+		return s.restorePostgresDump(file, keepHostSettings)
+	case importKindSQLiteDB:
+		return s.migrateSQLiteIntoPostgres(file, false, keepHostSettings)
+	case importKindSQLiteDump:
+		return s.migrateSQLiteIntoPostgres(file, true, keepHostSettings)
+	default:
+		return common.NewError("Invalid file: expected a PostgreSQL custom-format dump (.dump) from this panel's Back Up, a SQLite database (.db), or a SQLite migration dump")
+	}
+}
+
+func (s *ServerService) restorePostgresDump(file multipart.File, keepHostSettings bool) error {
+	dsn := config.GetDBDSN()
+	target, err := resolveActivePostgresTarget(dsn)
+	if err != nil {
+		return common.NewErrorf("invalid PostgreSQL DSN: %v", err)
+	}
+	dumpBin, restoreBin, err := resolvePgRestoreTools(target.serverMajor)
 	if err != nil {
 		return err
 	}
-	if _, err := io.Copy(dst, file); err != nil {
-		dst.Close()
+
+	tempDir, err := os.MkdirTemp("", "x-ui-pg-restore-*")
+	if err != nil {
+		return common.NewErrorf("Error creating temporary folder: %v", err)
+	}
+	defer os.RemoveAll(tempDir)
+	tempPath := filepath.Join(tempDir, "restore.dump")
+	if err := saveUploadedFile(file, tempPath); err != nil {
+		return common.NewErrorf("Error saving dump: %v", err)
+	}
+
+	if err := checkPgRestoreArchiveContents(restoreBin, tempPath, target.schema); err != nil {
 		return err
+	}
+
+	dbRestoreMu.Lock()
+	defer dbRestoreMu.Unlock()
+
+	resumeTrafficWriter := pauseTrafficWriter()
+	defer resumeTrafficWriter()
+
+	xrayStopped := true
+	defer func() {
+		if xrayStopped && database.GetDB() != nil {
+			if errR := s.RestartXrayService(); errR != nil {
+				logger.Warningf("Failed to restart Xray after DB restore error: %v", errR)
+			}
+		}
+	}()
+	if errStop := s.StopXrayService(); errStop != nil {
+		logger.Warningf("Failed to stop Xray before DB restore: %v", errStop)
+	}
+
+	var keptSettings hostBoundSnapshot
+	if keepHostSettings {
+		keptSettings = captureHostBoundSettings()
+		if !keptSettings.taken && database.GetDB() != nil {
+			return common.NewError("Refusing restore: could not capture this host's settings before replacing the database")
+		}
+	}
+
+	auditIngestMu.Lock()
+	resumeIngest := sync.OnceFunc(auditIngestMu.Unlock)
+	defer resumeIngest()
+
+	fallbackPath := filepath.Join(tempDir, "fallback.dump")
+	if dumpErr := runPgDumpTarget(dumpBin, dsn, target, fallbackPath); dumpErr != nil {
+		return common.NewErrorf("Refusing restore: could not create pre-restore rollback backup: %v", dumpErr)
+	}
+
+	if errClose := database.CloseDB(); errClose != nil {
+		logger.Warningf("Failed to close existing DB before restore: %v", errClose)
+	}
+
+	runErr := runPgRestoreTarget(restoreBin, dsn, target, tempPath)
+	errInit := database.InitDB(config.GetDBPath())
+	if runErr != nil {
+		resumeIngest()
+		primaryErr := common.NewErrorf("%v (database left unchanged)", runErr)
+		if errInit != nil {
+			return errors.Join(primaryErr, common.NewErrorf("reopening database after failed restore also failed: %v", errInit))
+		}
+		return primaryErr
+	}
+
+	return s.finalizePostgresRestore("Restored archive", restoreBin, dsn, target, fallbackPath, keptSettings, resumeIngest, &xrayStopped, errInit)
+}
+
+func (s *ServerService) migrateSQLiteIntoPostgres(file multipart.File, isSQLDump, keepHostSettings bool) error {
+	dsn := config.GetDBDSN()
+	target, err := resolveActivePostgresTarget(dsn)
+	if err != nil {
+		return common.NewErrorf("invalid PostgreSQL DSN: %v", err)
+	}
+	dumpBin, restoreBin, err := resolvePgRestoreTools(target.serverMajor)
+	if err != nil {
+		return err
+	}
+
+	tempDir, err := os.MkdirTemp("", "x-ui-pg-migrate-*")
+	if err != nil {
+		return common.NewErrorf("Error creating temporary folder: %v", err)
+	}
+	defer os.RemoveAll(tempDir)
+
+	uploadPath := filepath.Join(tempDir, "upload.db")
+	if isSQLDump {
+		uploadPath = filepath.Join(tempDir, "upload.dump")
+	}
+	if err := saveUploadedFile(file, uploadPath); err != nil {
+		return common.NewErrorf("Error saving uploaded file: %v", err)
+	}
+
+	dbPath := uploadPath
+	if isSQLDump {
+		dbPath = filepath.Join(tempDir, "restored.db")
+		if err := database.RestoreSQLite(uploadPath, dbPath); err != nil {
+			return common.NewErrorf("Error rebuilding a SQLite database from the migration dump: %v", err)
+		}
+	}
+	if err := database.ValidateSQLiteDB(dbPath); err != nil {
+		return common.NewErrorf("Invalid or corrupt db file: %v", err)
+	}
+	if err := database.PrepareSQLiteForMigration(dbPath); err != nil {
+		return common.NewErrorf("This file cannot be imported: %v", err)
+	}
+
+	dbRestoreMu.Lock()
+	defer dbRestoreMu.Unlock()
+
+	resumeTrafficWriter := pauseTrafficWriter()
+	defer resumeTrafficWriter()
+
+	xrayStopped := true
+	defer func() {
+		if xrayStopped && database.GetDB() != nil {
+			if errR := s.RestartXrayService(); errR != nil {
+				logger.Warningf("Failed to restart Xray after DB restore error: %v", errR)
+			}
+		}
+	}()
+	if errStop := s.StopXrayService(); errStop != nil {
+		logger.Warningf("Failed to stop Xray before DB restore: %v", errStop)
+	}
+
+	var keptSettings hostBoundSnapshot
+	if keepHostSettings {
+		keptSettings = captureHostBoundSettings()
+		if !keptSettings.taken && database.GetDB() != nil {
+			return common.NewError("Refusing import: could not capture this host's settings before replacing the database")
+		}
+	}
+
+	auditIngestMu.Lock()
+	resumeIngest := sync.OnceFunc(auditIngestMu.Unlock)
+	defer resumeIngest()
+
+	fallbackPath := filepath.Join(tempDir, "fallback.dump")
+	if dumpErr := runPgDumpTarget(dumpBin, dsn, target, fallbackPath); dumpErr != nil {
+		return common.NewErrorf("Refusing import: could not create pre-restore rollback backup: %v", dumpErr)
+	}
+
+	if errClose := database.CloseDB(); errClose != nil {
+		logger.Warningf("Failed to close existing DB before restore: %v", errClose)
+	}
+
+	migrateErr := database.MigrateDataWithOptions(dbPath, dsn, database.MigrateOptions{Overwrite: true})
+	errInit := database.InitDB(config.GetDBPath())
+	if migrateErr != nil && !errors.Is(migrateErr, database.ErrPostCommitSequenceSync) {
+		resumeIngest()
+		if errInit != nil {
+			return errors.Join(
+				common.NewErrorf("Importing the SQLite data into PostgreSQL failed: %v; the transaction was rolled back", migrateErr),
+				common.NewErrorf("reopening database failed: %v", errInit),
+			)
+		}
+		return common.NewErrorf("Importing the SQLite data into PostgreSQL failed: %v; the import runs in a single transaction, so the database was left unchanged", migrateErr)
+	}
+	if errors.Is(migrateErr, database.ErrPostCommitSequenceSync) && errInit == nil {
+		logger.Warningf("Import: post-commit sequence sync warning (%v); InitDB resynced sequences", migrateErr)
+	}
+
+	return s.finalizePostgresRestore("Imported SQLite data", restoreBin, dsn, target, fallbackPath, keptSettings, resumeIngest, &xrayStopped, errInit)
+}
+
+func saveUploadedFile(file multipart.File, dstPath string) error {
+	dst, err := os.OpenFile(dstPath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	if err != nil {
+		return err
+	}
+	n, err := io.Copy(dst, io.LimitReader(file, MaxDBImportBytes+1))
+	if err != nil {
+		dst.Close()
+		_ = os.Remove(dstPath)
+		return err
+	}
+	if n > MaxDBImportBytes {
+		dst.Close()
+		_ = os.Remove(dstPath)
+		return common.NewErrorf("uploaded database exceeds maximum allowed size (%d MiB)", MaxDBImportBytes>>20)
 	}
 	return dst.Close()
 }

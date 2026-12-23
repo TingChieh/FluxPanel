@@ -330,3 +330,26 @@ func TestMatchTokenReadsOnlyTheMatchingTokenRow(t *testing.T) {
 		t.Fatalf("the lookup read %d token rows; it must read only the matching one", rows)
 	}
 }
+
+func TestApiTokenDeleteFencesBoundReplicaFence(t *testing.T) {
+	setupAPITokenTestDB(t)
+	svc := &ApiTokenService{}
+
+	tok, err := svc.Create("node-sync-peer", model.ApiScopeNodeSync, 0)
+	if err != nil {
+		t.Fatalf("create token: %v", err)
+	}
+	if err := database.GetDB().Exec(
+		`INSERT INTO replica_fence VALUES('M','B','bearer',?,NULL,'enrolled',NULL,0,4,'active','client-lifecycle-v1','boot-1','{}',NULL)`,
+		tok.Id,
+	).Error; err != nil {
+		t.Fatalf("seed replica_fence: %v", err)
+	}
+	if err := svc.Delete(tok.Id); err != nil {
+		t.Fatalf("Delete: %v", err)
+	}
+	var state string
+	if err := database.GetDB().Raw("SELECT pairing_state FROM replica_fence WHERE authority_id='M' AND target_id='B'").Scan(&state).Error; err != nil || state != "fenced" {
+		t.Fatalf("pairing_state after token delete = %q (err=%v), want fenced", state, err)
+	}
+}

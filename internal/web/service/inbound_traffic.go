@@ -22,7 +22,9 @@ import (
 
 // A client with a renewal day set auto-renews too, so it must not read as
 // depleted — otherwise the operator's purge deletes it between cycles (#6239).
-const depletedClientsClause = "reset = 0 and reset_day = 0 and reset_weekday = 0 and ((total > 0 and up + down >= total) or (expiry_time > 0 and expiry_time <= ?))"
+func depletedClientsClause() string {
+	return "reset = 0 and reset_day = 0 and reset_weekday = 0 and ((total > 0 and " + database.SafeSumExpr("up", "down") + " >= total) or (expiry_time > 0 and expiry_time <= ?))"
+}
 
 // AddTraffic books traffic that is not a poller sample, or none, and runs the lifecycle
 // maintenance. It leaves the sample receipt alone: the poller may still owe a retry.
@@ -1051,7 +1053,7 @@ func (s *InboundService) DelDepletedClients(id int) (err error) {
 		// Collect depleted emails globally — a shared-email row owned by one
 		// inbound depletes every sibling that lists the email.
 		now := time.Now().Unix() * 1000
-		depletedClause := depletedClientsClause
+		depletedClause := depletedClientsClause()
 		var depletedRows []xray.ClientTraffic
 		if err := tx.Model(xray.ClientTraffic{}).
 			Where(depletedClause, now).Where("lower(email) NOT IN (?)", managedEmailQuery(tx)).

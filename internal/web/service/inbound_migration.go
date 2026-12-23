@@ -3,6 +3,7 @@ package service
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"slices"
 	"strconv"
 	"strings"
@@ -73,8 +74,10 @@ func (s *InboundService) MigrationRequirements() (err error) {
 				err = commitErr
 				return
 			}
-			if dbErr := db.Exec(`VACUUM "main"`).Error; dbErr != nil {
-				logger.Warningf("VACUUM failed: %v", dbErr)
+			if !database.IsPostgres() {
+				if dbErr := db.Exec(`VACUUM "main"`).Error; dbErr != nil {
+					logger.Warningf("VACUUM failed: %v", dbErr)
+				}
 			}
 		} else {
 			tx.Rollback()
@@ -93,6 +96,36 @@ func (s *InboundService) MigrationRequirements() (err error) {
 	}
 	if err = normalizeInboundShareAddressColumns(tx); err != nil {
 		return
+	}
+
+	if database.IsPostgres() {
+		normalizeBool := func(table, col string) error {
+			return tx.Exec(fmt.Sprintf(`
+				DO $$
+				BEGIN
+					IF EXISTS (
+						SELECT 1 FROM information_schema.columns
+						WHERE table_schema = current_schema()
+						  AND table_name = '%s' AND column_name = '%s'
+						  AND data_type <> 'boolean'
+					) THEN
+						ALTER TABLE %s ALTER COLUMN %s
+							TYPE boolean USING (CASE WHEN %s::text IN ('1','true','t','yes') THEN true ELSE false END);
+					END IF;
+				END $$;`, table, col, table, col, col)).Error
+		}
+		for _, column := range [][2]string{
+			{"inbounds", "enable"},
+			{"client_traffics", "enable"},
+			{"nodes", "enable"},
+			{"clients", "enable"},
+			{"api_tokens", "enabled"},
+			{"outbound_subscriptions", "enabled"},
+		} {
+			if err = normalizeBool(column[0], column[1]); err != nil {
+				return
+			}
+		}
 	}
 
 	adopted, err := adoptedInboundIDs(tx)
@@ -275,6 +308,17 @@ func (s *InboundService) MigrationRequirements() (err error) {
 			WHERE other.id <> inbounds.id
 			  AND other.tag = REPLACE(inbounds.tag, '0.0.0.0:', '')
 		  );`
+	if database.IsPostgres() {
+		tagCleanup = `UPDATE inbounds AS i
+			SET tag = REPLACE(tag, '0.0.0.0:', '')
+			WHERE position('0.0.0.0:' in tag) > 0
+			  AND id NOT IN (SELECT local_inbound_id FROM replica_inbound WHERE local_inbound_id IS NOT NULL)
+			  AND NOT EXISTS (
+				SELECT 1 FROM inbounds AS other
+				WHERE other.id <> i.id
+				  AND other.tag = REPLACE(i.tag, '0.0.0.0:', '')
+			  );`
+	}
 	err = tx.Exec(tagCleanup).Error
 	if err != nil {
 		return

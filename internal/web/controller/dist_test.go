@@ -2,8 +2,15 @@ package controller
 
 import (
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
+	"testing/fstest"
+
+	"github.com/gin-contrib/sessions"
+	"github.com/gin-contrib/sessions/cookie"
+	"github.com/gin-gonic/gin"
 )
 
 func TestWithServerBasePath(t *testing.T) {
@@ -69,5 +76,33 @@ func TestPWAHeadInjectionUsesRuntimeBasePath(t *testing.T) {
 func TestPWAHeadInjectionSkipsSubscriptionPage(t *testing.T) {
 	if got := pwaHeadInjection("/panel-secret/", "subpage.html"); got != nil {
 		t.Fatalf("subpage injection = %q, want nil", got)
+	}
+}
+
+func TestServeDistPageInjectsDBType(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	oldDistFS := distFS
+	SetDistFS(fstest.MapFS{
+		"dist/index.html": {Data: []byte(`<!doctype html><html><head></head><body>ok</body></html>`)},
+		"dist/login.html": {Data: []byte(`<!doctype html><html><head></head><body>login</body></html>`)},
+	})
+	t.Cleanup(func() { SetDistFS(oldDistFS) })
+
+	t.Setenv("XUI_DB_TYPE", "postgres")
+	engine := gin.New()
+	engine.Use(sessions.Sessions("3x-ui", cookie.NewStore([]byte("dist-db-type-test-secret"))))
+	engine.GET("/index", func(c *gin.Context) { serveDistPage(c, "index.html") })
+	engine.GET("/login", func(c *gin.Context) { serveDistPage(c, "login.html") })
+
+	w := httptest.NewRecorder()
+	engine.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/index", nil))
+	if !strings.Contains(w.Body.String(), `window.X_UI_DB_TYPE="postgres"`) {
+		t.Fatalf("index.html missing X_UI_DB_TYPE injection: %s", w.Body.String())
+	}
+
+	wLogin := httptest.NewRecorder()
+	engine.ServeHTTP(wLogin, httptest.NewRequest(http.MethodGet, "/login", nil))
+	if strings.Contains(wLogin.Body.String(), "X_UI_DB_TYPE") {
+		t.Fatalf("login.html leaked X_UI_DB_TYPE: %s", wLogin.Body.String())
 	}
 }

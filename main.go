@@ -537,10 +537,18 @@ func main() {
 	runCmd := flag.NewFlagSet("run", flag.ExitOnError)
 
 	migrateDbCmd := flag.NewFlagSet("migrate-db", flag.ExitOnError)
+	var migrateDsn string
+	var migrateDsnFile string
+	var migrateToPostgres bool
+	var migrateForce bool
 	var migrateSrc string
 	var migrateDump string
 	var migrateRestore string
 	var migrateOut string
+	migrateDbCmd.StringVar(&migrateDsn, "dsn", "", "Destination PostgreSQL DSN (prefer --dsn-file or XUI_DB_DSN with --to-postgres to keep credentials out of argv)")
+	migrateDbCmd.StringVar(&migrateDsnFile, "dsn-file", "", "Read destination PostgreSQL DSN from this file")
+	migrateDbCmd.BoolVar(&migrateToPostgres, "to-postgres", false, "Copy --src into the PostgreSQL database configured by XUI_DB_DSN")
+	migrateDbCmd.BoolVar(&migrateForce, "force", false, "Overwrite an existing non-empty destination PostgreSQL database")
 	migrateDbCmd.StringVar(&migrateSrc, "src", "", "Source SQLite file (defaults to the configured x-ui.db)")
 	migrateDbCmd.StringVar(&migrateDump, "dump", "", "Write a portable SQL text dump of --src to this file (.db -> .dump)")
 	migrateDbCmd.StringVar(&migrateRestore, "restore", "", "Rebuild a SQLite database from this SQL text dump (.dump -> .db); requires --out")
@@ -651,8 +659,28 @@ func main() {
 				os.Exit(1)
 			}
 			fmt.Printf("Restored %s -> %s\n", migrateRestore, migrateOut)
+		case migrateDsn != "" || migrateDsnFile != "" || migrateToPostgres:
+			dsn := strings.TrimSpace(migrateDsn)
+			if migrateDsnFile != "" {
+				raw, err := os.ReadFile(migrateDsnFile)
+				if err != nil {
+					fmt.Println("read --dsn-file failed:", err)
+					os.Exit(1)
+				}
+				dsn = strings.TrimSpace(string(raw))
+			} else if dsn == "" && migrateToPostgres {
+				dsn = config.GetDBDSN()
+			}
+			if dsn == "" {
+				fmt.Println("destination PostgreSQL DSN is empty (pass --dsn-file, --to-postgres with XUI_DB_DSN, or --dsn)")
+				os.Exit(1)
+			}
+			if err := database.MigrateDataWithOptions(src, dsn, database.MigrateOptions{Overwrite: migrateForce}); err != nil {
+				fmt.Println("migration failed:", database.RedactDSNError(err, dsn))
+				os.Exit(1)
+			}
 		default:
-			fmt.Println("nothing to do: pass --dump <file> or --restore <file> --out <db>")
+			fmt.Println("nothing to do: pass --dump <file>, --restore <file> --out <db>, --dsn-file <file>, --to-postgres, or --dsn <postgres-dsn>")
 		}
 	case "setting":
 		err := settingCmd.Parse(os.Args[2:])
@@ -715,7 +743,7 @@ Commands:
     run            run web panel
     migrate        migrate from other/old x-ui
     split-panel    stage offline controller and node copies (dry run by default)
-    migrate-db     SQLite <-> .dump (--dump/--restore)
+    migrate-db     SQLite <-> .dump (--dump/--restore) or copy into PostgreSQL (--dsn-file/--to-postgres/--dsn)
     encrypt-tokens encrypt node bearer tokens with the configured active key
     setting        set settings
 `

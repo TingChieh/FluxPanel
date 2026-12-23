@@ -63,9 +63,12 @@ bash <(curl -Ls https://raw.githubusercontent.com/TingChieh/FluxPanel/main/insta
 
 ## 数据库
 
-FluxPanel 仅支持 SQLite。安装脚本如提示选择数据库，请选 **SQLite**。
+安装时可选择存储后端：
 
-文件路径和备份命令请参阅[数据库](/docs/reference/database)。
+- **SQLite**（默认）——位于 `/etc/x-ui/x-ui.db` 的单个文件。无需配置，适合中小型部署。
+- **PostgreSQL**——适合数据量较大或多节点主面板场景。安装脚本支持本地安装，也可通过 DSN 连接已有服务器。
+
+配置、连接池与 SQLite → PostgreSQL 迁移请参阅[数据库](/docs/reference/database)。
 
 ## 无人值守 / cloud-init
 

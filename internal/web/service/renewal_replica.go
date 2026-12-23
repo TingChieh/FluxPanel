@@ -17,26 +17,57 @@ import (
 )
 
 var (
-	replicaClockOnce sync.Once
-	replicaClock     *replica.Clock
-	replicaClockErr  error
+	replicaClockMu  sync.Mutex
+	replicaClock    *replica.Clock
+	replicaClockErr error
 )
 
 // ReplicaStore returns this process's V1 node state machine. Its boot ID is
 // stable for the process, so a restart withdraws every grant until the
 // authority resynchronizes it.
 func ReplicaStore() (*replica.Store, error) {
-	replicaClockOnce.Do(func() {
+	replicaClockMu.Lock()
+	if replicaClock == nil && replicaClockErr == nil {
 		replicaClock, replicaClockErr = replica.NewClock(uuid.NewString())
-	})
-	if replicaClockErr != nil {
-		return nil, replicaClockErr
+	}
+	clock, err := replicaClock, replicaClockErr
+	replicaClockMu.Unlock()
+	if err != nil {
+		return nil, err
 	}
 	var db *gorm.DB
 	if db = database.GetDB(); db == nil {
 		return nil, lc.ErrDisabled
 	}
-	return replica.New(db, replicaClock)
+	return replica.New(db, clock)
+}
+
+// RotateReplicaBootID mints a fresh process boot ID so a hot DB restore cannot
+// reuse leases or adopted credentials bound to the pre-restore boot.
+func RotateReplicaBootID() error {
+	clock, err := replica.NewClock(uuid.NewString())
+	if err != nil {
+		return err
+	}
+	replicaClockMu.Lock()
+	replicaClock = clock
+	replicaClockErr = nil
+	replicaClockMu.Unlock()
+	return nil
+}
+
+func resetReplicaAfterRestore() error {
+	if err := RotateReplicaBootID(); err != nil {
+		return err
+	}
+	store, err := ReplicaStore()
+	if err != nil {
+		if errors.Is(err, lc.ErrDisabled) {
+			return nil
+		}
+		return err
+	}
+	return store.BootReset()
 }
 
 var registeredEnforcer atomic.Pointer[ReplicaEnforcer]

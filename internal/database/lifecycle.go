@@ -14,6 +14,9 @@ import (
 //go:embed lifecycle.sql
 var lifecycleSchema string
 
+//go:embed lifecycle_postgres.sql
+var lifecyclePostgresSchema string
+
 // A replay cannot accept a DSN or reuse the panel connection. One private
 // connection also serializes concurrent replays against the same shadow.
 func NewLifecycleShadow() (*gorm.DB, error) {
@@ -37,9 +40,69 @@ var (
 	errLifecycleReader = errors.New("lifecycle state requires an offline compatible reader")
 )
 
-// This binary has only legacy writers. Never start them on a converted file,
+const lifecycleAuthorityBlockedQuery = `SELECT EXISTS(SELECT 1 FROM cutover_unit WHERE mode NOT IN ('legacy','shadow'))
+ OR EXISTS(SELECT 1 FROM lifecycle_identity)
+ OR EXISTS(SELECT 1 FROM lifecycle_event)
+ OR EXISTS(SELECT 1 FROM lifecycle_contract)
+ OR EXISTS(SELECT 1 FROM lifecycle_member)
+ OR EXISTS(SELECT 1 FROM lifecycle_binding)
+ OR EXISTS(SELECT 1 FROM lifecycle_account_contribution)
+ OR EXISTS(SELECT 1 FROM scheduled_open)
+ OR EXISTS(SELECT 1 FROM sample_fence)
+ OR EXISTS(SELECT 1 FROM usage_pending)
+ OR EXISTS(SELECT 1 FROM usage_hour)
+ OR EXISTS(SELECT 1 FROM usage_cursor)`
+
+// This binary has only legacy writers. Never start them on a converted store,
 // including an interrupted conversion or a restore missing its marker.
 func prepareLifecycle(conn *gorm.DB) (bool, error) {
+	if IsPostgresDB(conn) {
+		return prepareLifecyclePostgres(conn)
+	}
+	return prepareLifecycleSQLite(conn)
+}
+
+func prepareLifecyclePostgres(conn *gorm.DB) (bool, error) {
+	var fresh bool
+	err := conn.Transaction(func(tx *gorm.DB) error {
+		var count int64
+		if err := tx.Raw(`SELECT count(*) FROM information_schema.tables
+ WHERE table_schema = current_schema() AND table_type IN ('BASE TABLE', 'VIEW')`).Scan(&count).Error; err != nil {
+			return err
+		}
+		fresh = count == 0
+		if err := tx.Raw(`SELECT count(*) FROM information_schema.tables
+ WHERE table_schema = current_schema()
+ AND (table_name LIKE 'lifecycle\_%' ESCAPE '\' OR table_name LIKE 'replica\_%' ESCAPE '\'
+ OR table_name IN ('cutover_unit','desired_inbound','usage_cursor','usage_hour','usage_pending','scheduled_open','sample_fence','master_lease','master_peer'))`).Scan(&count).Error; err != nil {
+			return err
+		}
+		existing := count != 0
+		if existing {
+			var version int
+			if err := tx.Raw("SELECT schema_version FROM lifecycle_installation WHERE singleton = 1 AND length(panel_id) = 36").Scan(&version).Error; err != nil || version != 1 {
+				return errLifecycleSchema
+			}
+		}
+		if err := tx.Exec(lifecyclePostgresSchema).Error; err != nil {
+			return err
+		}
+		if !existing {
+			return tx.Exec("INSERT INTO lifecycle_installation VALUES(1, ?, 1)", uuid.NewString()).Error
+		}
+		var blocked bool
+		if err := tx.Raw(lifecycleAuthorityBlockedQuery).Scan(&blocked).Error; err != nil {
+			return err
+		}
+		if blocked {
+			return errLifecycleReader
+		}
+		return nil
+	})
+	return fresh, err
+}
+
+func prepareLifecycleSQLite(conn *gorm.DB) (bool, error) {
 	var fresh bool
 	err := conn.Transaction(func(tx *gorm.DB) error {
 		var count int64
@@ -47,7 +110,7 @@ func prepareLifecycle(conn *gorm.DB) (bool, error) {
 			return err
 		}
 		fresh = count == 0
-		if err := tx.Raw("SELECT count(*) FROM sqlite_master WHERE name GLOB 'lifecycle_*' OR name GLOB 'replica_*' OR name IN ('cutover_unit','desired_inbound','usage_cursor','usage_hour','usage_pending','scheduled_open','sample_fence')").Scan(&count).Error; err != nil {
+		if err := tx.Raw("SELECT count(*) FROM sqlite_master WHERE name GLOB 'lifecycle_*' OR name GLOB 'replica_*' OR name IN ('cutover_unit','desired_inbound','usage_cursor','usage_hour','usage_pending','scheduled_open','sample_fence','master_lease','master_peer')").Scan(&count).Error; err != nil {
 			return err
 		}
 		existing := count != 0
@@ -107,22 +170,8 @@ func prepareLifecycle(conn *gorm.DB) (bool, error) {
 		if !existing {
 			return tx.Exec("INSERT INTO lifecycle_installation VALUES(1,?,1)", uuid.NewString()).Error
 		}
-		// Replica rows and desired deliveries are written by this binary's V1
-		// adoption and dispatch. Authority rows still have no live writer, so a
-		// converted file stays unreadable.
 		var blocked bool
-		if err := tx.Raw(`SELECT EXISTS(SELECT 1 FROM cutover_unit WHERE mode NOT IN ('legacy','shadow'))
- OR EXISTS(SELECT 1 FROM lifecycle_identity)
- OR EXISTS(SELECT 1 FROM lifecycle_event)
- OR EXISTS(SELECT 1 FROM lifecycle_contract)
- OR EXISTS(SELECT 1 FROM lifecycle_member)
- OR EXISTS(SELECT 1 FROM lifecycle_binding)
- OR EXISTS(SELECT 1 FROM lifecycle_account_contribution)
- OR EXISTS(SELECT 1 FROM scheduled_open)
- OR EXISTS(SELECT 1 FROM sample_fence)
- OR EXISTS(SELECT 1 FROM usage_pending)
- OR EXISTS(SELECT 1 FROM usage_hour)
- OR EXISTS(SELECT 1 FROM usage_cursor)`).Scan(&blocked).Error; err != nil {
+		if err := tx.Raw(lifecycleAuthorityBlockedQuery).Scan(&blocked).Error; err != nil {
 			return err
 		}
 		if blocked {
@@ -137,14 +186,14 @@ func prepareLifecycle(conn *gorm.DB) (bool, error) {
 // is never a binding, and a retired incarnation cannot be resurrected.
 func AllocateLifecycleID(tx *gorm.DB, kind string, rowID int64) (string, error) {
 	id := uuid.NewString()
-	if err := tx.Exec("INSERT INTO lifecycle_identity(id,kind,row_id,retired) VALUES(?,?,?,0)", id, kind, rowID).Error; err != nil {
+	if err := tx.Exec("INSERT INTO lifecycle_identity(id,kind,row_id,retired) VALUES(?,?,?,false)", id, kind, rowID).Error; err != nil {
 		return "", err
 	}
 	return id, nil
 }
 
 func RetireLifecycleID(tx *gorm.DB, id string) error {
-	result := tx.Exec("UPDATE lifecycle_identity SET retired=1,row_id=NULL WHERE id=? AND retired=0", id)
+	result := tx.Exec("UPDATE lifecycle_identity SET retired=true,row_id=NULL WHERE id=? AND retired=false", id)
 	if result.Error != nil {
 		return result.Error
 	}

@@ -1,14 +1,37 @@
 ---
 title: 数据库
-description: FluxPanel 的 SQLite 数据库路径、备份与恢复。
+description: FluxPanel 的存储后端——SQLite（默认）与 PostgreSQL——路径、连接池、备份以及从 SQLite 迁移到 PostgreSQL。
 icon: Database
 ---
 
-FluxPanel 仅支持 SQLite。安装脚本如提示选择数据库，请选 **SQLite**。
+FluxPanel 支持将入站、客户端、设置、流量历史与访问审计存储在 SQLite（默认）或 PostgreSQL 中。
 
-Linux 下的默认数据库文件为 `/etc/x-ui/x-ui.db`，可通过 [`XUI_DB_FOLDER`](/docs/reference/env-vars) 更改目录。
+## SQLite（默认）
 
-## 备份与恢复
+单个文件，Linux 下默认位于 `/etc/x-ui/x-ui.db`，无需额外配置，适合中小型部署。可通过 [`XUI_DB_FOLDER`](/docs/reference/env-vars#数据库) 更改目录。
+
+## PostgreSQL
+
+推荐用于数据量较大（流量历史、访问审计）或多节点主面板场景。安装脚本支持本地安装 PostgreSQL，也支持通过 DSN 接入已有服务器。运行时通过环境变量切换（systemd 安装写在 `/etc/default/x-ui`）：
+
+```bash title="/etc/default/x-ui"
+XUI_DB_TYPE=postgres
+XUI_DB_DSN=postgres://xui:password@127.0.0.1:5432/xui?sslmode=disable
+```
+
+可通过 `XUI_DB_MAX_OPEN_CONNS`（默认 `25`）和 `XUI_DB_MAX_IDLE_CONNS`（默认 `25`）调整连接池大小。请为面板使用独立的**非超级用户**角色（仅拥有面板库/schema）。面板内备份 / 恢复依赖 `postgresql-client` 中的 `pg_dump` 与 `pg_restore`，仅可导入可信来源的 `.dump` 归档。
+
+## 从 SQLite 迁移到 PostgreSQL
+
+使用内置 CLI 将已有 SQLite 数据库导入空的 PostgreSQL 数据库（优先使用 `XUI_DB_DSN` + `--to-postgres` 或 `--dsn-file` 避免密码暴露在进程命令行中；目标库非空时需显式加 `--force` 才覆盖）：
+
+```bash
+XUI_DB_DSN="postgres://xui:password@127.0.0.1:5432/xui?sslmode=disable" /usr/local/x-ui/x-ui migrate-db --to-postgres
+```
+
+完成后在 `/etc/default/x-ui` 中配置 `XUI_DB_TYPE=postgres` 与 `XUI_DB_DSN=...` 并重启 `x-ui`。源 SQLite 文件不会被修改。
+
+## SQLite 导出与恢复
 
 使用面板二进制文件导出和恢复数据。恢复时，目标文件必须尚不存在。
 

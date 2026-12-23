@@ -72,7 +72,7 @@ func TestDepletedCond_ProbeGuard(t *testing.T) {
 
 	// No global rows: the cross-panel EXISTS branch is skipped (#5392), but a
 	// client over its local quota is still disabled.
-	if got, _ := depletedCond(db); got != depletedClientsCondLocal {
+	if got, _ := depletedCond(db); got != depletedClientsCondLocal() {
 		t.Fatalf("empty globals must use the local-only predicate")
 	}
 	seedClientRow(t, "local-cap", 1, 600, 600, 1000)
@@ -87,7 +87,7 @@ func TestDepletedCond_ProbeGuard(t *testing.T) {
 	if err := svc.AcceptGlobalTraffic("master-a", []*xray.ClientTraffic{{Email: "local-cap", Up: 1, Down: 1}}); err != nil {
 		t.Fatalf("AcceptGlobalTraffic: %v", err)
 	}
-	if got, _ := depletedCond(db); got != depletedClientsCond {
+	if got, _ := depletedCond(db); got != depletedClientsCond() {
 		t.Fatalf("with globals present the cross-panel predicate must be used")
 	}
 }
@@ -113,7 +113,7 @@ func TestStaleGlobalTraffic_Ignored(t *testing.T) {
 		seedClientRow(t, "cap", 1, 100, 100, 1000)
 		seedStaleGlobal(t, "dead-master", "cap", 1000, 900)
 
-		if got, _ := depletedCond(db); got != depletedClientsCondLocal {
+		if got, _ := depletedCond(db); got != depletedClientsCondLocal() {
 			t.Fatalf("only stale globals must fall back to the local-only predicate")
 		}
 		if _, count, _, err := svc.disableInvalidClients(db, newTrafficMutationBatch()); err != nil {
@@ -138,7 +138,7 @@ func TestStaleGlobalTraffic_Ignored(t *testing.T) {
 		if err := svc.AcceptGlobalTraffic("live-master", []*xray.ClientTraffic{{Email: "cap", Up: 1, Down: 1}}); err != nil {
 			t.Fatalf("AcceptGlobalTraffic: %v", err)
 		}
-		if got, _ := depletedCond(db); got != depletedClientsCond {
+		if got, _ := depletedCond(db); got != depletedClientsCond() {
 			t.Fatalf("a fresh global row must select the cross-panel predicate")
 		}
 		if _, count, _, err := svc.disableInvalidClients(db, newTrafficMutationBatch()); err != nil {

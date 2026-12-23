@@ -38,7 +38,7 @@ The menu (items `0`–`28`) shows the panel/Xray status at the top, then:
 | 22    | IP Limit Management                    | Fail2ban-based per-client IP limits                       |
 | 23    | Firewall Management                    | `ufw` install and port rules                              |
 | 24    | SSH Port Forwarding Management         | Bind the panel to localhost and tunnel over SSH           |
-| 25    | PostgreSQL Management                  | Legacy menu. This panel only supports SQLite. |
+| 25    | PostgreSQL Management                  | Manage local PostgreSQL, migrate SQLite → PostgreSQL, upgrade `pg_dump`/`pg_restore` |
 | 26    | Enable BBR                             | Toggle the BBR congestion-control sysctl                  |
 | 27    | Update Geo Files                       | Update geoip/geosite data (Loyalsoldier, IR, RU)          |
 | 28    | Speedtest by Ookla                     | Run an Ookla speed test                                   |
@@ -88,5 +88,5 @@ the service unit, and deletes `/etc/x-ui/` and the install folder.
   Uninstalling removes the database (`/etc/x-ui/x-ui.db`) and your configuration.
   [Back up](/docs/operations/backup-restore) first if you might need it.
 
-  If an old service environment still sets `XUI_DB_TYPE=postgres`, the uninstall script may offer to purge local PostgreSQL. Decline to keep databases used by other applications.
+  If `XUI_DB_TYPE=postgres` is configured, the uninstall script may also offer to purge local PostgreSQL. Decline to keep databases used by other applications.
 </Callout>

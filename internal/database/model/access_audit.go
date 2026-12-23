@@ -13,7 +13,7 @@ type AccessAuditDaily struct {
 	Outbound   string `json:"outbound" gorm:"size:128"`
 	Category   string `json:"category" gorm:"size:32;index"`
 	RiskLevel  int    `json:"riskLevel" gorm:"not null;default:0;index"`
-	RuleHit    string `json:"ruleHit" gorm:"size:255"`
+	RuleHit    string `json:"ruleHit" gorm:"type:text"`
 	HitCount   int64  `json:"hitCount" gorm:"not null;default:0"`
 	FirstSeen  int64  `json:"firstSeen" gorm:"not null;default:0"`
 	LastSeen   int64  `json:"lastSeen" gorm:"not null;default:0"`
@@ -47,6 +47,6 @@ type AccessAuditAlert struct {
 	Target    string `json:"target" gorm:"size:255;not null;uniqueIndex:idx_audit_alert_key"`
 	SrcIP     string `json:"srcIp" gorm:"size:64"`
 	HitCount  int64  `json:"hitCount" gorm:"not null;default:1"`
-	Detail    string `json:"detail" gorm:"size:512"`
+	Detail    string `json:"detail" gorm:"type:text"`
 	Acked     bool   `json:"acked" gorm:"not null;default:false;index"`
 }

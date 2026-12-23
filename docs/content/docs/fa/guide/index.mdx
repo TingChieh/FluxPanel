@@ -17,7 +17,7 @@ JSON ‏Xray به‌صورت دستی، همه‌چیز — ورودی‌ها، 
 flowchart LR
   Admin["Admin browser"] -->|HTTPS panel| Panel["3x-ui panel"]
   Panel -->|writes config, reloads| Xray["Xray-core"]
-  Panel --- DB[("SQLite")]
+  Panel --- DB[("SQLite or PostgreSQL")]
   Clients["Client apps"] -->|VLESS / VMess / Trojan / ...| Xray
   Xray -->|proxied traffic| Internet["Internet"]
 `}
@@ -50,7 +50,7 @@ flowchart LR
 | ------------ | -------------------------------------------- |
 | بک‌اند        | Go با فریم‌ورک وب Gin                          |
 | فرانت‌اند      | TypeScript / React                           |
-| پایگاه‌داده    | SQLite                 |
+| پایگاه‌داده    | SQLite (پیش‌فرض) یا PostgreSQL                 |
 | موتور پروکسی | Xray-core (همراه و مدیریت‌شده توسط پنل)        |
 
 پایگاه‌دادهٔ پیش‌فرض SQLite در مسیر `/etc/x-ui/x-ui.db` قرار دارد و پنل به‌صورت

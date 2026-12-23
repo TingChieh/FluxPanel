@@ -9,7 +9,9 @@ database. Back it up regularly so you can recover or migrate.
 
 ## What to back up
 
-- **Database** — `/etc/x-ui/x-ui.db` (SQLite)
+- **Database** — `/etc/x-ui/x-ui.db` (SQLite, default), or your configured
+  PostgreSQL database when `XUI_DB_TYPE=postgres` (panel Back Up / Restore uses
+  `pg_dump` / `pg_restore` custom-format `.dump` archives).
 - **Certificates** — anything under `/root/cert/` (or wherever you store TLS
   certs).
 
@@ -41,7 +43,18 @@ Run the panel binary directly. Choose a new destination file for the restore.
 ```bash
 /usr/local/x-ui/x-ui migrate-db --dump /root/x-ui.sql
 /usr/local/x-ui/x-ui migrate-db --restore /root/x-ui.sql --out /root/x-ui-restored.db
+XUI_DB_DSN="postgres://xui:password@127.0.0.1:5432/xui?sslmode=disable" /usr/local/x-ui/x-ui migrate-db --to-postgres
 ```
+
+See [Database](/docs/reference/database) for PostgreSQL configuration and migration details.
+
+<Callout type="warn">
+  On PostgreSQL, restoring a `.dump` archive via `pg_restore --clean` only
+  replaces objects included in the archive — tables created after the backup was
+  taken are not dropped automatically. PostgreSQL archives from upstream 3x-ui
+  that do not contain the `lifecycle_installation` table are rejected before the
+  database is modified.
+</Callout>
 
 <Callout type="info">
   Whatever method you use, store backups **off the server** and test a restore

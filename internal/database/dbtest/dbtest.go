@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/TingChieh/FluxPanel/internal/database"
+	"github.com/TingChieh/FluxPanel/internal/testpg"
 )
 
 var migrated struct {
@@ -21,18 +22,25 @@ var migrated struct {
 // t ends. Reopen an existing file with database.InitDB instead.
 func InitDB(t testing.TB, path string) {
 	t.Helper()
-	if _, err := os.Stat(path); err == nil {
-		t.Fatalf("dbtest.InitDB would overwrite existing %s; reopen it with database.InitDB", path)
-	}
-	data, err := migratedTemplate()
-	if err != nil {
-		t.Fatalf("build template database: %v", err)
-	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		t.Fatalf("create database dir: %v", err)
-	}
-	if err := os.WriteFile(path, data, 0o600); err != nil {
-		t.Fatalf("copy template database: %v", err)
+	if testpg.TestDSN() != "" {
+		testpg.IsolateTest(t)
+	} else {
+		// Pin SQLite explicitly so ambient XUI_DB_* variables never redirect tests.
+		t.Setenv("XUI_DB_TYPE", "sqlite")
+		t.Setenv("XUI_DB_DSN", "")
+		if _, err := os.Stat(path); err == nil {
+			t.Fatalf("dbtest.InitDB would overwrite existing %s; reopen it with database.InitDB", path)
+		}
+		data, err := migratedTemplate()
+		if err != nil {
+			t.Fatalf("build template database: %v", err)
+		}
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatalf("create database dir: %v", err)
+		}
+		if err := os.WriteFile(path, data, 0o600); err != nil {
+			t.Fatalf("copy template database: %v", err)
+		}
 	}
 	if err := database.InitDB(path); err != nil {
 		t.Fatalf("InitDB: %v", err)

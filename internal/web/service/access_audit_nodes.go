@@ -600,7 +600,7 @@ func deleteAlertsExcept(tx *gorm.DB, keep map[auditAlertKey]struct{}) error {
 func loadAuditNodeSyncStatus(db *gorm.DB) map[int]AuditNodeSyncStatus {
 	out := make(map[int]AuditNodeSyncStatus)
 	var row model.Setting
-	if err := db.Where("`key` = ?", auditNodeSyncSettingKey).First(&row).Error; err != nil {
+	if err := db.Where("key = ?", auditNodeSyncSettingKey).First(&row).Error; err != nil {
 		return out
 	}
 	_ = json.Unmarshal([]byte(row.Value), &out)

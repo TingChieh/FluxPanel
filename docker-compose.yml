@@ -35,8 +35,29 @@ services:
       # XUI_PPROF: "true"           # expose pprof on 127.0.0.1:6060 for profiling
       # XUI_INIT_WEB_BASE_PATH: "/"
       # XUI_PORT: "8080"
+      # To use PostgreSQL instead of the default SQLite, run:
+      #   POSTGRES_SUPERUSER_PASSWORD=<strong-password> docker compose --profile postgres up -d
+      # Create a dedicated non-superuser role for the panel (do not run the panel as superuser):
+      #   CREATE ROLE fluxpanel LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE PASSWORD '<panel-password>';
+      #   ALTER DATABASE fluxpanel OWNER TO fluxpanel;
+      #   ALTER SCHEMA public OWNER TO fluxpanel;
+      # Then uncomment the two lines below with that non-superuser role:
+      # XUI_DB_TYPE: "postgres"
+      # XUI_DB_DSN: "postgres://fluxpanel:<panel-password>@postgres:5432/fluxpanel?sslmode=disable"
     tty: true
     ports:
       # When XUI_PORT is set, publish the same container port (for example "8080:8080").
       - "2053:2053"
+    restart: unless-stopped
+
+  postgres:
+    image: postgres:16-alpine
+    container_name: 3xui_postgres
+    profiles: ["postgres"]
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: ${POSTGRES_SUPERUSER_PASSWORD:-}
+      POSTGRES_DB: fluxpanel
+    volumes:
+      - $PWD/pgdata/:/var/lib/postgresql/data
     restart: unless-stopped

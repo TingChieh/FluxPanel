@@ -172,7 +172,7 @@ func reconcileAuditFleetLocked(db *gorm.DB, cfg AuditConfig) (auditFleetIPs, err
 		return nil, err
 	}
 	var last model.Setting
-	if err := db.Where("`key` = ?", auditFleetSettingKey).Limit(1).Find(&last).Error; err != nil {
+	if err := db.Where("key = ?", auditFleetSettingKey).Limit(1).Find(&last).Error; err != nil {
 		return nil, err
 	}
 	current := strings.Join(sortedStringKeys(fleet), ",")

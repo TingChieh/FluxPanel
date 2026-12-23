@@ -39,7 +39,7 @@ x-ui
 | 22    | IP Limit Management                    | Ограничения по IP на клиента на базе Fail2ban             |
 | 23    | Firewall Management                    | Установка `ufw` и правила для портов                      |
 | 24    | SSH Port Forwarding Management         | Привязать панель к localhost и туннелировать через SSH    |
-| 25    | PostgreSQL Management                  | Устаревшее меню. Панель поддерживает только SQLite. |
+| 25    | PostgreSQL Management                  | Управление локальным PostgreSQL, миграция SQLite → PostgreSQL, обновление `pg_dump`/`pg_restore` |
 | 26    | Enable BBR                             | Переключить sysctl-управление перегрузкой BBR             |
 | 27    | Update Geo Files                       | Обновить данные geoip/geosite (Loyalsoldier, IR, RU)      |
 | 28    | Speedtest by Ookla                     | Запустить тест скорости Ookla                             |
@@ -90,5 +90,5 @@ x-ui
   Сначала сделайте [резервную копию](/docs/operations/backup-restore), если она
   может вам понадобиться.
 
-  Если в старом файле окружения службы осталось `XUI_DB_TYPE=postgres`, скрипт удаления может предложить удалить PostgreSQL. Откажитесь, чтобы сохранить базы данных других приложений.
+  Если настроено `XUI_DB_TYPE=postgres`, скрипт удаления также может предложить удалить локальный PostgreSQL. Откажитесь, чтобы сохранить базы данных других приложений.
 </Callout>

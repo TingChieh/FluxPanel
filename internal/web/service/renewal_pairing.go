@@ -18,9 +18,9 @@ func PairTarget(nodeID int, targetID, authorityID string, epoch int64, nonce str
 	db := database.GetDB()
 	return db.Transaction(func(tx *gorm.DB) error {
 		res := tx.Exec(`INSERT INTO master_peer(target_id,node_id,authority_id,epoch,nonce_hash,nonce_deadline_ms,enrolled)
-	 VALUES(?,?,?,?,?,?,0)
+	 VALUES(?,?,?,?,?,?,false)
 	 ON CONFLICT(target_id) DO UPDATE SET node_id=excluded.node_id,authority_id=excluded.authority_id,epoch=excluded.epoch,
-	 nonce_hash=excluded.nonce_hash,nonce_deadline_ms=excluded.nonce_deadline_ms,enrolled=0 WHERE excluded.epoch>master_peer.epoch`,
+	 nonce_hash=excluded.nonce_hash,nonce_deadline_ms=excluded.nonce_deadline_ms,enrolled=false WHERE excluded.epoch>master_peer.epoch`,
 			targetID, nodeID, authorityID, epoch, wirecodec.Sha256Hex([]byte(nonce)), nowMS+600000)
 		if res.Error != nil {
 			return res.Error
@@ -64,6 +64,10 @@ func resetReplicaGrants(tx *gorm.DB, authorityID, targetID string) error {
 	if err := tx.Exec(`UPDATE replica_inbound SET runtime_status='pending' WHERE authority_id=? AND target_id=? AND inbound_id IN
 	 (SELECT inbound_id FROM replica_link WHERE authority_id=? AND target_id=? AND cutoff_ms>0)`, authorityID, targetID, authorityID, targetID).Error; err != nil {
 		return err
+	}
+	if database.IsPostgresDB(tx) {
+		return tx.Exec(`UPDATE replica_link SET lease_seq=0,cutoff_ms=0,issued_ms=0,status=(status::jsonb - 'grant')::text
+	 WHERE authority_id=? AND target_id=?`, authorityID, targetID).Error
 	}
 	return tx.Exec(`UPDATE replica_link SET lease_seq=0,cutoff_ms=0,issued_ms=0,status=json_remove(status,'$.grant')
 	 WHERE authority_id=? AND target_id=?`, authorityID, targetID).Error

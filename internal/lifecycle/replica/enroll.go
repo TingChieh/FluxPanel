@@ -107,6 +107,11 @@ func (s *Store) rebindBoot(tx *gorm.DB, e lc.LifecycleEnroll) error {
 // BootReset removes stale credentials from the restart image before the core starts.
 func (s *Store) BootReset() error {
 	return s.db.Transaction(func(tx *gorm.DB) error {
+		if tx.Name() == "postgres" {
+			if err := tx.Exec(`SELECT 1 FROM replica_fence WHERE boot_id<>? ORDER BY authority_id, target_id FOR UPDATE`, s.BootID()).Error; err != nil {
+				return err
+			}
+		}
 		const stale = "(authority_id,target_id) IN (SELECT authority_id,target_id FROM replica_fence WHERE boot_id<>?)"
 		for _, q := range []string{
 			"UPDATE replica_link SET cutoff_ms=0 WHERE " + stale,

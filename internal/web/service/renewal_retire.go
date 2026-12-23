@@ -17,11 +17,16 @@ import (
 // or fenced peer leaves every legacy writer untouched.
 var ErrManagedByLifecycle = errors.New("resource is managed by lifecycle V1")
 
-const (
-	enrolledFence = "f.pairing_state='enrolled' AND f.mode IN ('seeded','active')"
-	// IS keeps an absent status field on the managed side; = would yield NULL.
-	withdrawnLink = "(l.removed=1 AND json_extract(l.status,'$.credentialRemoved') IS 1 AND json_extract(l.status,'$.drainState') IS 'complete')"
-)
+const enrolledFence = "f.pairing_state='enrolled' AND f.mode IN ('seeded','active')"
+
+// withdrawnLinkSQL keeps an absent status field on the managed side because
+// plain equality would yield NULL.
+func withdrawnLinkSQL(db *gorm.DB) string {
+	if database.IsPostgresDB(db) {
+		return "(l.removed=true AND COALESCE((l.status::jsonb -> 'credentialRemoved') = 'true'::jsonb, false) AND COALESCE((l.status::jsonb -> 'drainState') = '\"complete\"'::jsonb, false))"
+	}
+	return "(l.removed=true AND json_extract(l.status,'$.credentialRemoved') IS 1 AND json_extract(l.status,'$.drainState') IS 'complete')"
+}
 
 // managedLifecycleSet returns the local inbound rows and client emails this panel holds
 // for an enrolled peer. A removed link counts until its withdrawal is confirmed.
@@ -83,9 +88,9 @@ func adoptedInboundIDs(db *gorm.DB) (map[int]bool, error) {
 // releaseDeletedInbounds unbinds a deleted incarnation once every withdrawal is confirmed, handing
 // its row back to the local admin. It reads first: this runs every few seconds on every panel.
 func releaseDeletedInbounds(db *gorm.DB) error {
-	const settled = `i.deleted=1 AND i.local_inbound_id IS NOT NULL AND i.runtime_status='denied' AND i.applied_generation=i.generation
+	settled := `i.deleted=true AND i.local_inbound_id IS NOT NULL AND i.runtime_status='denied' AND i.applied_generation=i.generation
 	 AND NOT EXISTS(SELECT 1 FROM replica_link l WHERE l.authority_id=i.authority_id AND l.target_id=i.target_id AND l.inbound_id=i.inbound_id
-	 AND NOT ` + withdrawnLink + `)`
+	 AND NOT ` + withdrawnLinkSQL(db) + `)`
 	var due bool
 	if err := db.Raw("SELECT EXISTS(SELECT 1 FROM replica_inbound i WHERE " + settled + ")").Scan(&due).Error; err != nil || !due {
 		return err
@@ -161,9 +166,13 @@ func int64s(ids []int) []int64 {
 // managedEmailQuery lists the adopted client emails for a legacy job that must skip them
 // instead of refusing a whole batch. It never yields NULL, which would empty a NOT IN.
 func managedEmailQuery(db *gorm.DB) *gorm.DB {
-	return db.Raw(`SELECT DISTINCT lower(json_extract(l.status,'$.email')) FROM replica_link l
+	emailExpr := "json_extract(l.status,'$.email')"
+	if database.IsPostgresDB(db) {
+		emailExpr = "(l.status::jsonb->>'email')"
+	}
+	return db.Raw(`SELECT DISTINCT lower(` + emailExpr + `) FROM replica_link l
 	 JOIN replica_fence f ON f.authority_id=l.authority_id AND f.target_id=l.target_id
-	 WHERE coalesce(json_extract(l.status,'$.email'),'')<>'' AND ` + enrolledFence + ` AND NOT ` + withdrawnLink)
+	 WHERE coalesce(` + emailExpr + `,'')<>'' AND ` + enrolledFence + ` AND NOT ` + withdrawnLinkSQL(db))
 }
 
 func guardReset(id int) error {
