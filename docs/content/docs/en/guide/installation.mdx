@@ -64,9 +64,16 @@ Tailor the command to your setup:
 
 ## Database
 
-FluxPanel supports only SQLite. Select **SQLite** if the installer asks you to choose a database.
+You choose the storage backend at install time:
 
-See [Database](/docs/reference/database) for the file location and backup commands.
+- **SQLite** (default) — a single file at `/etc/x-ui/x-ui.db`. Zero setup, ideal
+  for small and medium deployments.
+- **PostgreSQL** — recommended for larger installations or multi-node setups.
+  The installer can set up PostgreSQL locally or connect to an existing server
+  via a DSN.
+
+See [Database](/docs/reference/database) for configuration, connection pooling,
+and migrating SQLite → PostgreSQL later.
 
 ## Unattended / cloud-init
 

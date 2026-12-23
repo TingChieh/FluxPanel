@@ -14,8 +14,10 @@ import (
 )
 
 func TestMain(m *testing.M) {
-	// injectPanelEgress logs when it skips injection; the package logger must
-	// exist before any test exercises a skipped path.
+	// Clear ambient DB env vars so tests never hit a developer's PostgreSQL DB.
+	_ = os.Unsetenv("XUI_DB_TYPE")
+	_ = os.Unsetenv("XUI_DB_DSN")
+	// Initialize the package logger before any test exercises a skipped path.
 	xuilogger.InitLogger(logging.ERROR)
 	os.Exit(m.Run())
 }

@@ -28,8 +28,8 @@ func RegisterSQLiteFunctions(conn *sqlite3.SQLiteConn) error {
 	return conn.RegisterFunc("unicode_fold", FoldIdentity, true)
 }
 
-// ReadSnapshot runs fn on one connection inside a deferred SQLite transaction so every
-// query sees the same committed state; gdb.Transaction would BEGIN IMMEDIATE and block writers.
+// ReadSnapshot runs fn on one connection inside a read-only snapshot transaction
+// so multi-query reads share one point-in-time view without blocking writers.
 func ReadSnapshot(gdb *gorm.DB, fn func(tx *gorm.DB) error) (err error) {
 	sqlDB, err := gdb.DB()
 	if err != nil {
@@ -44,7 +44,11 @@ func ReadSnapshot(gdb *gorm.DB, fn func(tx *gorm.DB) error) (err error) {
 		return err
 	}
 	defer conn.Close()
-	if _, err := conn.ExecContext(ctx, "BEGIN DEFERRED"); err != nil {
+	beginSQL := "BEGIN DEFERRED"
+	if IsPostgresDB(gdb) {
+		beginSQL = "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY"
+	}
+	if _, err := conn.ExecContext(ctx, beginSQL); err != nil {
 		return err
 	}
 	defer func() {

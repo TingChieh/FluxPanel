@@ -129,22 +129,8 @@ func (s *Store) Apply(a lc.LifecycleApply, nowMS int64) (ApplyResult, error) {
 				return errors.Join(lc.ErrConflict, errIsolate)
 			}
 			out.Unchanged = true
-			var stale bool
-			if err = tx.Raw(`SELECT EXISTS(SELECT 1 FROM replica_link WHERE authority_id=? AND target_id=? AND inbound_id=? AND
-(json_extract(grant_key,'$.bootId') IS NOT ? OR json_extract(grant_key,'$.epoch') IS NOT ?))`, c.AuthorityID, c.TargetID, c.InboundID, c.BootID, c.Epoch).Scan(&stale).Error; err != nil {
+			if err = rebindLinkGrantKeys(tx, c, a); err != nil {
 				return err
-			}
-			if stale {
-				content, err := json.Marshal(a)
-				if err != nil {
-					return err
-				}
-				if err = tx.Exec(`UPDATE replica_link SET grant_key=json_set(grant_key,'$.bootId',?,'$.epoch',?),cutoff_ms=0,issued_ms=0 WHERE authority_id=? AND target_id=? AND inbound_id=?`, c.BootID, c.Epoch, c.AuthorityID, c.TargetID, c.InboundID).Error; err != nil {
-					return err
-				}
-				if err = tx.Exec("UPDATE replica_inbound SET content=?,runtime_status='pending' WHERE authority_id=? AND target_id=? AND inbound_id=?", content, c.AuthorityID, c.TargetID, c.InboundID).Error; err != nil {
-					return err
-				}
 			}
 			if err = s.installLeases(tx, f, a, nowMS); err != nil {
 				return err
@@ -176,12 +162,17 @@ func (s *Store) Apply(a lc.LifecycleApply, nowMS int64) (ApplyResult, error) {
 		if hasPrior {
 			row.AppliedGeneration = prior.AppliedGeneration
 		}
-		if err = tx.Exec(`INSERT INTO replica_inbound(authority_id,target_id,inbound_id,generation,enable_epoch,enabled,deleted,digest,applied_generation,runtime_status,content)
+		res := tx.Exec(`INSERT INTO replica_inbound(authority_id,target_id,inbound_id,generation,enable_epoch,enabled,deleted,digest,applied_generation,runtime_status,content)
 		 VALUES(?,?,?,?,?,?,?,?,?,?,?)
 		 ON CONFLICT(authority_id,target_id,inbound_id) DO UPDATE SET generation=excluded.generation,enable_epoch=excluded.enable_epoch,
-		 enabled=excluded.enabled,deleted=excluded.deleted,digest=excluded.digest,runtime_status='pending',content=excluded.content`,
-			row.AuthorityID, row.TargetID, row.InboundID, row.Generation, row.EnableEpoch, row.Enabled, row.Deleted, row.Digest, row.AppliedGeneration, row.RuntimeStatus, row.Content).Error; err != nil {
-			return err
+		 enabled=excluded.enabled,deleted=excluded.deleted,digest=excluded.digest,runtime_status='pending',content=excluded.content
+		 WHERE replica_inbound.generation < excluded.generation`,
+			row.AuthorityID, row.TargetID, row.InboundID, row.Generation, row.EnableEpoch, row.Enabled, row.Deleted, row.Digest, row.AppliedGeneration, row.RuntimeStatus, row.Content)
+		if res.Error != nil {
+			return res.Error
+		}
+		if res.RowsAffected == 0 {
+			return lc.ErrConflict
 		}
 		if err = s.installMembers(tx, c, members, s.clock.enforcementTime(nowMS)); err != nil {
 			return err
@@ -254,13 +245,13 @@ func (s *Store) installMembers(tx *gorm.DB, c lc.LifecycleConfig, members map[st
 			return err
 		}
 		if !hasMember {
-			if err = tx.Exec(`INSERT INTO replica_member(authority_id,target_id,client_id,contract_id,membership,member_revision,window,period,spent,policy,local_deny,deny_reason)
-			 VALUES(?,?,?,?,?,?,?,?,?,?,0,'')`, c.AuthorityID, c.TargetID, id, m.ContractID, unsigned(m.Membership), unsigned(m.MemberRevision),
+			if err = tx.Exec(`INSERT INTO replica_member(authority_id,target_id,client_id,contract_id,membership,member_revision,"window",period,spent,policy,local_deny,deny_reason)
+			 VALUES(?,?,?,?,?,?,?,?,?,?,false,'')`, c.AuthorityID, c.TargetID, id, m.ContractID, unsigned(m.Membership), unsigned(m.MemberRevision),
 				unsigned(m.Window), unsigned(m.Period), unsigned(m.Policy.Spent), raw).Error; err != nil {
 				return err
 			}
 		} else if unsigned(m.MemberRevision) > prior.MemberRevision || raw != prior.Policy {
-			if err = tx.Exec(`UPDATE replica_member SET contract_id=?,membership=?,member_revision=?,window=?,period=?,spent=?,policy=?
+			if err = tx.Exec(`UPDATE replica_member SET contract_id=?,membership=?,member_revision=?,"window"=?,period=?,spent=?,policy=?
 			 WHERE authority_id=? AND target_id=? AND client_id=?`, m.ContractID, unsigned(m.Membership), unsigned(m.MemberRevision),
 				unsigned(m.Window), unsigned(m.Period), unsigned(m.Policy.Spent), raw, c.AuthorityID, c.TargetID, id).Error; err != nil {
 				return err
@@ -330,8 +321,8 @@ func (s *Store) installMembers(tx *gorm.DB, c lc.LifecycleConfig, members map[st
 		}
 		// A new key revokes the lease but keeps its sequence high watermark.
 		if err = tx.Exec(`INSERT INTO replica_link(authority_id,target_id,inbound_id,client_id,generation,removed,grant_key,lease_seq,cutoff_ms,issued_ms,status)
-		 VALUES(?,?,?,?,?,0,?,0,0,0,?)
-		 ON CONFLICT(authority_id,target_id,inbound_id,client_id) DO UPDATE SET generation=excluded.generation,removed=0,
+		 VALUES(?,?,?,?,?,false,?,0,0,0,?)
+		 ON CONFLICT(authority_id,target_id,inbound_id,client_id) DO UPDATE SET generation=excluded.generation,removed=false,
 		 grant_key=excluded.grant_key,cutoff_ms=0,issued_ms=0,status=excluded.status`,
 			c.AuthorityID, c.TargetID, c.InboundID, id, unsigned(c.Generation), keyRaw, statusRaw).Error; err != nil {
 			return err
@@ -352,7 +343,7 @@ func (s *Store) installMembers(tx *gorm.DB, c lc.LifecycleConfig, members map[st
 		if err != nil {
 			return err
 		}
-		if err = tx.Exec(`UPDATE replica_link SET generation=?,removed=1,cutoff_ms=0,issued_ms=0,status=?
+		if err = tx.Exec(`UPDATE replica_link SET generation=?,removed=true,cutoff_ms=0,issued_ms=0,status=?
 		 WHERE authority_id=? AND target_id=? AND inbound_id=? AND client_id=?`, unsigned(c.Generation), raw, c.AuthorityID, c.TargetID, c.InboundID, id).Error; err != nil {
 			return err
 		}
@@ -360,18 +351,85 @@ func (s *Store) installMembers(tx *gorm.DB, c lc.LifecycleConfig, members map[st
 	return nil
 }
 
+// rebindLinkGrantKeys updates stored grant keys when an unchanged generation
+// replays after a restart or re-pairing changed bootId or epoch.
+func rebindLinkGrantKeys(tx *gorm.DB, c lc.LifecycleConfig, a lc.LifecycleApply) error {
+	var links []linkRow
+	if err := tx.Table("replica_link").Where("authority_id=? AND target_id=? AND inbound_id=?", c.AuthorityID, c.TargetID, c.InboundID).Find(&links).Error; err != nil {
+		return err
+	}
+	stale := false
+	for _, l := range links {
+		var key GrantKey
+		if err := json.Unmarshal([]byte(l.GrantKey), &key); err != nil {
+			return err
+		}
+		if key.BootID != c.BootID || key.Epoch != c.Epoch {
+			stale = true
+			break
+		}
+	}
+	if !stale {
+		return nil
+	}
+	content, err := json.Marshal(a)
+	if err != nil {
+		return err
+	}
+	for _, l := range links {
+		var key GrantKey
+		if err := json.Unmarshal([]byte(l.GrantKey), &key); err != nil {
+			return err
+		}
+		key.BootID, key.Epoch = c.BootID, c.Epoch
+		raw, err := marshal(key)
+		if err != nil {
+			return err
+		}
+		if err := tx.Exec(`UPDATE replica_link SET grant_key=?,cutoff_ms=0,issued_ms=0 WHERE authority_id=? AND target_id=? AND inbound_id=? AND client_id=?`,
+			raw, c.AuthorityID, c.TargetID, c.InboundID, l.ClientID).Error; err != nil {
+			return err
+		}
+	}
+	return tx.Exec("UPDATE replica_inbound SET content=?,runtime_status='pending' WHERE authority_id=? AND target_id=? AND inbound_id=?", content, c.AuthorityID, c.TargetID, c.InboundID).Error
+}
+
 // liftDeadlineDenial applies a newer authority revision whose deadlines are
 // live. The latch is per client, so sibling inbounds stop reporting it too.
 func liftDeadlineDenial(tx *gorm.DB, p lc.LifecyclePeer, m lc.LifecycleMember) error {
-	if err := tx.Exec("UPDATE replica_member SET local_deny=0,deny_reason='' WHERE authority_id=? AND target_id=? AND client_id=?",
+	if err := tx.Exec("UPDATE replica_member SET local_deny=false,deny_reason='' WHERE authority_id=? AND target_id=? AND client_id=?",
 		p.AuthorityID, p.TargetID, m.ClientID).Error; err != nil {
 		return err
 	}
-	if err := tx.Exec(`UPDATE replica_link SET status=json_set(status,'$.reason',CASE WHEN (SELECT i.enabled FROM replica_inbound i
-	 WHERE i.authority_id=replica_link.authority_id AND i.target_id=replica_link.target_id AND i.inbound_id=replica_link.inbound_id)=1 THEN ? ELSE ? END)
-	 WHERE authority_id=? AND target_id=? AND client_id=? AND removed=0 AND json_extract(status,'$.reason')=?`,
-		denyReason(m, true, memberRow{}, false), denyReason(m, false, memberRow{}, false), p.AuthorityID, p.TargetID, m.ClientID, denyDeadline).Error; err != nil {
+	var rows []struct {
+		InboundID string `gorm:"column:inbound_id"`
+		Status    string `gorm:"column:status"`
+		Enabled   bool   `gorm:"column:enabled"`
+	}
+	if err := tx.Raw(`SELECT l.inbound_id, l.status, COALESCE(i.enabled, false) AS enabled
+	 FROM replica_link l
+	 LEFT JOIN replica_inbound i ON i.authority_id=l.authority_id AND i.target_id=l.target_id AND i.inbound_id=l.inbound_id
+	 WHERE l.authority_id=? AND l.target_id=? AND l.client_id=? AND l.removed=false`,
+		p.AuthorityID, p.TargetID, m.ClientID).Scan(&rows).Error; err != nil {
 		return err
+	}
+	for _, r := range rows {
+		var status LinkStatus
+		if err := json.Unmarshal([]byte(r.Status), &status); err != nil {
+			return err
+		}
+		if status.Reason != denyDeadline {
+			continue
+		}
+		status.Reason = denyReason(m, r.Enabled, memberRow{}, false)
+		raw, err := marshal(status)
+		if err != nil {
+			return err
+		}
+		if err := tx.Exec("UPDATE replica_link SET status=? WHERE authority_id=? AND target_id=? AND inbound_id=? AND client_id=?",
+			raw, p.AuthorityID, p.TargetID, r.InboundID, m.ClientID).Error; err != nil {
+			return err
+		}
 	}
 	return markPending(tx, p.AuthorityID, p.TargetID, m.ClientID)
 }

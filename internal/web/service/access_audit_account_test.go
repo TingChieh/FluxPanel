@@ -40,7 +40,7 @@ func TestAccessAuditTrustedClientsReconcile(t *testing.T) {
 		t.Fatalf("reconciled clients = %v, want %v", got, want)
 	}
 	var stored model.Setting
-	if err := db.Where("`key` = ?", auditConfigSettingKey).First(&stored).Error; err != nil {
+	if err := db.Where("key = ?", auditConfigSettingKey).First(&stored).Error; err != nil {
 		t.Fatal(err)
 	}
 	if err := json.Unmarshal([]byte(stored.Value), &cfg); err != nil {
@@ -159,7 +159,7 @@ func TestAccessAuditTrustedClientsConcurrentSaveAndReconcile(t *testing.T) {
 		close(start)
 		wg.Wait()
 		var rows []model.Setting
-		if err := db.Where("`key` = ?", auditConfigSettingKey).Find(&rows).Error; err != nil {
+		if err := db.Where("key = ?", auditConfigSettingKey).Find(&rows).Error; err != nil {
 			t.Fatal(err)
 		}
 		if len(rows) != 1 {
@@ -243,14 +243,14 @@ func TestAccessAuditTrustedClientsConcurrentSaveAndReconcile(t *testing.T) {
 		}
 
 		var before model.Setting
-		if err := db.Where("`key` = ?", auditConfigSettingKey).First(&before).Error; err != nil {
+		if err := db.Where("key = ?", auditConfigSettingKey).First(&before).Error; err != nil {
 			t.Fatal(err)
 		}
 		if err := svc.SaveConfig(svc.GetConfig(), false); err != nil {
 			t.Fatalf("idempotent SaveConfig failed: %v", err)
 		}
 		var after model.Setting
-		if err := db.Where("`key` = ?", auditConfigSettingKey).First(&after).Error; err != nil {
+		if err := db.Where("key = ?", auditConfigSettingKey).First(&after).Error; err != nil {
 			t.Fatal(err)
 		}
 		if after.Value != before.Value {

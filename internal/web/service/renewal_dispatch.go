@@ -124,8 +124,19 @@ func (d *RenewalDispatcher) PublishDesired(a lc.LifecycleApply) error {
 	}
 	return database.GetDB().Transaction(func(tx *gorm.DB) error {
 		var paired bool
-		if err := tx.Raw("SELECT "+samePairing, requestArgs(a)).Scan(&paired).Error; err != nil {
-			return err
+		if database.IsPostgresDB(tx) {
+			var found int
+			if err := tx.Raw(
+				"SELECT 1 FROM master_peer WHERE target_id=@target AND authority_id=@authority AND epoch=@epoch FOR UPDATE",
+				requestArgs(a),
+			).Scan(&found).Error; err != nil {
+				return err
+			}
+			paired = found == 1
+		} else {
+			if err := tx.Raw("SELECT "+samePairing, requestArgs(a)).Scan(&paired).Error; err != nil {
+				return err
+			}
 		}
 		if !paired {
 			return fmt.Errorf("%w: target is paired differently", lc.ErrConflict)
@@ -138,11 +149,19 @@ func (d *RenewalDispatcher) PublishDesired(a lc.LifecycleApply) error {
 		if unsigned(a.Lifecycle.Generation) <= generation {
 			return lc.ErrConflict
 		}
-		return tx.Exec(`INSERT INTO desired_inbound(target_id,inbound_id,generation,content,digest,ack_generation,ack_digest,retry_at_ms,retry_count)
+		res := tx.Exec(`INSERT INTO desired_inbound(target_id,inbound_id,generation,content,digest,ack_generation,ack_digest,retry_at_ms,retry_count)
 		 VALUES(?,?,?,?,?,0,'',0,0)
 		 ON CONFLICT(target_id,inbound_id) DO UPDATE SET generation=excluded.generation,content=excluded.content,
-		 digest=excluded.digest,retry_at_ms=0,retry_count=0`,
-			a.Lifecycle.TargetID, a.Lifecycle.InboundID, unsigned(a.Lifecycle.Generation), content, a.Digest).Error
+		 digest=excluded.digest,retry_at_ms=0,retry_count=0
+		 WHERE desired_inbound.generation < excluded.generation`,
+			a.Lifecycle.TargetID, a.Lifecycle.InboundID, unsigned(a.Lifecycle.Generation), content, a.Digest)
+		if res.Error != nil {
+			return res.Error
+		}
+		if res.RowsAffected == 0 {
+			return lc.ErrConflict
+		}
+		return nil
 	})
 }
 
@@ -308,19 +327,29 @@ type delivery struct {
 	RetryAtMS int64  `gorm:"column:retry_at_ms"`
 }
 
-// enrolledPairing holds for desired rows built for the current pairing, once the
-// peer enrolled. Before that it refuses everything, which must not count.
-const enrolledPairing = `EXISTS(SELECT 1 FROM master_peer WHERE target_id=@target AND enrolled=1
+// enrolledPairingSQL holds for desired rows built for the current pairing once
+// the peer enrolled; before that it refuses everything, which must not count.
+func enrolledPairingSQL(db *gorm.DB) string {
+	if database.IsPostgresDB(db) {
+		return `EXISTS(SELECT 1 FROM master_peer WHERE target_id=@target AND enrolled=true
+ AND authority_id=(convert_from(desired_inbound.content,'UTF8')::jsonb #>> '{lifecycle,authorityId}')
+ AND epoch=((convert_from(desired_inbound.content,'UTF8')::jsonb #>> '{lifecycle,epoch}')::bigint))`
+	}
+	return `EXISTS(SELECT 1 FROM master_peer WHERE target_id=@target AND enrolled=true
  AND authority_id=json_extract(desired_inbound.content,'$.lifecycle.authorityId')
  AND epoch=CAST(json_extract(desired_inbound.content,'$.lifecycle.epoch') AS INTEGER))`
+}
 
-const dispatchable = ` FROM desired_inbound WHERE target_id=@target AND ack_generation<generation AND retry_at_ms<=@now AND ` + enrolledPairing
+func dispatchableSQL(db *gorm.DB) string {
+	return ` FROM desired_inbound WHERE target_id=@target AND ack_generation<generation AND retry_at_ms<=@now AND ` + enrolledPairingSQL(db)
+}
 
 // dueDeliveries lists what may be sent at one time. Rows seen together for the
 // first time queue up in this order, so failing ones stay behind after a restart.
 func dueDeliveries(target string, nowMS int64) ([]delivery, error) {
+	db := database.GetDB()
 	var rows []delivery
-	err := database.GetDB().Raw("SELECT inbound_id,retry_at_ms"+dispatchable+" ORDER BY retry_count,inbound_id",
+	err := db.Raw("SELECT inbound_id,retry_at_ms"+dispatchableSQL(db)+" ORDER BY retry_count,inbound_id",
 		map[string]any{"target": target, "now": nowMS}).Scan(&rows).Error
 	return rows, err
 }
@@ -332,9 +361,10 @@ func (d *RenewalDispatcher) deliver(ctx context.Context, t *dispatchTarget, rpc 
 		Content    []byte `gorm:"column:content"`
 		RetryCount int64  `gorm:"column:retry_count"`
 	}
+	db := database.GetDB()
 	args := pairingArgs(t.peer)
 	args["inbound"], args["now"] = inbound, d.now()
-	if err := database.GetDB().Raw("SELECT content,retry_count"+dispatchable+" AND inbound_id=@inbound AND "+samePairing, args).Scan(&row).Error; err != nil || row.Content == nil {
+	if err := db.Raw("SELECT content,retry_count"+dispatchableSQL(db)+" AND inbound_id=@inbound AND "+samePairing, args).Scan(&row).Error; err != nil || row.Content == nil {
 		// Settled, parked or paired again since the pass began.
 		return false, err
 	}
@@ -482,10 +512,12 @@ func (t *dispatchTarget) recordClock(p lc.LifecyclePeer, reply lc.LifecycleSnaps
 	t.clock = &peerClock{Peer: p, MeasurementID: reply.MeasurementID, OffsetMinMS: offsetMin, OffsetMaxMS: offsetMax, MeasuredMS: receivedMS}
 }
 
-// leasable selects settled inbounds of an enrolled, unblocked target under one
-// pairing. It is evaluated again under the writer before every issuance.
-const leasable = ` FROM desired_inbound WHERE target_id=@target AND ack_generation=generation AND ` + enrolledPairing + ` AND ` + samePairing + `
+// leasableSQL selects settled inbounds of an enrolled, unblocked target under
+// one pairing; it is re-evaluated under the writer before every issuance.
+func leasableSQL(db *gorm.DB) string {
+	return ` FROM desired_inbound WHERE target_id=@target AND ack_generation=generation AND ` + enrolledPairingSQL(db) + ` AND ` + samePairing + `
  AND NOT EXISTS(SELECT 1 FROM desired_inbound WHERE target_id=@target AND retry_at_ms=@blocked)`
+}
 
 type leaseRow struct {
 	ClientID     string `gorm:"column:client_id"`
@@ -552,7 +584,8 @@ func (d *RenewalDispatcher) dueLeases(t *dispatchTarget) (batches, probes []leas
 	}
 	args := pairingArgs(t.peer)
 	args["blocked"] = blockedRetryAtMS
-	if err = database.GetDB().Raw("SELECT content"+leasable+" ORDER BY inbound_id", args).Scan(&rows).Error; err != nil {
+	db := database.GetDB()
+	if err = db.Raw("SELECT content"+leasableSQL(db)+" ORDER BY inbound_id", args).Scan(&rows).Error; err != nil {
 		return nil, nil, err
 	}
 	nowMS := d.now()
@@ -732,7 +765,7 @@ func (d *RenewalDispatcher) lease(ctx context.Context, t *dispatchTarget, rpc ru
 			// Sequences restart with every epoch, so only the key tells two leases apart.
 			args := requestArgs(b.apply)
 			args["client"], args["seq"], args["key"] = g.ClientID, unsigned(g.LeaseSeq), key
-			if err := tx.Exec(`UPDATE master_lease SET acknowledged=1 WHERE target_id=@target AND inbound_id=@inbound
+			if err := tx.Exec(`UPDATE master_lease SET acknowledged=true WHERE target_id=@target AND inbound_id=@inbound
 			 AND client_id=@client AND lease_seq=@seq AND grant_key=@key AND `+samePairing, args).Error; err != nil {
 				return err
 			}
@@ -750,7 +783,7 @@ func (d *RenewalDispatcher) issue(target string, b leaseBatch, clock peerClock) 
 		args := requestArgs(b.apply)
 		args["blocked"] = blockedRetryAtMS
 		var settled int64
-		if err := tx.Raw("SELECT count(*)"+leasable+" AND inbound_id=@inbound AND generation=@generation AND digest=@digest", args).Scan(&settled).Error; err != nil || settled == 0 {
+		if err := tx.Raw("SELECT count(*)"+leasableSQL(tx)+" AND inbound_id=@inbound AND generation=@generation AND digest=@digest", args).Scan(&settled).Error; err != nil || settled == 0 {
 			return err
 		}
 		prior, err := leaseRows(tx, target, c.InboundID, b.clients())
@@ -841,9 +874,9 @@ func nextGrant(tx *gorm.DB, target string, b leaseBatch, m lc.LifecycleMember, p
 		return grant, false, err
 	}
 	err = tx.Exec(`INSERT INTO master_lease(target_id,inbound_id,client_id,grant_key,lease_seq,issued_ms,until_ms,measurement_id,payload,acknowledged)
-	 VALUES(?,?,?,?,?,?,?,?,?,0)
+	 VALUES(?,?,?,?,?,?,?,?,?,false)
 	 ON CONFLICT(target_id,inbound_id,client_id) DO UPDATE SET grant_key=excluded.grant_key,lease_seq=excluded.lease_seq,
-	 issued_ms=excluded.issued_ms,until_ms=excluded.until_ms,measurement_id=excluded.measurement_id,payload=excluded.payload,acknowledged=0`,
+	 issued_ms=excluded.issued_ms,until_ms=excluded.until_ms,measurement_id=excluded.measurement_id,payload=excluded.payload,acknowledged=false`,
 		target, b.apply.Lifecycle.InboundID, m.ClientID, key, prior.LeaseSeq+1, nowMS, until, clock.MeasurementID, string(payload)).Error
 	return grant, err == nil, err
 }

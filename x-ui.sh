@@ -3125,24 +3125,40 @@ pg_client_major() {
     pg_restore --version 2> /dev/null | grep -oE '[0-9]+' | head -n 1
 }
 
-# Installs or upgrades the PostgreSQL client tools (pg_dump/pg_restore) so their
-# major version is at least $1 (e.g. 17); with no argument any installed version
-# is accepted. Falls back to the official PostgreSQL package repository when the
-# distribution one is too old. Restoring a panel backup made by a newer pg_dump
-# needs this:   x-ui pgclient <major>
+# Checks whether both pg_dump and pg_restore for major version $1 are installed.
+pg_has_client_major() {
+    local major="$1"
+    [[ -x "/usr/lib/postgresql/${major}/bin/pg_restore" && -x "/usr/lib/postgresql/${major}/bin/pg_dump" ]] && return 0
+    [[ -x "/usr/pgsql-${major}/bin/pg_restore" && -x "/usr/pgsql-${major}/bin/pg_dump" ]] && return 0
+    [[ -x "/usr/libexec/postgresql${major}/pg_restore" && -x "/usr/libexec/postgresql${major}/pg_dump" ]] && return 0
+    local have
+    have=$(pg_client_major)
+    [[ -n "$have" && "$have" -eq "$major" ]]
+}
+
+# Installs PostgreSQL client tools (pg_dump/pg_restore) for major version $1
+# (e.g. 16 or 18), or any version when omitted. Falls back to the official
+# PostgreSQL repository when the distribution package is unavailable.
 pg_upgrade_client() {
     local want="$1" have
     if [[ -n "$want" && ! "$want" =~ ^[0-9]+$ ]]; then
-        LOGE "Invalid PostgreSQL major version '${want}' (expected a number like 17)."
+        LOGE "Invalid PostgreSQL major version '${want}' (expected a number like 16 or 18)."
         return 1
     fi
     have=$(pg_client_major)
-    if [[ -n "$have" ]]; then
-        if [[ -z "$want" || "$have" -ge "$want" ]]; then
+    if [[ -z "$want" ]]; then
+        if [[ -n "$have" ]]; then
             LOGI "PostgreSQL client tools are already installed (version ${have})."
             return 0
         fi
-        LOGI "Installed PostgreSQL client tools are version ${have}; version ${want} or newer is required."
+    else
+        if pg_has_client_major "$want"; then
+            LOGI "PostgreSQL ${want} client tools are already installed."
+            return 0
+        fi
+        if [[ -n "$have" ]]; then
+            LOGI "Installed PostgreSQL client tools are version ${have}; installing version ${want}..."
+        fi
     fi
     if [[ "${running_in_docker}" == "true" ]]; then
         LOGI "Note: packages installed inside the container are lost when the container is recreated."
@@ -3183,13 +3199,17 @@ pg_upgrade_client() {
             pacman -Sy --noconfirm postgresql >&2 || return 1
             ;;
         opensuse-tumbleweed | opensuse-leap)
-            if [[ -z "$want" ]] || ! zypper -q install -y "postgresql${want}" >&2; then
+            if [[ -z "$want" ]]; then
                 zypper -q install -y postgresql >&2 || return 1
+            else
+                zypper -q install -y "postgresql${want}" >&2 || return 1
             fi
             ;;
         alpine)
-            if [[ -z "$want" ]] || ! apk add --no-cache "postgresql${want}-client" >&2; then
+            if [[ -z "$want" ]]; then
                 apk add --no-cache postgresql-client >&2 || return 1
+            else
+                apk add --no-cache "postgresql${want}-client" >&2 || return 1
             fi
             ;;
         *)
@@ -3205,12 +3225,16 @@ pg_upgrade_client() {
         hash -r 2> /dev/null
         have=$(pg_client_major)
     fi
-    if [[ -z "$have" ]]; then
-        LOGE "pg_dump/pg_restore are still unavailable after installation."
+    if [[ -n "$want" ]]; then
+        if pg_has_client_major "$want"; then
+            LOGI "PostgreSQL ${want} client tools are ready."
+            return 0
+        fi
+        LOGE "PostgreSQL ${want} client tools are still unavailable after installation (found: ${have:-none}); install version ${want} manually."
         return 1
     fi
-    if [[ -n "$want" && "$have" -lt "$want" ]]; then
-        LOGE "PostgreSQL client tools are version ${have} after installation but ${want} or newer is required; install them manually."
+    if [[ -z "$have" ]]; then
+        LOGE "pg_dump/pg_restore are still unavailable after installation."
         return 1
     fi
     LOGI "PostgreSQL client tools are ready (version ${have})."
@@ -3299,7 +3323,7 @@ migrate_to_postgres() {
 
     echo ""
     LOGI "Migrating data into PostgreSQL..."
-    if ! ${xui_folder}/x-ui migrate-db --dsn "$dsn"; then
+    if ! XUI_DB_DSN="$dsn" ${xui_folder}/x-ui migrate-db --to-postgres --force; then
         LOGE "Migration failed. The panel was NOT switched to PostgreSQL."
         start 0 > /dev/null 2>&1
         return 1

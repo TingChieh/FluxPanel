@@ -155,6 +155,9 @@ func (s *AccessAuditService) TrustAlert(id uint, scope string) error {
 }
 
 func saveAuditAlertTrust(tx *gorm.DB, id uint, scope string) error {
+	if err := lockAuditConfigTx(tx); err != nil {
+		return err
+	}
 	var alert model.AccessAuditAlert
 	if err := tx.First(&alert, id).Error; err != nil {
 		return err

@@ -1,14 +1,37 @@
 ---
 title: پایگاه‌داده
-description: مسیر پایگاه‌دادهٔ SQLite در FluxPanel و روش پشتیبان‌گیری و بازیابی آن.
+description: بک‌اندهای ذخیره‌سازی FluxPanel — SQLite (پیش‌فرض) و PostgreSQL — مسیرها، استخر اتصال، پشتیبان‌گیری و مهاجرت SQLite به PostgreSQL.
 icon: Database
 ---
 
-FluxPanel فقط از SQLite پشتیبانی می‌کند. اگر نصاب از شما خواست پایگاه‌داده را انتخاب کنید، **SQLite** را انتخاب کنید.
+FluxPanel ورودی‌ها، کلاینت‌ها، تنظیمات، تاریخچهٔ ترافیک و ممیزی دسترسی را در SQLite (پیش‌فرض) یا PostgreSQL ذخیره می‌کند.
 
-مسیر پیش‌فرض فایل پایگاه‌داده در لینوکس `/etc/x-ui/x-ui.db` است. برای تغییر پوشه از [`XUI_DB_FOLDER`](/docs/reference/env-vars) استفاده کنید.
+## SQLite (پیش‌فرض)
 
-## پشتیبان‌گیری و بازیابی
+یک فایل در `/etc/x-ui/x-ui.db` در لینوکس. بدون نیاز به تنظیم، مناسب برای نصب‌های کوچک و متوسط. برای تغییر پوشه، [`XUI_DB_FOLDER`](/docs/reference/env-vars) را تنظیم کنید.
+
+## PostgreSQL
+
+برای تاریخچه‌های حجیم یا راه‌اندازی‌های چندنودی توصیه می‌شود. نصب‌کننده می‌تواند PostgreSQL را محلی نصب کند یا به سرور موجود متصل شود. در زمان اجرا بک‌اند از طریق متغیرهای محیطی در `/etc/default/x-ui` انتخاب می‌شود:
+
+```bash title="/etc/default/x-ui"
+XUI_DB_TYPE=postgres
+XUI_DB_DSN=postgres://xui:password@127.0.0.1:5432/xui?sslmode=disable
+```
+
+استخر اتصال با `XUI_DB_MAX_OPEN_CONNS` (پیش‌فرض `25`) و `XUI_DB_MAX_IDLE_CONNS` (پیش‌فرض `25`) تنظیم می‌شود. برای پنل از یک نقش مستقل **غیر سوپریوزر** PostgreSQL استفاده کنید. پشتیبان‌گیری و بازیابی در پنل از `pg_dump` و `pg_restore` بستهٔ `postgresql-client` استفاده می‌کند؛ فقط آرشیوهای `.dump` از منابع مطمئن را بازیابی کنید.
+
+## مهاجرت از SQLite به PostgreSQL
+
+نصب موجود SQLite را با دستور داخلی به یک پایگاه‌دادهٔ خالی PostgreSQL منتقل کنید (برای جلوگیری از نمایش رمز در آرگومان فرآیند، `XUI_DB_DSN` همراه با `--to-postgres` یا `--dsn-file` ترجیح داده می‌شود؛ برای بازنویسی مقصد غیرخالی `--force` اضافه کنید):
+
+```bash
+XUI_DB_DSN="postgres://xui:password@127.0.0.1:5432/xui?sslmode=disable" /usr/local/x-ui/x-ui migrate-db --to-postgres
+```
+
+سپس `XUI_DB_TYPE=postgres` و `XUI_DB_DSN=...` را در `/etc/default/x-ui` تنظیم و سرویس `x-ui` را مجدداً راه‌اندازی کنید. فایل مبدأ SQLite دست‌نخورده باقی می‌ماند.
+
+## دامپ و بازیابی SQLite
 
 فایل اجرایی پنل را مستقیماً اجرا کنید. برای بازیابی، مسیر فایل جدیدی را وارد کنید که هنوز وجود ندارد.
 

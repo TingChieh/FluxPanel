@@ -10,7 +10,7 @@ icon: DatabaseBackup
 
 ## Что копировать
 
-- **База данных** — `/etc/x-ui/x-ui.db` (SQLite)
+- **База данных** — `/etc/x-ui/x-ui.db` (SQLite по умолчанию) или настроенная база данных PostgreSQL при `XUI_DB_TYPE=postgres` (резервное копирование и восстановление через панель используют `pg_dump` / `pg_restore` формата `.dump`).
 - **Сертификаты** — всё, что находится в `/root/cert/` (или там, где вы храните
   сертификаты TLS).
 
@@ -43,7 +43,14 @@ cp /etc/x-ui/x-ui.db /root/x-ui-backup-$(date +%F).db
 ```bash
 /usr/local/x-ui/x-ui migrate-db --dump /root/x-ui.sql
 /usr/local/x-ui/x-ui migrate-db --restore /root/x-ui.sql --out /root/x-ui-restored.db
+XUI_DB_DSN="postgres://xui:password@127.0.0.1:5432/xui?sslmode=disable" /usr/local/x-ui/x-ui migrate-db --to-postgres
 ```
+
+Подробнее о настройке и миграции PostgreSQL см. [База данных](/docs/reference/database).
+
+<Callout type="warn">
+  В PostgreSQL восстановление архива `.dump` через `pg_restore --clean` заменяет только объекты, присутствующие в архиве — таблицы, созданные после резервного копирования, не удаляются автоматически. Архивы PostgreSQL от upstream 3x-ui без таблицы `lifecycle_installation` отклоняются до внесения изменений в базу данных.
+</Callout>
 
 <Callout type="info">
   Каким бы методом вы ни пользовались, храните резервные копии **за пределами

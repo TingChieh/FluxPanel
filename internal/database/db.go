@@ -28,7 +28,9 @@ import (
 	"github.com/TingChieh/FluxPanel/internal/util/random"
 	"github.com/TingChieh/FluxPanel/internal/xray"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/mattn/go-sqlite3"
+	"gorm.io/driver/postgres"
 	"gorm.io/driver/sqlite"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
@@ -39,7 +41,21 @@ var db *gorm.DB
 
 var backupSQLiteTimeout = 2 * time.Minute
 
-const DialectSQLite = "sqlite"
+const (
+	DialectSQLite   = "sqlite"
+	DialectPostgres = "postgres"
+)
+
+func IsPostgres() bool {
+	if db == nil {
+		return config.GetDBKind() == DialectPostgres
+	}
+	return db.Name() == DialectPostgres
+}
+
+func IsPostgresDB(gdb *gorm.DB) bool {
+	return gdb != nil && gdb.Name() == DialectPostgres
+}
 
 func Dialect() string {
 	if db == nil {
@@ -320,6 +336,15 @@ func initModels() error {
 	}
 	models := allModels()
 	for _, mdl := range models {
+		if IsPostgres() && postgresModelSettled(mdl) {
+			continue
+		}
+		if IsPostgres() {
+			if err := dropInvalidPostgresUniqueIndexes(db, mdl); err != nil {
+				log.Printf("Error repairing postgres unique indexes for %T: %v", mdl, err)
+				return err
+			}
+		}
 		if err := db.AutoMigrate(mdl); err != nil {
 			if isIgnorableDuplicateColumnErr(db, err, mdl) {
 				log.Printf("Ignoring duplicate column during auto migration for %T: %v", mdl, err)
@@ -339,6 +364,9 @@ func initModels() error {
 		return err
 	}
 	if err := migrateApiTokenScopeAndExpiry(); err != nil {
+		return err
+	}
+	if err := dropLegacyForeignKeys(); err != nil {
 		return err
 	}
 	if err := pruneOrphanedClientInbounds(); err != nil {
@@ -392,7 +420,198 @@ func initModels() error {
 	if err := migrateClientEmailLowerIndex(); err != nil {
 		return err
 	}
+	if err := migrateAuditEmailFoldIndexes(); err != nil {
+		return err
+	}
+	if IsPostgres() {
+		if err := resyncPostgresSequences(db, models); err != nil {
+			log.Printf("Error resyncing postgres sequences: %v", err)
+			return err
+		}
+	}
 	return nil
+}
+
+func postgresModelSettled(mdl any) bool {
+	migrator := db.Migrator()
+	if !migrator.HasTable(mdl) {
+		return false
+	}
+	stmt := &gorm.Statement{DB: db}
+	if err := stmt.Parse(mdl); err != nil || stmt.Schema == nil {
+		return false
+	}
+	for _, dbName := range stmt.Schema.DBNames {
+		if !migrator.HasColumn(mdl, dbName) {
+			return false
+		}
+	}
+	for _, idx := range stmt.Schema.ParseIndexes() {
+		if idx.Class == "UNIQUE" {
+			if !postgresHasUniqueIndex(db, idx.Name) {
+				return false
+			}
+			continue
+		}
+		if !migrator.HasIndex(mdl, idx.Name) {
+			return false
+		}
+	}
+	for _, uc := range stmt.Schema.ParseUniqueConstraints() {
+		if uc.Field == nil {
+			continue
+		}
+		if !migrator.HasConstraint(mdl, uc.Name) && !postgresHasUniqueColumn(db, stmt.Schema.Table, uc.Field.DBName) {
+			return false
+		}
+	}
+	return true
+}
+
+func postgresHasUniqueIndex(gdb *gorm.DB, indexName string) bool {
+	var ok bool
+	err := gdb.Raw(
+		`SELECT EXISTS (
+			SELECT 1
+			FROM pg_class c
+			JOIN pg_namespace n ON n.oid = c.relnamespace
+			JOIN pg_index i ON i.indexrelid = c.oid
+			WHERE n.nspname = current_schema()
+				AND c.relname = ?
+				AND i.indisunique
+				AND i.indpred IS NULL
+				AND i.indisvalid
+		)`,
+		indexName,
+	).Scan(&ok).Error
+	return err == nil && ok
+}
+
+// dropInvalidPostgresUniqueIndexes drops partial, non-unique, or invalid indexes
+// colliding with a model's UNIQUE index name so AutoMigrate recreates it properly.
+func dropInvalidPostgresUniqueIndexes(gdb *gorm.DB, mdl any) error {
+	stmt := &gorm.Statement{DB: gdb}
+	if err := stmt.Parse(mdl); err != nil || stmt.Schema == nil {
+		return nil
+	}
+	for _, idx := range stmt.Schema.ParseIndexes() {
+		if idx.Class != "UNIQUE" {
+			continue
+		}
+		var bad bool
+		if err := gdb.Raw(
+			`SELECT EXISTS (
+				SELECT 1
+				FROM pg_class c
+				JOIN pg_namespace n ON n.oid = c.relnamespace
+				JOIN pg_index i ON i.indexrelid = c.oid
+				WHERE n.nspname = current_schema()
+					AND c.relname = ?
+					AND (NOT i.indisunique OR i.indpred IS NOT NULL OR NOT i.indisvalid)
+			)`,
+			idx.Name,
+		).Scan(&bad).Error; err != nil {
+			return err
+		}
+		if bad {
+			if err := gdb.Exec("DROP INDEX IF EXISTS " + pgx.Identifier{idx.Name}.Sanitize()).Error; err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func postgresHasUniqueColumn(gdb *gorm.DB, tableName, colName string) bool {
+	var ok bool
+	err := gdb.Raw(
+		`SELECT EXISTS (
+			SELECT 1
+			FROM pg_class t
+			JOIN pg_namespace n ON n.oid = t.relnamespace
+			JOIN pg_index i ON i.indrelid = t.oid
+			JOIN pg_attribute a ON a.attrelid = t.oid AND a.attnum = i.indkey[0]
+			WHERE n.nspname = current_schema()
+				AND t.relname = ?
+				AND i.indisunique
+				AND i.indpred IS NULL
+				AND i.indisvalid
+				AND i.indnatts = 1
+				AND a.attname = ?
+		)`,
+		tableName, colName,
+	).Scan(&ok).Error
+	return err == nil && ok
+}
+
+func dropLegacyForeignKeys() error {
+	if !IsPostgres() {
+		return nil
+	}
+	if err := db.Exec("ALTER TABLE client_traffics DROP CONSTRAINT IF EXISTS fk_inbounds_client_stats").Error; err != nil {
+		log.Printf("Error dropping legacy foreign key fk_inbounds_client_stats: %v", err)
+		return err
+	}
+	return nil
+}
+
+func resyncPostgresSequences(gdb *gorm.DB, models []any) error {
+	for _, m := range models {
+		t, ok := tableWithIdColumn(gdb, m)
+		if !ok {
+			continue
+		}
+		if err := advancePostgresSequenceToAtLeast(gdb, t, 0); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// advancePostgresSequenceToAtLeast moves table's serial id sequence forward to
+// at least max(MAX(id), floorVal) without ever rolling an existing sequence back.
+func advancePostgresSequenceToAtLeast(gdb *gorm.DB, tableName string, floorVal int64) error {
+	var seqName sql.NullString
+	if err := gdb.Raw(`SELECT pg_get_serial_sequence(?, 'id')`, tableName).Scan(&seqName).Error; err != nil {
+		return fmt.Errorf("lookup sequence for %s: %w", tableName, err)
+	}
+	if !seqName.Valid || seqName.String == "" {
+		return nil
+	}
+	var maxID int64
+	if err := gdb.Raw(`SELECT COALESCE(MAX(id), 0) FROM "` + tableName + `"`).Scan(&maxID).Error; err != nil {
+		return fmt.Errorf("read max id for %s: %w", tableName, err)
+	}
+	target := maxID
+	if floorVal > target {
+		target = floorVal
+	}
+	if target <= 0 {
+		return nil
+	}
+	var lastVal int64
+	var isCalled bool
+	if err := gdb.Raw("SELECT last_value, is_called FROM "+seqName.String).Row().Scan(&lastVal, &isCalled); err != nil {
+		return fmt.Errorf("read sequence state for %s: %w", tableName, err)
+	}
+	if isCalled && lastVal >= target {
+		return nil
+	}
+	if err := gdb.Exec(`SELECT setval(?, ?, true)`, seqName.String, target).Error; err != nil {
+		return fmt.Errorf("advance sequence for %s: %w", tableName, err)
+	}
+	return nil
+}
+
+func tableWithIdColumn(gdb *gorm.DB, m any) (string, bool) {
+	stmt := &gorm.Statement{DB: gdb}
+	if err := stmt.Parse(m); err != nil {
+		return "", false
+	}
+	if stmt.Schema == nil || stmt.Schema.LookUpField("id") == nil {
+		return "", false
+	}
+	return stmt.Table, true
 }
 
 type sqliteIndexListRow struct {
@@ -431,6 +650,9 @@ func sqliteUniquePortIndexes() (autoIndexes, explicitIndexes []string, err error
 // dropLegacyInboundPortUnique removes the pre-multi-node UNIQUE on inbounds.port,
 // which AutoMigrate never drops and which blocks cross-node port reuse on old SQLite DBs.
 func dropLegacyInboundPortUnique() error {
+	if IsPostgres() {
+		return nil
+	}
 	autoIndexes, explicitIndexes, err := sqliteUniquePortIndexes()
 	if err != nil {
 		return err
@@ -555,9 +777,121 @@ func migrateClientEmailLowerIndex() error {
 	return db.Exec("CREATE INDEX IF NOT EXISTS idx_clients_email_lower ON clients (LOWER(email))").Error
 }
 
+func migrateAuditEmailFoldIndexes() error {
+	if !IsPostgres() {
+		return nil
+	}
+	collateExpr := ""
+	var collName string
+	if err := db.Raw(
+		`SELECT c.collname
+		 FROM pg_catalog.pg_collation c
+		 JOIN pg_catalog.pg_namespace n ON n.oid = c.collnamespace
+		 WHERE n.nspname = 'pg_catalog'
+		   AND c.collname IN ('pg_c_utf8', 'und-x-icu', 'C.UTF-8', 'C.utf8', 'en_US.utf8', 'en_US.UTF-8')
+		 ORDER BY CASE c.collname
+		   WHEN 'pg_c_utf8' THEN 1
+		   WHEN 'und-x-icu' THEN 2
+		   WHEN 'C.UTF-8' THEN 3
+		   WHEN 'C.utf8' THEN 4
+		   WHEN 'en_US.utf8' THEN 5
+		   WHEN 'en_US.UTF-8' THEN 6
+		   ELSE 99
+		 END
+		 LIMIT 1`,
+	).Scan(&collName).Error; err != nil {
+		return err
+	}
+	if collName != "" {
+		collateExpr = ` COLLATE pg_catalog."` + collName + `"`
+	}
+
+	// Probe outside the migration tx so a broken legacy unicode_fold never aborts it (25P02).
+	var hasOldFn bool
+	if err := db.Raw(
+		`SELECT EXISTS (
+			SELECT 1
+			FROM pg_proc p
+			JOIN pg_namespace n ON n.oid = p.pronamespace
+			WHERE n.nspname = current_schema() AND p.proname = 'unicode_fold'
+		)`,
+	).Scan(&hasOldFn).Error; err != nil {
+		return err
+	}
+	needsReindex := false
+	if hasOldFn {
+		var foldedV, foldedU string
+		if err := db.Raw(`SELECT unicode_fold('v'), unicode_fold('Ä')`).Row().Scan(&foldedV, &foldedU); err != nil {
+			needsReindex = true
+		} else if foldedV != "v" || (collName != "" && foldedU != "ä") {
+			needsReindex = true
+		}
+	}
+
+	return db.Transaction(func(tx *gorm.DB) error {
+		stmts := []string{
+			`CREATE OR REPLACE FUNCTION unicode_fold(s text) RETURNS text
+			 LANGUAGE sql IMMUTABLE STRICT AS $$
+			   SELECT pg_catalog.lower(pg_catalog.btrim(s, E' \t\n\u000B\f\r\u0085\u00A0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200A\u2028\u2029\u202F\u205F\u3000')` + collateExpr + `) COLLATE "default";
+			 $$;`,
+			`CREATE INDEX IF NOT EXISTS idx_audit_dailies_email_fold ON access_audit_dailies (unicode_fold(email))`,
+			`CREATE INDEX IF NOT EXISTS idx_audit_ips_email_fold ON access_audit_client_ips (unicode_fold(email))`,
+			`CREATE INDEX IF NOT EXISTS idx_audit_alerts_email_fold ON access_audit_alerts (unicode_fold(email))`,
+		}
+		for _, stmt := range stmts {
+			if err := tx.Exec(stmt).Error; err != nil {
+				return err
+			}
+		}
+		if needsReindex {
+			for _, idx := range []string{"idx_audit_dailies_email_fold", "idx_audit_ips_email_fold", "idx_audit_alerts_email_fold"} {
+				if err := tx.Exec(`REINDEX INDEX "` + idx + `"`).Error; err != nil {
+					return err
+				}
+			}
+		}
+		// Widen legacy varchar audit text columns so long SQLite strings never fail with 22001.
+		for _, pair := range [][2]string{
+			{"access_audit_alerts", "detail"},
+			{"access_audit_dailies", "rule_hit"},
+		} {
+			var dataType string
+			if err := tx.Raw(
+				`SELECT data_type FROM information_schema.columns
+				 WHERE table_schema = current_schema() AND table_name = ? AND column_name = ?`,
+				pair[0], pair[1],
+			).Scan(&dataType).Error; err != nil {
+				return err
+			}
+			if dataType != "" && dataType != "text" {
+				if err := tx.Exec(`ALTER TABLE "` + pair[0] + `" ALTER COLUMN "` + pair[1] + `" TYPE text`).Error; err != nil {
+					return err
+				}
+			}
+		}
+		return nil
+	})
+}
+
 func migrateHostVerifyPeerCertByNameColumn() error {
 	if !db.Migrator().HasColumn(&model.Host{}, "verify_peer_cert_by_name") {
 		return nil
+	}
+	if IsPostgres() {
+		var dataType string
+		if err := db.Raw(
+			`SELECT data_type FROM information_schema.columns
+			 WHERE table_schema = current_schema() AND table_name = 'hosts' AND column_name = 'verify_peer_cert_by_name'`,
+		).Scan(&dataType).Error; err != nil {
+			return err
+		}
+		if dataType != "boolean" {
+			return nil
+		}
+		if err := db.Exec(`ALTER TABLE hosts ALTER COLUMN verify_peer_cert_by_name DROP DEFAULT`).Error; err != nil {
+			return err
+		}
+		return db.Exec(`ALTER TABLE hosts ALTER COLUMN verify_peer_cert_by_name TYPE text USING ''`).Error
 	}
 	return db.Exec(`UPDATE hosts SET verify_peer_cert_by_name = '' WHERE verify_peer_cert_by_name IS NULL OR typeof(verify_peer_cert_by_name) <> 'text'`).Error
 }
@@ -1281,9 +1615,13 @@ func repairOverflowedTrafficCounters() error {
 	for _, target := range targets {
 		for _, col := range target.columns {
 			statements := []string{
-				fmt.Sprintf("UPDATE %s SET %s = CAST(%s AS INTEGER) WHERE typeof(%s) = 'real'", target.table, col, col, col),
 				fmt.Sprintf("UPDATE %s SET %s = %d WHERE %s > %d", target.table, col, TrafficMax, col, TrafficMax),
 				fmt.Sprintf("UPDATE %s SET %s = 0 WHERE %s < 0", target.table, col, col),
+			}
+			if !IsPostgres() {
+				statements = append([]string{
+					fmt.Sprintf("UPDATE %s SET %s = CAST(%s AS INTEGER) WHERE typeof(%s) = 'real'", target.table, col, col, col),
+				}, statements...)
 			}
 			var repaired int64
 			for _, statement := range statements {
@@ -1682,11 +2020,12 @@ func seedNodeDownNotified() error {
 // given their names, but its access log can still hold them.
 func backfillCoreClientNames() error {
 	return db.Transaction(func(tx *gorm.DB) error {
-		if err := tx.Exec(`INSERT OR IGNORE INTO core_client_names(email, inbound_tag)
+		if err := tx.Exec(`INSERT INTO core_client_names(email, inbound_tag)
 			SELECT c.email, i.tag FROM client_inbounds ci
 			JOIN clients c ON c.id = ci.client_id
 			JOIN inbounds i ON i.id = ci.inbound_id
-			WHERE i.node_id IS NULL AND i.tag <> ''`).Error; err != nil {
+			WHERE i.node_id IS NULL AND i.tag <> ''
+			ON CONFLICT (email, inbound_tag) DO NOTHING`).Error; err != nil {
 			return err
 		}
 		return tx.Create(&model.HistoryOfSeeders{SeederName: "CoreClientNamesBackfill"}).Error
@@ -3295,78 +3634,129 @@ func InitDB(dbPath string) error {
 	}
 	c := &gorm.Config{Logger: gormLogger, DisableForeignKeyConstraintWhenMigrating: true}
 
+	kind, err := config.ValidateDBKind()
+	if err != nil {
+		return err
+	}
+
 	// Reopening replaces the process pool; the replaced one would keep its file open.
 	if err := CloseDB(); err != nil {
 		log.Printf("close the replaced database pool: %v", err)
 	}
 
-	var err error
-	dir := path.Dir(dbPath)
-	if err = os.MkdirAll(dir, 0o700); err != nil {
-		return err
-	}
-	if err = cleanupSQLiteBackupDirs(filepath.Dir(dbPath)); err != nil {
-		log.Printf("clean SQLite backup directories: %v", err)
+	switch kind {
+	case DialectPostgres:
+		dsn := config.GetDBDSN()
+		if dsn == "" {
+			return errors.New("XUI_DB_TYPE=postgres but XUI_DB_DSN is empty")
+		}
+		db, err = openPostgresWithRetry(dsn, c)
+		if err != nil {
+			return err
+		}
+		var serverEncoding string
+		if encErr := db.Raw("SHOW server_encoding").Scan(&serverEncoding).Error; encErr != nil {
+			if sdb, dbErr := db.DB(); dbErr == nil {
+				_ = sdb.Close()
+			}
+			db = nil
+			return fmt.Errorf("check PostgreSQL server_encoding: %w", encErr)
+		}
+		if !strings.EqualFold(strings.TrimSpace(serverEncoding), "UTF8") {
+			if sdb, dbErr := db.DB(); dbErr == nil {
+				_ = sdb.Close()
+			}
+			db = nil
+			return fmt.Errorf("PostgreSQL database encoding is %q; FluxPanel requires UTF8", serverEncoding)
+		}
+	default:
+		dir := path.Dir(dbPath)
+		if err = os.MkdirAll(dir, 0o700); err != nil {
+			return err
+		}
+		if err = cleanupSQLiteBackupDirs(filepath.Dir(dbPath)); err != nil {
+			log.Printf("clean SQLite backup directories: %v", err)
+		}
+
+		sync := sqliteSynchronous()
+		journal := sqliteJournalMode()
+		dsn := dbPath + "?_journal_mode=" + journal + "&_busy_timeout=10000&_synchronous=" + sync + "&_txlock=immediate"
+		db, err = gorm.Open(sqlite.New(sqlite.Config{DriverName: sqliteDriverName, DSN: dsn}), c)
+		if err != nil {
+			return err
+		}
+		if err := restrictSQLiteFilePerms(dbPath); err != nil {
+			log.Printf("restrict SQLite file permissions: %v", err)
+		}
+		sqlDB, err := db.DB()
+		if err != nil {
+			return err
+		}
+
+		pragmas := []string{
+			"PRAGMA journal_mode=" + journal,
+			"PRAGMA busy_timeout=10000",
+			"PRAGMA synchronous=" + sync,
+			fmt.Sprintf("PRAGMA cache_size=-%d", envInt("XUI_DB_CACHE_MB", 32)*1024),
+			fmt.Sprintf("PRAGMA mmap_size=%d", int64(envInt("XUI_DB_MMAP_MB", 256))*1024*1024),
+			"PRAGMA temp_store=MEMORY",
+		}
+		for _, p := range pragmas {
+			if _, err := sqlDB.ExecContext(context.Background(), p); err != nil {
+				return err
+			}
+		}
 	}
 
-	sync := sqliteSynchronous()
-	journal := sqliteJournalMode()
-	dsn := dbPath + "?_journal_mode=" + journal + "&_busy_timeout=10000&_synchronous=" + sync + "&_txlock=immediate"
-	db, err = gorm.Open(sqlite.New(sqlite.Config{DriverName: sqliteDriverName, DSN: dsn}), c)
-	if err != nil {
-		return err
-	}
 	if err := registerInboundCryptoCallbacks(db); err != nil {
 		return err
-	}
-	if err := restrictSQLiteFilePerms(dbPath); err != nil {
-		log.Printf("restrict SQLite file permissions: %v", err)
 	}
 	sqlDB, err := db.DB()
 	if err != nil {
 		return err
 	}
 
-	pragmas := []string{
-		"PRAGMA journal_mode=" + journal,
-		"PRAGMA busy_timeout=10000",
-		"PRAGMA synchronous=" + sync,
-		fmt.Sprintf("PRAGMA cache_size=-%d", envInt("XUI_DB_CACHE_MB", 32)*1024),
-		fmt.Sprintf("PRAGMA mmap_size=%d", int64(envInt("XUI_DB_MMAP_MB", 256))*1024*1024),
-		"PRAGMA temp_store=MEMORY",
+	var maxOpen, maxIdle int
+	switch config.GetDBKind() {
+	case DialectPostgres:
+		maxOpen = envInt("XUI_DB_MAX_OPEN_CONNS", 25)
+		maxIdle = envInt("XUI_DB_MAX_IDLE_CONNS", 25)
+	default:
+		maxOpen = envInt("XUI_DB_MAX_OPEN_CONNS", 8)
+		maxIdle = envInt("XUI_DB_MAX_IDLE_CONNS", 4)
 	}
-	for _, p := range pragmas {
-		if _, err := sqlDB.ExecContext(context.Background(), p); err != nil {
-			return err
-		}
-	}
-
-	maxOpen := envInt("XUI_DB_MAX_OPEN_CONNS", 8)
-	maxIdle := envInt("XUI_DB_MAX_IDLE_CONNS", 4)
 	sqlDB.SetMaxOpenConns(maxOpen)
 	sqlDB.SetMaxIdleConns(maxIdle)
 	sqlDB.SetConnMaxLifetime(time.Hour)
 	sqlDB.SetConnMaxIdleTime(30 * time.Minute)
 
+	failInit := func(initErr error) error {
+		_ = sqlDB.Close()
+		db = nil
+		return initErr
+	}
+
 	fresh, err := prepareLifecycle(db)
 	if err != nil {
-		_ = sqlDB.Close()
-		return err
+		return failInit(err)
 	}
 	if err := initModels(); err != nil {
-		return err
+		return failInit(err)
 	}
 
 	isUsersEmpty, err := isTableEmpty("users")
 	if err != nil {
-		return err
+		return failInit(err)
 	}
 	if isUsersEmpty {
 		if err := seedRandomSubscriptionPaths(); err != nil {
-			return err
+			return failInit(err)
 		}
 	}
-	return seedPanel(isUsersEmpty, fresh)
+	if err := seedPanel(isUsersEmpty, fresh); err != nil {
+		return failInit(err)
+	}
+	return nil
 }
 
 func normalizeApiTokenCreatedAtSeconds() error {
@@ -3389,6 +3779,28 @@ func migrateApiTokenScopeAndExpiry() error {
 	}
 	return db.Model(&model.ApiToken{}).Where("scope IS NULL OR TRIM(scope) = ''").
 		Updates(map[string]any{"scope": model.ApiScopeAdmin, "expires_at": 0}).Error
+}
+
+// openPostgresWithRetry backs off on startup so a slower PostgreSQL service does
+// not immediately trip systemd restarts, logging the real driver error each try.
+func openPostgresWithRetry(dsn string, c *gorm.Config) (*gorm.DB, error) {
+	delays := []time.Duration{0, 2 * time.Second, 5 * time.Second, 10 * time.Second, 20 * time.Second, 30 * time.Second}
+	var lastErr error
+	for i, delay := range delays {
+		if delay > 0 {
+			time.Sleep(delay)
+		}
+		conn, err := gorm.Open(postgres.Open(dsn), c)
+		if err == nil {
+			if i > 0 {
+				log.Printf("postgres connection established on attempt %d/%d", i+1, len(delays))
+			}
+			return conn, nil
+		}
+		lastErr = err
+		log.Printf("postgres connection attempt %d/%d failed: %v", i+1, len(delays), err)
+	}
+	return nil, fmt.Errorf("postgres unreachable after %d attempts: %w", len(delays), lastErr)
 }
 
 // The store holds client secrets, so it and its WAL/SHM side files stay
@@ -3491,6 +3903,9 @@ func IsSQLiteDB(file io.ReaderAt) (bool, error) {
 }
 
 func BackupSQLite(dstPath string) (err error) {
+	if IsPostgres() {
+		return errors.New("sqlite backup is unavailable for PostgreSQL")
+	}
 	if db == nil {
 		return errors.New("database is not initialized")
 	}

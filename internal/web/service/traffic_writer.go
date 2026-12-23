@@ -92,6 +92,19 @@ func StopTrafficWriter() {
 	twMu.Unlock()
 }
 
+// pauseTrafficWriter drains and stops the traffic writer if running, returning a
+// callback that restarts it. Used to isolate full-database restores.
+func pauseTrafficWriter() func() {
+	twMu.Lock()
+	running := twCancel != nil && twDone != nil
+	twMu.Unlock()
+	if !running {
+		return func() {}
+	}
+	StopTrafficWriter()
+	return StartTrafficWriter
+}
+
 func clearTrafficWriterState() {
 	twAdminQueue = nil
 	twBgQueue = nil

@@ -18,30 +18,32 @@ import (
 	"github.com/TingChieh/FluxPanel/internal/database/dbtest"
 	"github.com/TingChieh/FluxPanel/internal/database/model"
 	xuilogger "github.com/TingChieh/FluxPanel/internal/logger"
+	"github.com/TingChieh/FluxPanel/internal/testpg"
 	"github.com/TingChieh/FluxPanel/internal/xray"
 )
 
 const scaleTargetSubId = "scale-target-sub"
 
-// setupScaleSubDB mirrors the service package's scale gating: Postgres via
-// XUI_DB_TYPE/XUI_DB_DSN, SQLite via XUI_SCALE_TEST=1, skip otherwise.
+// setupScaleSubDB requires XUI_SCALE_TEST=1 and isolates Postgres via XUI_TEST_PG_DSN.
 func setupScaleSubDB(t *testing.T) {
 	t.Helper()
 	xuilogger.InitLogger(logging.ERROR)
 
-	if os.Getenv("XUI_DB_TYPE") == "postgres" && strings.TrimSpace(os.Getenv("XUI_DB_DSN")) != "" {
+	switch strings.ToLower(strings.TrimSpace(os.Getenv("XUI_SCALE_TEST"))) {
+	case "1", "true", "yes":
+	default:
+		t.Skip("set XUI_SCALE_TEST=1 (optionally with XUI_TEST_PG_DSN for PostgreSQL) to run the scale benchmark")
+	}
+
+	if strings.TrimSpace(os.Getenv("XUI_TEST_PG_DSN")) != "" {
+		testpg.IsolateTest(t)
 		if err := database.InitDB(""); err != nil {
 			t.Fatalf("InitDB(postgres): %v", err)
 		}
 		t.Cleanup(func() { _ = database.CloseDB() })
 		return
 	}
-	switch strings.ToLower(strings.TrimSpace(os.Getenv("XUI_SCALE_TEST"))) {
-	case "1", "true", "yes":
-		dbtest.InitDB(t, filepath.Join(t.TempDir(), "scale.db"))
-		return
-	}
-	t.Skip("set XUI_SCALE_TEST=1 (sqlite) or XUI_DB_TYPE=postgres + XUI_DB_DSN (postgres) to run the scale benchmark")
+	dbtest.InitDB(t, filepath.Join(t.TempDir(), "scale.db"))
 }
 
 func scaleSubSizes(t *testing.T, def ...int) []int {
@@ -75,7 +77,9 @@ func resetScaleSubTables(t *testing.T, db *gorm.DB) {
 			t.Fatalf("delete %s: %v", tbl, err)
 		}
 	}
-	db.Exec("DELETE FROM sqlite_sequence")
+	if !database.IsPostgres() {
+		db.Exec("DELETE FROM sqlite_sequence")
+	}
 	if err := db.Where("1 = 1").Delete(&model.ClientExternalLink{}).Error; err != nil {
 		t.Fatalf("clear client_external_links: %v", err)
 	}

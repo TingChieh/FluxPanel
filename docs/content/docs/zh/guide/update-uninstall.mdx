@@ -38,7 +38,7 @@ x-ui
 | 22    | IP Limit Management                    | 基于 Fail2ban 的按客户端 IP 限制                            |
 | 23    | Firewall Management                    | `ufw` 安装与端口规则                                        |
 | 24    | SSH Port Forwarding Management         | 将面板绑定到 localhost 并通过 SSH 隧道访问                  |
-| 25    | PostgreSQL Management                  | 旧版菜单。当前面板仅支持 SQLite。 |
+| 25    | PostgreSQL Management                  | 管理本机 PostgreSQL、从 SQLite 迁移至 PostgreSQL、升级 `pg_dump`/`pg_restore` |
 | 26    | Enable BBR                             | 开关 BBR 拥塞控制 sysctl                                    |
 | 27    | Update Geo Files                       | 更新 geoip/geosite 数据（Loyalsoldier、IR、RU）            |
 | 28    | Speedtest by Ookla                     | 运行 Ookla 测速                                            |
@@ -88,5 +88,5 @@ x-ui
   卸载会删除数据库（`/etc/x-ui/x-ui.db`）和你的配置。
   如果以后可能还需要，请先[备份](/docs/operations/backup-restore)。
 
-  如果旧的服务环境文件中仍有 `XUI_DB_TYPE=postgres`，卸载脚本可能询问是否清除本机 PostgreSQL。请选择否，以免删除其他应用的数据库。
+  如果已配置 `XUI_DB_TYPE=postgres`，卸载脚本也会询问是否清除本机 PostgreSQL。请选择否，以免删除其他应用的数据库。
 </Callout>

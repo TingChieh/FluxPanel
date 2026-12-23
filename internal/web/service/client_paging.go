@@ -205,7 +205,7 @@ func newClientQuery(db *gorm.DB, nowMs, expireDiffMs, trafficDiffBytes int64) cl
 		expireDiffMs:     expireDiffMs,
 		trafficDiffBytes: trafficDiffBytes,
 		joins:            []clientQueryJoin{{sql: "LEFT JOIN client_traffics ct ON ct.email = c.email"}},
-		usedExpr:         "(COALESCE(ct.up, 0) + COALESCE(ct.down, 0))",
+		usedExpr:         database.SafeSumExpr("COALESCE(ct.up, 0)", "COALESCE(ct.down, 0)"),
 	}
 	freshSince := globalTrafficFreshSince(db.NowFunc())
 	var probe int64
@@ -222,8 +222,10 @@ func newClientQuery(db *gorm.DB, nowMs, expireDiffMs, trafficDiffBytes int64) cl
 			" WHERE updated_at >= ? GROUP BY email) g ON g.email = c.email",
 		args: []any{freshSince},
 	})
-	q.usedExpr = "(CASE WHEN COALESCE(g.up, 0) > COALESCE(ct.up, 0) THEN COALESCE(g.up, 0) ELSE COALESCE(ct.up, 0) END" +
-		" + CASE WHEN COALESCE(g.down, 0) > COALESCE(ct.down, 0) THEN COALESCE(g.down, 0) ELSE COALESCE(ct.down, 0) END)"
+	q.usedExpr = database.SafeSumExpr(
+		"CASE WHEN COALESCE(g.up, 0) > COALESCE(ct.up, 0) THEN COALESCE(g.up, 0) ELSE COALESCE(ct.up, 0) END",
+		"CASE WHEN COALESCE(g.down, 0) > COALESCE(ct.down, 0) THEN COALESCE(g.down, 0) ELSE COALESCE(ct.down, 0) END",
+	)
 	return q
 }
 
@@ -242,7 +244,7 @@ func (q clientQuery) depletedExpr() string {
 
 func (q clientQuery) nearDepletionExpr() string {
 	return "((c.expiry_time > 0 AND c.expiry_time - " + sqlInt(q.nowMs) + " < " + sqlInt(q.expireDiffMs) + ")" +
-		" OR (c.total_gb > 0 AND c.total_gb - " + q.usedExpr + " < " + sqlInt(q.trafficDiffBytes) + "))"
+		" OR (c.total_gb > 0 AND " + database.SafeDiffExpr("c.total_gb", q.usedExpr) + " < " + sqlInt(q.trafficDiffBytes) + "))"
 }
 
 func (q clientQuery) expiringExpr() string {
@@ -381,7 +383,7 @@ func (q clientQuery) applyOrder(tx *gorm.DB, sortKey, order string) *gorm.DB {
 	case "traffic":
 		expr = q.usedExpr
 	case "remaining":
-		expr = "CASE WHEN c.total_gb > 0 THEN c.total_gb - " + q.usedExpr + " ELSE " + sqlNeverSentinel + " END"
+		expr = "CASE WHEN c.total_gb > 0 THEN " + database.SafeDiffExpr("c.total_gb", q.usedExpr) + " ELSE " + sqlNeverSentinel + " END"
 	case "expiryTime":
 		expr = "CASE WHEN c.expiry_time > 0 THEN c.expiry_time ELSE " + sqlNeverSentinel + " END"
 	case "createdAt":

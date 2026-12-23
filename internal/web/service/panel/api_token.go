@@ -162,6 +162,13 @@ func (s *ApiTokenService) RecreateByName(name, scope string) (*ApiTokenView, err
 				row.Scope = replaced[0].Scope
 			}
 		}
+		var replacedIDs []int
+		if err := tx.Model(&model.ApiToken{}).Where("name = ?", name).Pluck("id", &replacedIDs).Error; err != nil {
+			return err
+		}
+		if err := fenceBearerTokens(tx, replacedIDs); err != nil {
+			return err
+		}
 		if err := tx.Where("name = ?", name).Delete(model.ApiToken{}).Error; err != nil {
 			return err
 		}
@@ -178,8 +185,12 @@ func (s *ApiTokenService) Delete(id int) error {
 	if id <= 0 {
 		return common.NewError("invalid token id")
 	}
-	db := database.GetDB()
-	return db.Where("id = ?", id).Delete(model.ApiToken{}).Error
+	return database.GetDB().Transaction(func(tx *gorm.DB) error {
+		if err := fenceBearerTokens(tx, []int{id}); err != nil {
+			return err
+		}
+		return tx.Where("id = ?", id).Delete(model.ApiToken{}).Error
+	})
 }
 
 func (s *ApiTokenService) DeleteExpectedScope(id int, expectedScope string) error {
@@ -190,14 +201,37 @@ func (s *ApiTokenService) DeleteExpectedScope(id int, expectedScope string) erro
 	if err != nil {
 		return err
 	}
-	res := database.GetDB().Where("id = ? AND scope = ?", id, scope).Delete(model.ApiToken{})
-	if res.Error != nil {
-		return res.Error
+	return database.GetDB().Transaction(func(tx *gorm.DB) error {
+		var count int64
+		if err := tx.Model(&model.ApiToken{}).Where("id = ? AND scope = ?", id, scope).Count(&count).Error; err != nil {
+			return err
+		}
+		if count == 0 {
+			return errors.New("token not found with expected scope")
+		}
+		if err := fenceBearerTokens(tx, []int{id}); err != nil {
+			return err
+		}
+		res := tx.Where("id = ? AND scope = ?", id, scope).Delete(model.ApiToken{})
+		if res.Error != nil {
+			return res.Error
+		}
+		if res.RowsAffected == 0 {
+			return errors.New("token not found with expected scope")
+		}
+		return nil
+	})
+}
+
+func fenceBearerTokens(tx *gorm.DB, ids []int) error {
+	if len(ids) == 0 || !tx.Migrator().HasTable("replica_fence") {
+		return nil
 	}
-	if res.RowsAffected == 0 {
-		return errors.New("token not found with expected scope")
-	}
-	return nil
+	return tx.Exec(
+		`UPDATE replica_fence SET pairing_state = 'fenced', nonce_hash = NULL, nonce_deadline_ms = 0, enrollment_result = NULL
+		 WHERE auth_kind = 'bearer' AND api_token_id IN ?`,
+		ids,
+	).Error
 }
 
 func (s *ApiTokenService) SetEnabled(id int, enabled bool) error {

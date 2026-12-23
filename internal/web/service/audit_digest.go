@@ -75,7 +75,7 @@ func (s *AccessAuditService) GetDigestConfig() AuditDigestConfig {
 		return cfg
 	}
 	var row model.Setting
-	if err := db.Where("`key` = ?", auditDigestSettingKey).First(&row).Error; err != nil {
+	if err := db.Where("key = ?", auditDigestSettingKey).First(&row).Error; err != nil {
 		return cfg
 	}
 	_ = json.Unmarshal([]byte(row.Value), &cfg)

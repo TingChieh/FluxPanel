@@ -3,12 +3,14 @@ package service
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"sync"
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/TingChieh/FluxPanel/internal/database"
 	"github.com/TingChieh/FluxPanel/internal/database/model"
 
 	"gorm.io/gorm"
@@ -134,9 +136,12 @@ func auditEmailSpellings(db *gorm.DB, table string, folds []string) ([]string, e
 	}
 	var candidates []string
 	var err error
-	if scanAll {
+	switch {
+	case database.IsPostgresDB(db):
+		err = db.Raw(fmt.Sprintf("SELECT DISTINCT email FROM %s WHERE unicode_fold(email) IN ?", table), slices.Collect(maps.Keys(want))).Find(&candidates).Error
+	case scanAll:
 		err = db.Raw(fmt.Sprintf(auditSpellingScanAllSQL, table)).Find(&candidates).Error
-	} else {
+	default:
 		err = db.Raw(fmt.Sprintf(auditSpellingWalkSQL, table), auditJSON(allowed), auditJSON(targets), auditJSON(cases.spaces)).Find(&candidates).Error
 	}
 	if err != nil {
@@ -297,14 +302,31 @@ FROM (
 		COALESCE((SELECT pkey FROM part WHERE part.fold = unicode_fold(a.email)), unicode_fold(a.email)) AS identity_part
 	FROM access_audit_alerts a
 	WHERE %s
-)
+) AS sub
 GROUP BY date, alert_type, rule_name, group_target, identity_part
 %s
 ORDER BY MIN(acked) ASC, MAX(severity) DESC, MAX(created_at) DESC, MIN(id) ASC
 LIMIT ?`
 
+const auditAlertGroupBoundsPostgresSQL = `WITH part(fold, pkey) AS MATERIALIZED (SELECT key, value FROM jsonb_each_text(?::jsonb))
+SELECT date, alert_type, rule_name, group_target, identity_part,
+	BOOL_AND(acked) AS acked, MAX(severity) AS severity, MAX(created_at) AS created_at, MIN(id) AS id,
+	json_agg(id)::text AS row_ids
+FROM (
+	SELECT a.id, a.date, a.alert_type, a.rule_name, a.email, a.acked, a.severity, a.created_at,
+		CASE WHEN a.alert_type = ? AND a.rule_name = ? AND a.target = ? THEN ? ELSE a.target END AS group_target,
+		COALESCE((SELECT pkey FROM part WHERE part.fold = unicode_fold(a.email)), unicode_fold(a.email)) AS identity_part
+	FROM access_audit_alerts a
+	WHERE %s
+) AS sub
+GROUP BY date, alert_type, rule_name, group_target, identity_part
+%s
+ORDER BY BOOL_AND(acked) ASC, MAX(severity) DESC, MAX(created_at) DESC, MIN(id) ASC
+LIMIT ?`
+
 func loadAuditAlertGroupBounds(db *gorm.DB, scope auditAlertScope, partitions string, onlyUnacked bool, after *auditAlertGroupBound, n int) ([]auditAlertGroupBound, error) {
-	where := []string{"1"}
+	isPG := database.IsPostgresDB(db)
+	where := []string{"1 = 1"}
 	args := []any{partitions, AuditAlertAccountSharing, auditRuleConcurrentSubnets, auditTargetLegacyConcurrentSubnets, auditTargetConcurrentSubnets}
 	if scope.startDate != "" {
 		where = append(where, "a.date >= ? AND a.date <= ?")
@@ -316,10 +338,18 @@ func loadAuditAlertGroupBounds(db *gorm.DB, scope auditAlertScope, partitions st
 	}
 	var having []string
 	if onlyUnacked {
-		having = append(having, "MIN(acked) = 0")
+		if isPG {
+			having = append(having, "NOT BOOL_AND(acked)")
+		} else {
+			having = append(having, "MIN(acked) = 0")
+		}
 	}
 	if after != nil {
-		having = append(having, "(MIN(acked), -MAX(severity), -MAX(created_at), MIN(id)) > (?, ?, ?, ?)")
+		if isPG {
+			having = append(having, "(BOOL_AND(acked), -MAX(severity), -MAX(created_at), MIN(id)) > (?, ?, ?, ?)")
+		} else {
+			having = append(having, "(MIN(acked), -MAX(severity), -MAX(created_at), MIN(id)) > (?, ?, ?, ?)")
+		}
 		args = append(args, after.Acked, -after.Severity, -after.CreatedAt, after.Id)
 	}
 	havingSQL := ""
@@ -327,8 +357,12 @@ func loadAuditAlertGroupBounds(db *gorm.DB, scope auditAlertScope, partitions st
 		havingSQL = "HAVING " + strings.Join(having, " AND ")
 	}
 	args = append(args, n)
+	queryTmpl := auditAlertGroupBoundsSQL
+	if isPG {
+		queryTmpl = auditAlertGroupBoundsPostgresSQL
+	}
 	var page []auditAlertGroupBound
-	err := db.Raw(fmt.Sprintf(auditAlertGroupBoundsSQL, strings.Join(where, " AND "), havingSQL), args...).Find(&page).Error
+	err := db.Raw(fmt.Sprintf(queryTmpl, strings.Join(where, " AND "), havingSQL), args...).Find(&page).Error
 	return page, err
 }
 
@@ -349,8 +383,12 @@ func loadAuditAlertGroups(db *gorm.DB, idMap *auditIdentityMap, scope auditAlert
 		return nil, nil
 	}
 	var rows []model.AccessAuditAlert
+	idFilter := "id IN (SELECT value FROM json_each(?))"
+	if database.IsPostgresDB(db) {
+		idFilter = "id IN (SELECT value::bigint FROM jsonb_array_elements_text(?::jsonb))"
+	}
 	if err := db.Model(&model.AccessAuditAlert{}).
-		Where("id IN (SELECT value FROM json_each(?))", auditJSON(ids)).
+		Where(idFilter, auditJSON(ids)).
 		Order(auditAlertRowOrder).Find(&rows).Error; err != nil {
 		return nil, err
 	}

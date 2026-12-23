@@ -65,7 +65,7 @@ func loadStoredAuditTelegram() storedAuditTelegram {
 		return cfg
 	}
 	var row model.Setting
-	if err := db.Where("`key` = ?", auditTelegramSettingKey).First(&row).Error; err != nil {
+	if err := db.Where("key = ?", auditTelegramSettingKey).First(&row).Error; err != nil {
 		return cfg
 	}
 	_ = json.Unmarshal([]byte(row.Value), &cfg)

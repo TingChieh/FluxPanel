@@ -177,6 +177,33 @@ func GetUpdateStatusFilePath() string {
 	return filepath.Join(GetDBFolderPath(), "update-status.json")
 }
 
+// ValidateDBKind validates XUI_DB_TYPE and returns "sqlite" or "postgres".
+func ValidateDBKind() (string, error) {
+	raw := strings.TrimSpace(os.Getenv("XUI_DB_TYPE"))
+	switch strings.ToLower(raw) {
+	case "", "sqlite", "sqlite3":
+		return "sqlite", nil
+	case "postgres", "postgresql", "pg":
+		return "postgres", nil
+	default:
+		return "", fmt.Errorf("unsupported XUI_DB_TYPE %q (expected sqlite or postgres)", raw)
+	}
+}
+
+// GetDBKind returns the configured database backend: "sqlite" (default) or "postgres".
+func GetDBKind() string {
+	kind, err := ValidateDBKind()
+	if err != nil {
+		return "sqlite"
+	}
+	return kind
+}
+
+// GetDBDSN returns the PostgreSQL DSN from XUI_DB_DSN (empty for SQLite).
+func GetDBDSN() string {
+	return strings.TrimSpace(os.Getenv("XUI_DB_DSN"))
+}
+
 // GetNodeTokenEncryptionMode returns off, migration, or required. Explicit
 // policy prevents a missing key from silently downgrading encrypted storage.
 func GetNodeTokenEncryptionMode() string {

@@ -12,8 +12,9 @@ file locations when it can answer in one hop.
   Runs Xray-core as a managed child process (`internal/xray/process.go`) and
   imports `github.com/xtls/xray-core` for config types + gRPC stats/handler/router
   API.
-- Storage: SQLite only (`/etc/x-ui/x-ui.db` on Linux). The CGo SQLite
-  driver (`mattn/go-sqlite3`) needs a C compiler — `CGO_ENABLED=0` builds fail.
+- Storage: SQLite by default (`/etc/x-ui/x-ui.db` on Linux), or PostgreSQL via
+  `XUI_DB_TYPE=postgres` + `XUI_DB_DSN`. The CGo SQLite driver
+  (`mattn/go-sqlite3`) needs a C compiler — `CGO_ENABLED=0` builds fail.
 - Frontend: React 19 + Ant Design 6 + Vite 8 + TypeScript in `frontend/`,
   built into `internal/web/dist/` (gitignored) and embedded via `embed.FS`.
 

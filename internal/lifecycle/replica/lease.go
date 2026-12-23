@@ -160,7 +160,7 @@ func (s *Store) grant(tx *gorm.DB, p lc.LifecyclePeer, inboundID string, g lc.Li
 		return err
 	}
 	if member.LocalDeny {
-		return tx.Exec("UPDATE replica_member SET local_deny=0,deny_reason='' WHERE authority_id=? AND target_id=? AND client_id=?",
+		return tx.Exec("UPDATE replica_member SET local_deny=false,deny_reason='' WHERE authority_id=? AND target_id=? AND client_id=?",
 			p.AuthorityID, p.TargetID, g.ClientID).Error
 	}
 	return nil

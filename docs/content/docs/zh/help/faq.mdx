@@ -17,9 +17,9 @@ Fedora、Arch、Alpine 等），支持 x86_64（`amd64`）和 `arm64` 架构。
 
 ## 选 SQLite 还是 PostgreSQL？
 
-FluxPanel 仅支持 SQLite。安装脚本如提示选择数据库，请选 **SQLite**。
+SQLite 是默认选项，适合大多数部署场景。如果主面板数据量较大（访问审计、流量历史记录较多）或采用多节点架构，推荐使用 PostgreSQL（安装脚本支持本地安装，也可通过 `XUI_DB_TYPE=postgres` 和 `XUI_DB_DSN` 连接已有实例）。
 
-文件路径和备份命令请参阅[数据库](/docs/reference/database)。
+配置与迁移命令请参阅[数据库](/docs/reference/database)。
 
 ## 哪些客户端应用可以配合使用？
 

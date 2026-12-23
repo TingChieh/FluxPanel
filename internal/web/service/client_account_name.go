@@ -1,13 +1,16 @@
 package service
 
 import (
+	"errors"
 	"sort"
 	"strings"
 	"unicode"
 
+	"github.com/TingChieh/FluxPanel/internal/database"
 	"github.com/TingChieh/FluxPanel/internal/database/model"
 	"github.com/TingChieh/FluxPanel/internal/util/common"
 
+	"github.com/jackc/pgx/v5/pgconn"
 	"golang.org/x/text/cases"
 	"golang.org/x/text/unicode/norm"
 	"gorm.io/gorm"
@@ -78,8 +81,13 @@ func accountsWithNameKeyTx(tx *gorm.DB, key string, excludeID int) ([]accountNam
 }
 
 // ensureAccountNameAvailableTx must run inside the write transaction that stores
-// the name; _txlock=immediate serializes it against concurrent creates/renames.
+// the name; _txlock=immediate (SQLite) and advisory xact lock (PG) serialize it.
 func ensureAccountNameAvailableTx(tx *gorm.DB, name string, excludeID int) error {
+	if database.IsPostgresDB(tx) {
+		if err := tx.Exec("SELECT pg_advisory_xact_lock(7281901)").Error; err != nil {
+			return err
+		}
+	}
 	matches, err := accountsWithNameKeyTx(tx, accountNameKey(name), excludeID)
 	if err != nil || len(matches) == 0 {
 		return err
@@ -89,6 +97,17 @@ func ensureAccountNameAvailableTx(tx *gorm.DB, name string, excludeID int) error
 	}
 	return common.NewError("account name", name, "conflicts with existing account", matches[0].Name,
 		"("+formatAuditAccountKey(matches[0].Id)+")")
+}
+
+func mapAccountNameConflictErr(err error, name string) error {
+	if err == nil {
+		return nil
+	}
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) && pgErr.Code == "23505" && strings.Contains(pgErr.ConstraintName, "client_accounts_name") {
+		return common.NewError("account already exists:", name)
+	}
+	return err
 }
 
 func formatAccountIDList(ids []int) string {

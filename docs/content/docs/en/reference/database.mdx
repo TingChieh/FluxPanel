@@ -1,14 +1,37 @@
 ---
 title: Database
-description: SQLite database location, backup and restore in FluxPanel.
+description: FluxPanel storage backends — SQLite (default) and PostgreSQL — paths, connection pool, backup, and SQLite-to-PostgreSQL migration.
 icon: Database
 ---
 
-FluxPanel supports only SQLite. Select **SQLite** if the installer asks you to choose a database.
+FluxPanel stores inbounds, clients, settings, traffic history, and access audits in SQLite (default) or PostgreSQL.
 
-On Linux the default database is `/etc/x-ui/x-ui.db`. Set [`XUI_DB_FOLDER`](/docs/reference/env-vars) to change the directory.
+## SQLite (default)
 
-## Backup and restore
+A single file at `/etc/x-ui/x-ui.db`. Zero setup, ideal for small and medium deployments. Set [`XUI_DB_FOLDER`](/docs/reference/env-vars#database) to change the directory (on Windows it defaults next to the binary).
+
+## PostgreSQL
+
+Recommended for large traffic/audit histories or multi-node setups. The installer can install PostgreSQL locally or connect to an existing server. Select PostgreSQL via environment variables (written to `/etc/default/x-ui` on systemd installs):
+
+```bash title="/etc/default/x-ui"
+XUI_DB_TYPE=postgres
+XUI_DB_DSN=postgres://xui:password@127.0.0.1:5432/xui?sslmode=disable
+```
+
+Tune the connection pool with `XUI_DB_MAX_OPEN_CONNS` (default `25`) and `XUI_DB_MAX_IDLE_CONNS` (default `25`). Use a dedicated **non-superuser** PostgreSQL role that owns only the panel database/schema. In-panel Back Up / Restore uses `pg_dump` and `pg_restore` from `postgresql-client`; only restore `.dump` archives from trusted sources.
+
+## Migrate SQLite → PostgreSQL
+
+Copy an existing SQLite database into an empty PostgreSQL database with the built-in CLI (prefer `--to-postgres` with `XUI_DB_DSN` or `--dsn-file` so credentials stay out of process arguments; pass `--force` only when intentionally overwriting a non-empty target):
+
+```bash
+XUI_DB_DSN="postgres://xui:password@127.0.0.1:5432/xui?sslmode=disable" /usr/local/x-ui/x-ui migrate-db --to-postgres
+```
+
+Then set `XUI_DB_TYPE=postgres` and `XUI_DB_DSN=...` in `/etc/default/x-ui` and restart `x-ui`. The source SQLite file is left untouched.
+
+## SQLite dump and restore
 
 Run the panel binary directly. Choose a new destination file for the restore.
 

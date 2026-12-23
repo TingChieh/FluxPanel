@@ -9,7 +9,7 @@ icon: DatabaseBackup
 
 ## از چه چیزی پشتیبان بگیریم
 
-- **پایگاه‌داده** — `/etc/x-ui/x-ui.db` (SQLite)
+- **پایگاه‌داده** — `/etc/x-ui/x-ui.db` (SQLite پیش‌فرض)، یا پایگاه‌دادهٔ PostgreSQL پیکربندی‌شده هنگام تنظیم `XUI_DB_TYPE=postgres` (پشتیبان‌گیری و بازیابی پنل از `pg_dump` / `pg_restore` با قالب `.dump` استفاده می‌کند).
 - **گواهی‌ها** — هر چیزی که زیر `/root/cert/` (یا هر جایی که گواهی‌های TLS را نگه می‌دارید)
   قرار دارد.
 
@@ -41,7 +41,14 @@ cp /etc/x-ui/x-ui.db /root/x-ui-backup-$(date +%F).db
 ```bash
 /usr/local/x-ui/x-ui migrate-db --dump /root/x-ui.sql
 /usr/local/x-ui/x-ui migrate-db --restore /root/x-ui.sql --out /root/x-ui-restored.db
+XUI_DB_DSN="postgres://xui:password@127.0.0.1:5432/xui?sslmode=disable" /usr/local/x-ui/x-ui migrate-db --to-postgres
 ```
+
+برای جزئیات پیکربندی و مهاجرت PostgreSQL به [پایگاه‌داده](/docs/reference/database) مراجعه کنید.
+
+<Callout type="warn">
+  در PostgreSQL بازیابی آرشیو `.dump` با `pg_restore --clean` فقط اشیای موجود در آرشیو را جایگزین می‌کند و جدول‌هایی را که پس از تهیه نسخه پشتیبان ساخته شده‌اند به‌طور خودکار حذف نمی‌کند. آرشیوهای PostgreSQL از نسخه اصلی 3x-ui که فاقد جدول `lifecycle_installation` هستند پیش از تغییر پایگاه‌داده رد می‌شوند.
+</Callout>
 
 <Callout type="info">
   از هر روشی که استفاده می‌کنید، نسخه‌های پشتیبان را **خارج از سرور** نگه دارید و هرازگاهی

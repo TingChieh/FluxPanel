@@ -38,7 +38,7 @@ x-ui
 | 22    | IP Limit Management                    | محدودیت IP به‌ازای هر کلاینت مبتنی بر Fail2ban             |
 | 23    | Firewall Management                    | نصب `ufw` و قواعد پورت                                     |
 | 24    | SSH Port Forwarding Management         | اتصال پنل به localhost و تونل‌زدن روی SSH                  |
-| 25    | PostgreSQL Management                  | منوی قدیمی است. پنل فقط از SQLite پشتیبانی می‌کند. |
+| 25    | PostgreSQL Management                  | مدیریت PostgreSQL محلی، مهاجرت SQLite → PostgreSQL، ارتقای `pg_dump`/`pg_restore` |
 | 26    | Enable BBR                             | فعال/غیرفعال‌کردن sysctl کنترل ازدحام BBR                  |
 | 27    | Update Geo Files                       | به‌روزرسانی دادهٔ geoip/geosite (Loyalsoldier، IR، RU)     |
 | 28    | Speedtest by Ookla                     | اجرای تست سرعت Ookla                                       |
@@ -88,5 +88,5 @@ x-ui
   حذف، پایگاه‌داده (`/etc/x-ui/x-ui.db`) و پیکربندی شما را پاک می‌کند. اگر ممکن است
   بعداً به آن نیاز داشته باشید، ابتدا [پشتیبان بگیرید](/docs/operations/backup-restore).
 
-  اگر در فایل قدیمی محیط سرویس هنوز `XUI_DB_TYPE=postgres` تنظیم شده باشد، اسکریپت حذف ممکن است پیشنهاد پاک‌کردن PostgreSQL محلی را بدهد. برای حفظ پایگاه‌های دادهٔ برنامه‌های دیگر، پاسخ منفی بدهید.
+  اگر `XUI_DB_TYPE=postgres` تنظیم شده باشد، اسکریپت حذف ممکن است پیشنهاد پاک‌کردن PostgreSQL محلی را نیز بدهد. برای حفظ پایگاه‌های دادهٔ برنامه‌های دیگر، پاسخ منفی بدهید.
 </Callout>

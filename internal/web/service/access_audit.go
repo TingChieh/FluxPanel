@@ -334,7 +334,7 @@ func validateAuditConfig(cfg AuditConfig) error {
 
 func upsertSettingKV(db *gorm.DB, key, value string) error {
 	var existing model.Setting
-	err := db.Where("`key` = ?", key).First(&existing).Error
+	err := db.Where("key = ?", key).First(&existing).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return db.Create(&model.Setting{Key: key, Value: value}).Error
 	}
@@ -347,7 +347,7 @@ func upsertSettingKV(db *gorm.DB, key, value string) error {
 func loadAuditCursor(db *gorm.DB) auditCursor {
 	var cur auditCursor
 	var row model.Setting
-	if err := db.Where("`key` = ?", auditCursorSettingKey).First(&row).Error; err != nil {
+	if err := db.Where("key = ?", auditCursorSettingKey).First(&row).Error; err != nil {
 		return cur
 	}
 	_ = json.Unmarshal([]byte(row.Value), &cur)
@@ -921,9 +921,9 @@ func upsertDailyRows(tx *gorm.DB, dailyMap map[dailyAggKey]*dailyAggVal) error {
 				"category":    v.category,
 				"risk_level":  v.riskLevel,
 				"rule_hit":    v.ruleHit,
-				"hit_count":   gorm.Expr("hit_count + ?", v.hits),
-				"first_seen":  gorm.Expr("CASE WHEN first_seen = 0 OR ? < first_seen THEN ? ELSE first_seen END", v.firstSeen, v.firstSeen),
-				"last_seen":   gorm.Expr("CASE WHEN ? > last_seen THEN ? ELSE last_seen END", v.lastSeen, v.lastSeen),
+				"hit_count":   gorm.Expr("access_audit_dailies.hit_count + ?", v.hits),
+				"first_seen":  gorm.Expr("CASE WHEN access_audit_dailies.first_seen = 0 OR ? < access_audit_dailies.first_seen THEN ? ELSE access_audit_dailies.first_seen END", v.firstSeen, v.firstSeen),
+				"last_seen":   gorm.Expr("CASE WHEN ? > access_audit_dailies.last_seen THEN ? ELSE access_audit_dailies.last_seen END", v.lastSeen, v.lastSeen),
 			}),
 		}).Create(&row).Error; err != nil {
 			return err
@@ -996,7 +996,7 @@ func upsertAuditAlert(tx *gorm.DB, alert model.AccessAuditAlert, reopenOnGrowth 
 		"detail":     alert.Detail,
 	}
 	if reopenOnGrowth {
-		updates["acked"] = gorm.Expr("CASE WHEN ? > hit_count THEN ? ELSE acked END", alert.HitCount, false)
+		updates["acked"] = gorm.Expr("CASE WHEN ? > access_audit_alerts.hit_count THEN ? ELSE access_audit_alerts.acked END", alert.HitCount, false)
 	}
 	if alert.SrcIP != "" {
 		updates["src_ip"] = alert.SrcIP

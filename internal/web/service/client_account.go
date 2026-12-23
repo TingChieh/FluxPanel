@@ -446,7 +446,7 @@ func (s *AccountService) Create(req ClientAccountMutation) (*model.ClientAccount
 			}
 		}
 		if err := tx.Create(acc).Error; err != nil {
-			return err
+			return mapAccountNameConflictErr(err, req.Name)
 		}
 		if !enable {
 			// GORM default:true drops explicit false on Create.
@@ -528,7 +528,7 @@ func (s *AccountService) Update(inboundSvc *InboundService, clientSvc *ClientSer
 			}
 		}
 		if err := tx.Model(&model.ClientAccount{}).Where("id = ?", id).Updates(updates).Error; err != nil {
-			return err
+			return mapAccountNameConflictErr(err, req.Name)
 		}
 		return tx.First(&existing, id).Error
 	}); err != nil {

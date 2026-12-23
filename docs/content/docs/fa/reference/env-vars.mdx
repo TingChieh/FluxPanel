@@ -14,9 +14,13 @@ icon: Variable
 
 | Variable                 | Default     | Description                                                          |
 | ------------------------ | ----------- | -------------------------------------------------------------------- |
+| `XUI_DB_TYPE`            | `sqlite`    | بک‌اند: `sqlite`، یا `postgres` (همچنین `postgresql` / `pg` را می‌پذیرد). |
 | `XUI_DB_FOLDER`          | `/etc/x-ui` | پوشه‌ی فایل پایگاه‌داده‌ی SQLite (`x-ui.db`).                     |
+| `XUI_DB_DSN`             | —           | رشته‌ی اتصال PostgreSQL (وقتی `XUI_DB_TYPE=postgres` باشد استفاده می‌شود).     |
+| `XUI_DB_MAX_OPEN_CONNS`  | —           | حداکثر اتصالات باز در استخر (پیش‌فرض 8 در SQLite / 25 در Postgres). |
+| `XUI_DB_MAX_IDLE_CONNS`  | —           | حداکثر اتصالات بی‌کار در استخر (پیش‌فرض 4 در SQLite / 25 در Postgres). |
 
-مسیر فایل و دستورهای پشتیبان‌گیری را در بخش [پایگاه‌داده](/docs/reference/database) ببینید.
+برای جزئیات SQLite و PostgreSQL به [پایگاه‌داده](/docs/reference/database) مراجعه کنید.
 
 ## پنل
 

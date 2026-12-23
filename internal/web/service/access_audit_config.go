@@ -22,7 +22,7 @@ type storedAuditConfig struct {
 func loadAuditConfig(db *gorm.DB) (AuditConfig, error) {
 	cfg := DefaultAuditConfig()
 	var row model.Setting
-	err := db.Where("`key` = ?", auditConfigSettingKey).First(&row).Error
+	err := db.Where("key = ?", auditConfigSettingKey).First(&row).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return cfg, nil
 	}
@@ -43,6 +43,15 @@ func (s *AccessAuditService) GetConfig() AuditConfig {
 	return cfg
 }
 
+// lockAuditConfigTx serializes audit config read-modify-write transactions on
+// PostgreSQL where READ COMMITTED does not block concurrent reconciliations.
+func lockAuditConfigTx(tx *gorm.DB) error {
+	if !database.IsPostgresDB(tx) {
+		return nil
+	}
+	return tx.Exec("SELECT pg_advisory_xact_lock(7281902)").Error
+}
+
 // LoadConfig distinguishes missing rules (valid defaults) from a failed read.
 func (s *AccessAuditService) LoadConfig() (AuditConfig, error) {
 	db := database.GetDB()
@@ -57,6 +66,9 @@ func (s *AccessAuditService) LoadConfig() (AuditConfig, error) {
 	// or resolve from a different account snapshot than the one it commits.
 	var reconciled AuditConfig
 	if err := db.Transaction(func(tx *gorm.DB) error {
+		if err := lockAuditConfigTx(tx); err != nil {
+			return err
+		}
 		var err error
 		reconciled, err = loadAuditConfig(tx)
 		if err != nil || !hasUnresolvedAuditTrust(reconciled) {
@@ -161,6 +173,9 @@ func (s *AccessAuditService) SaveConfig(cfg AuditConfig, reevaluate bool) error 
 	auditIngestMu.Lock()
 	defer auditIngestMu.Unlock()
 	if err := db.Transaction(func(tx *gorm.DB) error {
+		if err := lockAuditConfigTx(tx); err != nil {
+			return err
+		}
 		current, err := loadAuditConfig(tx)
 		if err != nil {
 			return err
